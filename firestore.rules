@@ -1,0 +1,225 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'fuatctn45@gmail.com';
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasOnly([
+          'sheetsWebhookUrl', 'helperMinLogMinutes', 'primaryMinLogMinutes', 'updatedAt'
+        ]) &&
+        isOptionalString(data, 'sheetsWebhookUrl', 500) &&
+        isOptionalNumberRange(data, 'helperMinLogMinutes', 0, 1440) &&
+        isOptionalNumberRange(data, 'primaryMinLogMinutes', 0, 1440);
+    }
+
+    function isValidMachineQrMapping(data) {
+      return data.keys().hasAll(['machine', 'qrCode', 'qrToken']) &&
+        data.keys().hasOnly([
+          'machine', 'costCenter', 'qrCode', 'qrToken', 'pairedBy', 'updatedAt'
+        ]) &&
+        data.machine is string && data.machine.size() >= 1 && data.machine.size() <= 200 &&
+        isOptionalString(data, 'costCenter', 200) &&
+        data.qrCode is string && data.qrCode.size() >= 1 && data.qrCode.size() <= 500 &&
+        data.qrToken is string && data.qrToken.size() >= 1 && data.qrToken.size() <= 200 &&
+        isOptionalString(data, 'pairedBy', 120);
+    }
+
+    function isValidOperator(data) {
+      return data.keys().hasAll(['name', 'pinHash', 'discipline', 'role']) &&
+        data.keys().hasOnly([
+          'name', 'pinHash', 'discipline', 'role', 'photoUrl',
+          'activeFaultId', 'activeFaultMachine', 'activeRole', 'activeJobKind',
+          'qrBypassUntil', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.pinHash is string && data.pinHash.size() >= 16 && data.pinHash.size() <= 128 &&
+        data.discipline in ['Teknisyen', 'Mekanik', 'Elektrik', 'Admin'] &&
+        data.role in ['operator', 'admin'] &&
+        isOptionalString(data, 'photoUrl', 1000) &&
+        isOptionalString(data, 'activeFaultId', 128) &&
+        isOptionalString(data, 'activeFaultMachine', 200) &&
+        isOptionalString(data, 'activeRole', 40) &&
+        isOptionalString(data, 'activeJobKind', 40) &&
+        isOptionalString(data, 'qrBypassUntil', 40);
+    }
+
+    function isValidPlannedOrder(data) {
+      return data.keys().hasAll(['machine', 'costCenter', 'title', 'status']) &&
+        data.keys().hasOnly([
+          'machine', 'costCenter', 'title', 'period', 'jobType', 'status',
+          'preAssignedTo', 'assignedByAdmin', 'assignedTo', 'startedAt',
+          'dueDate', 'nextPlannedDate', 'notes', 'checklist', 'interventions',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.machine is string && data.machine.size() >= 1 && data.machine.size() <= 200 &&
+        data.costCenter is string && data.costCenter.size() >= 1 && data.costCenter.size() <= 200 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
+        data.status is string && data.status.size() <= 60 &&
+        isOptionalString(data, 'period', 60) &&
+        isOptionalString(data, 'jobType', 100) &&
+        isOptionalString(data, 'preAssignedTo', 120) &&
+        isOptionalString(data, 'assignedByAdmin', 120) &&
+        isOptionalString(data, 'assignedTo', 120) &&
+        isOptionalString(data, 'dueDate', 40) &&
+        isOptionalString(data, 'nextPlannedDate', 40) &&
+        isOptionalString(data, 'notes', 1000) &&
+        (!('checklist' in data) || (data.checklist is list && data.checklist.size() <= 50)) &&
+        (!('interventions' in data) || (data.interventions is list && data.interventions.size() <= 100));
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderName', 'senderDiscipline', 'senderUid', 'text', 'createdAt']) &&
+        data.keys().hasOnly([
+          'senderName', 'senderDiscipline', 'senderUid', 'text', 'machine', 'faultId', 'createdAt'
+        ]) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.senderDiscipline is string && data.senderDiscipline.size() >= 1 && data.senderDiscipline.size() <= 60 &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        isOptionalString(data, 'machine', 200) &&
+        isOptionalString(data, 'faultId', 128);
+    }
+
+    function isValidPerformanceLog(data) {
+      return data.keys().hasAll(['operator', 'role', 'minutes', 'machine', 'action', 'createdAt']) &&
+        data.keys().hasOnly([
+          'operator', 'role', 'minutes', 'machine', 'costCenter', 'jobType', 'action', 'shift', 'createdAt'
+        ]) &&
+        data.operator is string && data.operator.size() >= 1 && data.operator.size() <= 120 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 60 &&
+        data.minutes is number && data.minutes >= 0 && data.minutes <= 100000 &&
+        data.machine is string && data.machine.size() >= 1 && data.machine.size() <= 200 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 160 &&
+        isOptionalString(data, 'costCenter', 200) &&
+        isOptionalString(data, 'jobType', 120) &&
+        isOptionalString(data, 'shift', 120);
+    }
+
+    function isValidFaultUpdate(data) {
+      return isOptionalString(data, 'status', 80) &&
+        isOptionalString(data, 'assignedTo', 120) &&
+        isOptionalString(data, 'preAssignedTo', 120) &&
+        isOptionalString(data, 'assignedByAdmin', 120) &&
+        isOptionalString(data, 'handoverNote', 1000) &&
+        (!('helpers' in data) || (data.helpers is list && data.helpers.size() <= 20)) &&
+        (!('interventions' in data) || (data.interventions is list && data.interventions.size() <= 200)) &&
+        (!('waitingLogs' in data) || (data.waitingLogs is list && data.waitingLogs.size() <= 100));
+    }
+
+    // Admin UID registry (strictly verified owner only)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && request.auth.uid == adminUid;
+      allow list, write: if isBootstrappedAdmin();
+    }
+
+    // Active machine faults (created by external fault form, managed by PIN-identified operators)
+    match /arizalar/{faultId} {
+      allow get: if isValidId(faultId);
+      allow list: if resource.data.machine is string;
+      allow create: if isValidId(faultId) &&
+        incoming().machine is string && incoming().machine.size() >= 1 && incoming().machine.size() <= 200;
+      allow update: if isValidId(faultId) && isValidFaultUpdate(incoming());
+      allow delete: if isValidId(faultId);
+    }
+
+    // Maintenance operator roster & job locks (SHA-256 PIN hashes only, zero PII)
+    match /bakimOplari/{opId} {
+      allow get: if isValidId(opId);
+      allow list: if resource.data.name is string;
+      allow create: if isValidId(opId) && isValidOperator(incoming());
+      allow update: if isValidId(opId) && isValidOperator(incoming());
+      allow delete: if isValidId(opId);
+    }
+
+    // Periodic planned maintenance orders
+    match /planliBakimlar/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if resource.data.machine is string;
+      allow create: if isValidId(orderId) && isValidPlannedOrder(incoming());
+      allow update: if isValidId(orderId) && isValidPlannedOrder(incoming());
+      allow delete: if isValidId(orderId);
+    }
+
+    // Operator-to-operator live chat messages
+    match /mesajlar/{msgId} {
+      allow get: if isValidId(msgId);
+      allow list: if resource.data.text is string;
+      allow create: if isValidId(msgId) && isValidMessage(incoming());
+      allow update: if false;
+      allow delete: if isValidId(msgId);
+    }
+
+    // Performance ledger (Ad & Sure)
+    match /performansLoglari/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if resource.data.operator is string;
+      allow create: if isValidId(logId) && isValidPerformanceLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Shared app settings (Apps Script Sheets bridge URL & performance log duration thresholds)
+    match /ayarlar/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Closed fault archive backup (16-column ariza-giris rows & sync status)
+    match /kapananArizalar/{archiveId} {
+      allow get: if isValidId(archiveId);
+      allow list: if resource.data.machine is string;
+      allow create: if isValidId(archiveId) &&
+        incoming().keys().hasAll(['machine', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
+        incoming().keys().hasOnly(['machine', 'costCenter', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
+        incoming().machine is string && incoming().machine.size() >= 1 && incoming().machine.size() <= 200 &&
+        isOptionalString(incoming(), 'costCenter', 200) &&
+        incoming().closedBy is string && incoming().closedBy.size() >= 1 && incoming().closedBy.size() <= 120 &&
+        incoming().row is list && incoming().row.size() <= 20 &&
+        incoming().sheetSynced is bool;
+      allow update: if isValidId(archiveId) &&
+        incoming().diff(resource.data).affectedKeys().hasOnly(['sheetSynced']) &&
+        incoming().sheetSynced is bool;
+      allow delete: if isValidId(archiveId);
+    }
+
+    // Physical machine QR sticker mappings (AppSheet URL / row ID -> machine name)
+    match /makineQrKodlari/{qrId} {
+      allow get: if isValidId(qrId);
+      allow list: if resource.data.machine is string;
+      allow create, update: if isValidId(qrId) && isValidMachineQrMapping(incoming());
+      allow delete: if isValidId(qrId);
+    }
+  }
+}

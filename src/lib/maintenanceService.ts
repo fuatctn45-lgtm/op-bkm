@@ -1,0 +1,2025 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import type {
+  ArchivedFaultRecord,
+  ChecklistItem,
+  Discipline,
+  FaultRecord,
+  InterventionEntry,
+  LogDurationSettings,
+  MachineQrMapping,
+  MaintenanceOperator,
+  OperatorRole,
+  PerformanceLogRecord,
+  PlannedMaintenanceOrder,
+  QrBypassPreset,
+  SheetOperatorSeed,
+  TeamMessage,
+  WaitingLogEntry,
+} from '../types/app';
+import { db, handleFirestoreError, hashPin, OperationType } from './firebase';
+import {
+  buildArizaGirisRow,
+  DEFAULT_SPREADSHEET_ID,
+  DEFAULT_VERI_OPERATORS,
+  fetchLiveVeriSheet,
+  sendRowsToSheetsWebhook,
+} from './googleSheets';
+
+function toDateOrNull(val: unknown): Date | null {
+  if (!val) return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
+  if (val instanceof Timestamp) return val.toDate();
+  if (typeof val === 'object' && val !== null && 'toDate' in val) {
+    try {
+      return (val as { toDate: () => Date }).toDate();
+    } catch {
+      return null;
+    }
+  }
+  if (typeof val === 'object' && val !== null && 'seconds' in val) {
+    const secs = Number((val as { seconds: number }).seconds);
+    if (!Number.isNaN(secs)) return new Date(secs * 1000);
+  }
+  if (typeof val === 'string' || typeof val === 'number') {
+    const parsed = new Date(val);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+export const DEFAULT_LOG_DURATION_SETTINGS: LogDurationSettings = {
+  helperMinLogMinutes: 2,
+  primaryMinLogMinutes: 0,
+};
+
+export function diffMinutes(start: Date | null, end: Date = new Date()): number {
+  if (!start) return 0;
+  const ms = end.getTime() - start.getTime();
+  return Math.max(0, Math.round(ms / 60000));
+}
+
+export function meetsMinLogDuration(
+  start: Date | null,
+  end: Date,
+  minMinutes: number,
+): boolean {
+  if (minMinutes <= 0) return true;
+  if (!start) return false;
+  return end.getTime() - start.getTime() >= minMinutes * 60000;
+}
+
+function stripLastHelperJoinMarker(
+  interventions: InterventionEntry[],
+  helperName: string,
+): InterventionEntry[] {
+  const idx = [...interventions]
+    .reverse()
+    .findIndex(
+      (e) =>
+        e.role === 'Yardımcı' &&
+        e.action === 'YARDIMCI OLDU' &&
+        sameOperatorName(e.operator, helperName),
+    );
+  if (idx === -1) return interventions;
+  const removeAt = interventions.length - 1 - idx;
+  return interventions.filter((_, i) => i !== removeAt);
+}
+
+export function isFaultFromToday(createdAt: Date | null): boolean {
+  if (!createdAt) return true;
+  const now = new Date();
+  return (
+    createdAt.getFullYear() === now.getFullYear() &&
+    createdAt.getMonth() === now.getMonth() &&
+    createdAt.getDate() === now.getDate()
+  );
+}
+
+export function normalizeQrToken(value: string): string {
+  return value
+    .trim()
+    .toLocaleUpperCase('tr-TR')
+    .replace(/\s+/g, ' ');
+}
+
+export function normalizeOperatorName(name: string | null | undefined): string {
+  if (!name) return '';
+  return name
+    .trim()
+    .toLocaleUpperCase('tr-TR')
+    .replace(/\s+/g, ' ');
+}
+
+export function sameOperatorName(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const na = normalizeOperatorName(a);
+  const nb = normalizeOperatorName(b);
+  return na.length > 0 && na === nb;
+}
+
+export function isOperatorQrBypassActive(
+  operator: MaintenanceOperator | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!operator) return false;
+  if (operator.role === 'admin' || operator.discipline === 'Admin') return true;
+  const raw = operator.qrBypassUntil;
+  if (!raw) return false;
+  if (raw === 'ALWAYS') return true;
+  const untilMs = Date.parse(raw);
+  return !Number.isNaN(untilMs) && untilMs > nowMs;
+}
+
+export function formatQrBypassRemaining(
+  qrBypassUntil: string | null | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!qrBypassUntil) return null;
+  if (qrBypassUntil === 'ALWAYS') return 'Süresiz QR’sız';
+  const untilMs = Date.parse(qrBypassUntil);
+  if (Number.isNaN(untilMs) || untilMs <= nowMs) return null;
+
+  const diffMins = Math.max(1, Math.ceil((untilMs - nowMs) / 60000));
+  const untilDate = new Date(untilMs);
+  const hh = String(untilDate.getHours()).padStart(2, '0');
+  const mm = String(untilDate.getMinutes()).padStart(2, '0');
+
+  if (diffMins < 60) {
+    return `QR’sız · ${diffMins} dk kaldı (${hh}:${mm}’e kadar)`;
+  }
+  const hours = Math.floor(diffMins / 60);
+  const remMins = diffMins % 60;
+  if (hours < 24) {
+    return remMins > 0
+      ? `QR’sız · ${hours} sa ${remMins} dk kaldı (${hh}:${mm}’e kadar)`
+      : `QR’sız · ${hours} sa kaldı (${hh}:${mm}’e kadar)`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0
+    ? `QR’sız · ${days} gün ${remHours} sa kaldı`
+    : `QR’sız · ${days} gün kaldı`;
+}
+
+export function computeQrBypassUntilValue(preset: QrBypassPreset): string | null {
+  const now = Date.now();
+  switch (preset) {
+    case 'required':
+      return null;
+    case '1h':
+      return new Date(now + 60 * 60 * 1000).toISOString();
+    case '4h':
+      return new Date(now + 4 * 60 * 60 * 1000).toISOString();
+    case '8h':
+      return new Date(now + 8 * 60 * 60 * 1000).toISOString();
+    case '24h':
+      return new Date(now + 24 * 60 * 60 * 1000).toISOString();
+    case 'always':
+      return 'ALWAYS';
+  }
+}
+
+export const FACTORY_APPSHEET_APP_ID = '40b79839-494a-418a-a67f-8f1c8e84d57f';
+
+export const BUILTIN_MACHINE_QR_MAPPINGS: MachineQrMapping[] = [
+  {
+    id: 'mqr-haas-cnc-vf4-2',
+    machine: 'HAAS CNC VF4 / 2',
+    costCenter: '22-351321-AL TALASLI IMALAT',
+    qrCode:
+      'https://www.appsheet.com/start/40b79839-494a-418a-a67f-8f1c8e84d57f#view=batkod_Detail&row=eac54b58',
+    qrToken: 'EAC54B58',
+    pairedBy: 'Sistem',
+  },
+];
+
+export function makeMachineQrDocId(machine: string): string {
+  const trMap: Record<string, string> = {
+    ç: 'c',
+    Ç: 'c',
+    ğ: 'g',
+    Ğ: 'g',
+    ı: 'i',
+    İ: 'i',
+    ö: 'o',
+    Ö: 'o',
+    ş: 's',
+    Ş: 's',
+    ü: 'u',
+    Ü: 'u',
+  };
+  const ascii = machine
+    .trim()
+    .split('')
+    .map((ch) => trMap[ch] ?? ch)
+    .join('')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `mqr-${ascii || 'makine'}`.slice(0, 100);
+}
+
+export function extractQrToken(rawQr: string): string {
+  const trimmed = rawQr.trim();
+  if (!trimmed) return '';
+  const rowMatch = trimmed.match(/(?:[&#?]|^)row=([^&#\s]+)/i);
+  if (rowMatch?.[1]) {
+    try {
+      return normalizeQrToken(decodeURIComponent(rowMatch[1]));
+    } catch {
+      return normalizeQrToken(rowMatch[1]);
+    }
+  }
+  return normalizeQrToken(trimmed);
+}
+
+export function isFactoryAppSheetQr(rawQr: string): boolean {
+  const lower = rawQr.trim().toLowerCase();
+  if (!lower.includes('appsheet.com')) return false;
+  return lower.includes(FACTORY_APPSHEET_APP_ID) || /[&#?]row=[^&#\s]+/i.test(lower);
+}
+
+export function mergeMachineQrMappings(
+  firestoreMappings: MachineQrMapping[],
+): MachineQrMapping[] {
+  const byMachine = new Map<string, MachineQrMapping>();
+  for (const item of BUILTIN_MACHINE_QR_MAPPINGS) {
+    byMachine.set(normalizeQrToken(item.machine), item);
+  }
+  for (const item of firestoreMappings) {
+    const key = normalizeQrToken(item.machine);
+    if (key) byMachine.set(key, item);
+  }
+  return Array.from(byMachine.values()).sort((a, b) =>
+    a.machine.localeCompare(b.machine, 'tr'),
+  );
+}
+
+export function buildExpectedQrCode(machine: string, costCenter: string): string {
+  const m = machine.trim();
+  const c = costCenter.trim();
+  if (!c) return m;
+  return `${m}-${c}`;
+}
+
+export function matchesMachineQr(
+  scannedText: string,
+  machine: string,
+  costCenter: string,
+): boolean {
+  const scanned = normalizeQrToken(scannedText);
+  if (!scanned) return false;
+  const normMachine = normalizeQrToken(machine);
+  const normCost = normalizeQrToken(costCenter);
+  const expected = normalizeQrToken(buildExpectedQrCode(machine, costCenter));
+
+  if (scanned === expected) return true;
+  if (normMachine && scanned === normMachine) return true;
+  if (normCost && normCost.length >= 4 && scanned === normCost) return true;
+  if (normMachine && scanned.includes(normMachine)) return true;
+
+  // Match costCenter code prefix (e.g. 351321-4 inside 22-351321-AL TALASLI İMALAT)
+  const numericCost = normCost.match(/\d{5,}(?:-\d+)?/)?.[0];
+  if (numericCost && scanned.includes(numericCost) && (!normMachine || scanned.includes(normMachine.split(' ')[0]))) {
+    return true;
+  }
+  return false;
+}
+
+export type MachineQrScanEvaluation =
+  | { status: 'matched'; matchedVia: 'mapping' | 'label' }
+  | { status: 'wrong-machine'; conflictMachine: string }
+  | { status: 'unpaired-can-bind'; qrToken: string; isFactoryAppSheet: boolean }
+  | { status: 'mismatch'; expectedToken?: string };
+
+export function evaluateMachineQrScan(
+  scannedText: string,
+  machine: string,
+  costCenter: string,
+  firestoreMappings: MachineQrMapping[] = [],
+): MachineQrScanEvaluation {
+  const merged = mergeMachineQrMappings(firestoreMappings);
+  const scannedNorm = normalizeQrToken(scannedText);
+  const scannedToken = extractQrToken(scannedText);
+  const normMachine = normalizeQrToken(machine);
+
+  const qrOwner = merged.find((item) => {
+    const itemToken = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
+    const itemCode = normalizeQrToken(item.qrCode);
+    return (
+      (scannedToken && itemToken === scannedToken) ||
+      (scannedNorm && itemCode === scannedNorm)
+    );
+  });
+
+  if (qrOwner) {
+    if (normalizeQrToken(qrOwner.machine) === normMachine) {
+      return { status: 'matched', matchedVia: 'mapping' };
+    }
+    return { status: 'wrong-machine', conflictMachine: qrOwner.machine };
+  }
+
+  if (matchesMachineQr(scannedText, machine, costCenter)) {
+    return { status: 'matched', matchedVia: 'label' };
+  }
+
+  const targetMapping = merged.find((item) => normalizeQrToken(item.machine) === normMachine);
+  if (targetMapping) {
+    return {
+      status: 'mismatch',
+      expectedToken: targetMapping.qrToken || extractQrToken(targetMapping.qrCode),
+    };
+  }
+
+  return {
+    status: 'unpaired-can-bind',
+    qrToken: scannedToken,
+    isFactoryAppSheet: isFactoryAppSheetQr(scannedText),
+  };
+}
+
+function normalizeInterventions(raw: unknown): InterventionEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .map((item) => {
+      const entry: InterventionEntry = {
+        operator: String(item.operator ?? 'Bilinmiyor'),
+        role: item.role === 'Yardımcı' ? 'Yardımcı' : 'Ana Operatör',
+        action: String(item.action ?? item.exitReason ?? 'MÜDAHALE'),
+        minutes: Number(item.minutes ?? 0) || 0,
+      };
+      if (typeof item.startedAt === 'string' && item.startedAt) {
+        entry.startedAt = item.startedAt;
+      }
+      if (typeof item.endedAt === 'string' && item.endedAt) {
+        entry.endedAt = item.endedAt;
+      }
+      if (typeof item.note === 'string' && item.note) {
+        entry.note = item.note;
+      }
+      return entry;
+    });
+}
+
+function normalizeWaitingLogs(raw: unknown): WaitingLogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .map((item) => {
+      const entry: WaitingLogEntry = {
+        type:
+          item.type === 'Dış Servis Bekliyor' ? 'Dış Servis Bekliyor' : 'Parça Bekliyor',
+        startedAt:
+          typeof item.startedAt === 'string' && item.startedAt
+            ? item.startedAt
+            : new Date().toISOString(),
+        arrivedAt: typeof item.arrivedAt === 'string' ? item.arrivedAt : null,
+      };
+      if (typeof item.minutes === 'number' && !Number.isNaN(item.minutes)) {
+        entry.minutes = item.minutes;
+      }
+      if (typeof item.note === 'string' && item.note) {
+        entry.note = item.note;
+      }
+      return entry;
+    });
+}
+
+function computeOperatorSummary(entries: InterventionEntry[]): Record<string, number> {
+  const summary: Record<string, number> = {};
+  for (const e of entries) {
+    summary[e.operator] = (summary[e.operator] ?? 0) + Math.max(0, Math.round(e.minutes));
+  }
+  return summary;
+}
+
+export function normalizeFaultDoc(id: string, data: Record<string, unknown>): FaultRecord {
+  const createdAt = toDateOrNull(data.createdAt);
+  const startedAt = toDateOrNull(data.startedAt);
+  const activeStartedAt = toDateOrNull(data.activeStartedAt) ?? startedAt;
+  const helpers = Array.isArray(data.helpers)
+    ? data.helpers.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+    : [];
+  const rawHelperJoinedAt =
+    typeof data.helperJoinedAt === 'object' && data.helperJoinedAt !== null
+      ? (data.helperJoinedAt as Record<string, unknown>)
+      : {};
+  const helperJoinedAt: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawHelperJoinedAt)) {
+    const dt = toDateOrNull(v);
+    helperJoinedAt[k] = dt ? dt.toISOString() : typeof v === 'string' ? v : new Date().toISOString();
+  }
+
+  const interventions = normalizeInterventions(data.interventions);
+  const waitingLogs = normalizeWaitingLogs(data.waitingLogs);
+
+  return {
+    id,
+    machine: String(data.machine ?? 'Bilinmeyen Makine'),
+    costCenter: String(data.costCenter ?? ''),
+    jobType: String(data.jobType ?? 'GENEL ARIZA'),
+    shift: String(data.shift ?? ''),
+    userName: String(data.userName ?? ''),
+    description: String(data.description ?? ''),
+    photoUrl: String(data.photoUrl ?? ''),
+    photoUploadStatus: String(data.photoUploadStatus ?? 'none'),
+    status: String(data.status ?? 'Açık'),
+    createdAt,
+    startedAt,
+    activeStartedAt,
+    assignedTo: typeof data.assignedTo === 'string' && data.assignedTo.trim() ? data.assignedTo : null,
+    preAssignedTo:
+      typeof data.preAssignedTo === 'string' && data.preAssignedTo.trim()
+        ? data.preAssignedTo
+        : null,
+    assignedByAdmin:
+      typeof data.assignedByAdmin === 'string' && data.assignedByAdmin.trim()
+        ? data.assignedByAdmin
+        : null,
+    handoverNote:
+      typeof data.handoverNote === 'string' && data.handoverNote.trim()
+        ? data.handoverNote
+        : null,
+    helpers,
+    helperJoinedAt,
+    interventions,
+    waitingLogs,
+    operatorDurationSummary:
+      typeof data.operatorDurationSummary === 'object' && data.operatorDurationSummary !== null
+        ? (data.operatorDurationSummary as Record<string, number>)
+        : computeOperatorSummary(interventions),
+    responseMinutes: typeof data.responseMinutes === 'number' ? data.responseMinutes : null,
+    totalDowntimeMinutes: Number(data.totalDowntimeMinutes ?? 0) || 0,
+    resolvedData:
+      typeof data.resolvedData === 'object' && data.resolvedData !== null
+        ? (data.resolvedData as FaultRecord['resolvedData'])
+        : null,
+  };
+}
+
+export function subscribeFaults(
+  onData: (faults: FaultRecord[]) => void,
+  onError?: (err: Error) => void,
+) {
+  const path = 'arizalar';
+  const q = query(collection(db, path), where('machine', '>=', ''), limit(200));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => normalizeFaultDoc(d.id, d.data() as Record<string, unknown>))
+        .filter((f) => f.status !== 'Kapandı')
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export function subscribeOperators(
+  onData: (operators: MaintenanceOperator[]) => void,
+  onError?: (err: Error) => void,
+) {
+  const path = 'bakimOplari';
+  const q = query(collection(db, path), where('name', '>=', ''), limit(100));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: MaintenanceOperator[] = snapshot.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            name: String(data.name ?? ''),
+            pinHash: String(data.pinHash ?? ''),
+            discipline: (data.discipline as Discipline) ?? 'Teknisyen',
+            role: (data.role as OperatorRole) ?? 'operator',
+            photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
+            activeFaultId: typeof data.activeFaultId === 'string' ? data.activeFaultId : null,
+            activeFaultMachine:
+              typeof data.activeFaultMachine === 'string' ? data.activeFaultMachine : null,
+            activeRole:
+              data.activeRole === 'primary'
+                ? ('primary' as const)
+                : data.activeRole === 'helper'
+                  ? ('helper' as const)
+                  : null,
+            activeJobKind:
+              data.activeJobKind === 'fault'
+                ? ('fault' as const)
+                : data.activeJobKind === 'planned'
+                  ? ('planned' as const)
+                  : null,
+            qrBypassUntil:
+              typeof data.qrBypassUntil === 'string' && data.qrBypassUntil.trim()
+                ? data.qrBypassUntil.trim()
+                : null,
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+      onData(list);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export function subscribePlannedMaintenance(
+  onData: (orders: PlannedMaintenanceOrder[]) => void,
+  onError?: (err: Error) => void,
+) {
+  const path = 'planliBakimlar';
+  const q = query(collection(db, path), where('machine', '>=', ''), limit(120));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: PlannedMaintenanceOrder[] = snapshot.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          machine: String(data.machine ?? ''),
+          costCenter: String(data.costCenter ?? ''),
+          title: String(data.title ?? ''),
+          period: (data.period as PlannedMaintenanceOrder['period']) ?? 'Aylık',
+          jobType: String(data.jobType ?? 'PLANLI BAKIM'),
+          status: (data.status as PlannedMaintenanceOrder['status']) ?? 'Planlı Bakım',
+          preAssignedTo: typeof data.preAssignedTo === 'string' ? data.preAssignedTo : null,
+          assignedByAdmin: typeof data.assignedByAdmin === 'string' ? data.assignedByAdmin : null,
+          assignedTo: typeof data.assignedTo === 'string' ? data.assignedTo : null,
+          startedAt: toDateOrNull(data.startedAt),
+          dueDate: String(data.dueDate ?? ''),
+          nextPlannedDate: String(data.nextPlannedDate ?? ''),
+          notes: String(data.notes ?? ''),
+          checklist: Array.isArray(data.checklist) ? (data.checklist as ChecklistItem[]) : [],
+          interventions: normalizeInterventions(data.interventions),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export function subscribeMessages(
+  onData: (messages: TeamMessage[]) => void,
+  onError?: (err: Error) => void,
+) {
+  const path = 'mesajlar';
+  const q = query(collection(db, path), where('text', '>=', ''), limit(150));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: TeamMessage[] = snapshot.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            senderName: String(data.senderName ?? ''),
+            senderDiscipline: String(data.senderDiscipline ?? ''),
+            senderUid: String(data.senderUid ?? ''),
+            text: String(data.text ?? ''),
+            machine: typeof data.machine === 'string' ? data.machine : null,
+            faultId: typeof data.faultId === 'string' ? data.faultId : null,
+            createdAt: toDateOrNull(data.createdAt),
+          };
+        })
+        .sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+export function subscribePerformanceLogs(
+  onData: (logs: PerformanceLogRecord[]) => void,
+  onError?: (err: Error) => void,
+) {
+  const path = 'performansLoglari';
+  const q = query(
+    collection(db, path),
+    where('operator', '>=', ''),
+    orderBy('operator'),
+    limit(200),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: PerformanceLogRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            operator: String(data.operator ?? ''),
+            role: String(data.role ?? 'Ana Operatör'),
+            minutes: Number(data.minutes ?? 0) || 0,
+            machine: String(data.machine ?? ''),
+            costCenter: String(data.costCenter ?? ''),
+            jobType: String(data.jobType ?? ''),
+            action: String(data.action ?? ''),
+            shift: String(data.shift ?? ''),
+            createdAt: toDateOrNull(data.createdAt),
+          };
+        })
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      onData(list);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    },
+  );
+}
+
+async function recordPerformanceEntries(
+  entries: InterventionEntry[],
+  meta: { machine: string; costCenter: string; jobType: string; shift: string },
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+) {
+  const path = 'performansLoglari';
+  for (const e of entries) {
+    const roundedMins = Math.max(0, Math.round(e.minutes));
+    const minRequired =
+      e.role === 'Yardımcı'
+        ? logSettings.helperMinLogMinutes
+        : logSettings.primaryMinLogMinutes;
+    if (minRequired > 0 && roundedMins < minRequired) {
+      continue;
+    }
+    try {
+      await addDoc(collection(db, path), {
+        operator: e.operator,
+        role: e.role,
+        minutes: roundedMins,
+        machine: meta.machine,
+        costCenter: meta.costCenter,
+        jobType: meta.jobType,
+        action: e.action,
+        shift: meta.shift,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+async function setOperatorLock(
+  opId: string,
+  lock: {
+    activeFaultId: string | null;
+    activeFaultMachine: string | null;
+    activeRole: 'primary' | 'helper' | null;
+    activeJobKind: 'fault' | 'planned' | null;
+  },
+) {
+  const path = `bakimOplari/${opId}`;
+  try {
+    await updateDoc(doc(db, 'bakimOplari', opId), {
+      ...lock,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function startOrJoinFaultWithQr(
+  fault: FaultRecord,
+  operator: MaintenanceOperator,
+): Promise<'started' | 'resumed' | 'joined-helper'> {
+  if (operator.activeFaultId && operator.activeFaultId !== fault.id) {
+    throw new Error(
+      `Tek Aktif İş Kilidi: Şu an "${operator.activeFaultMachine ?? 'başka bir iş'}" üzerinde aktif göreviniz var. Yeni iş başlatmadan önce mevcut işi kapatın veya duraklatın.`,
+    );
+  }
+
+  const now = new Date();
+  const path = `arizalar/${fault.id}`;
+
+  // Case 1: Fault already has a different active primary operator -> join as Helper!
+  if (
+    fault.status === 'Müdahalede' &&
+    fault.assignedTo &&
+    !sameOperatorName(fault.assignedTo, operator.name)
+  ) {
+    if (fault.helpers.some((h) => sameOperatorName(h, operator.name))) {
+      return 'joined-helper';
+    }
+    const nextHelpers = [...fault.helpers, operator.name];
+    const nextHelperJoinedAt = {
+      ...fault.helperJoinedAt,
+      [operator.name]: now.toISOString(),
+    };
+    const nextInterventions: InterventionEntry[] = [
+      ...fault.interventions,
+      {
+        operator: operator.name,
+        role: 'Yardımcı',
+        action: 'YARDIMCI OLDU',
+        minutes: 0,
+        startedAt: now.toISOString(),
+      },
+    ];
+
+    try {
+      await updateDoc(doc(db, 'arizalar', fault.id), {
+        helpers: nextHelpers,
+        helperJoinedAt: nextHelperJoinedAt,
+        interventions: nextInterventions,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+
+    await setOperatorLock(operator.id, {
+      activeFaultId: fault.id,
+      activeFaultMachine: fault.machine,
+      activeRole: 'helper',
+      activeJobKind: 'fault',
+    });
+    return 'joined-helper';
+  }
+
+  // Case 2: Claim as Primary Operator (first start or resume from waiting/handover/pause)
+  const isResuming = fault.interventions.length > 0 || fault.startedAt !== null;
+  const closedWaitingLogs = fault.waitingLogs.map((w) => {
+    if (!w.arrivedAt) {
+      const startDate = toDateOrNull(w.startedAt);
+      return {
+        ...w,
+        arrivedAt: now.toISOString(),
+        minutes: diffMinutes(startDate, now),
+      };
+    }
+    return w;
+  });
+
+  const nextInterventions = isResuming
+    ? [
+        ...fault.interventions,
+        {
+          operator: operator.name,
+          role: 'Ana Operatör' as const,
+          action:
+            fault.interventions.some((i) => i.operator === operator.name)
+              ? 'ARIZAYA GERİ DÖNDÜ'
+              : 'ANA BAKIMCI OLARAK DEVRALDI',
+          minutes: 0,
+          startedAt: now.toISOString(),
+        },
+      ]
+    : fault.interventions;
+
+  const responseMinutes =
+    fault.responseMinutes !== null
+      ? fault.responseMinutes
+      : fault.createdAt
+        ? diffMinutes(fault.createdAt, now)
+        : 0;
+
+  try {
+    await updateDoc(doc(db, 'arizalar', fault.id), {
+      status: 'Müdahalede',
+      assignedTo: operator.name,
+      startedAt: fault.startedAt ?? serverTimestamp(),
+      activeStartedAt: serverTimestamp(),
+      waitingLogs: closedWaitingLogs,
+      interventions: nextInterventions,
+      responseMinutes,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await setOperatorLock(operator.id, {
+    activeFaultId: fault.id,
+    activeFaultMachine: fault.machine,
+    activeRole: 'primary',
+    activeJobKind: 'fault',
+  });
+
+  return isResuming ? 'resumed' : 'started';
+}
+
+export async function leaveFaultAsHelper(
+  fault: FaultRecord,
+  operator: MaintenanceOperator,
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+): Promise<{ mins: number; logged: boolean }> {
+  const now = new Date();
+  const joinedStr = fault.helperJoinedAt[operator.name];
+  const joinedAt = toDateOrNull(joinedStr) ?? fault.activeStartedAt ?? now;
+  const mins = diffMinutes(joinedAt, now);
+  const shouldLog = meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes);
+
+  const entry: InterventionEntry = {
+    operator: operator.name,
+    role: 'Yardımcı',
+    action: 'YARDIMDAN AYRILDI',
+    minutes: mins,
+    startedAt: joinedAt.toISOString(),
+    endedAt: now.toISOString(),
+  };
+
+  const nextHelpers = fault.helpers.filter((h) => !sameOperatorName(h, operator.name));
+  const nextHelperJoinedAt = { ...fault.helperJoinedAt };
+  delete nextHelperJoinedAt[operator.name];
+
+  const nextInterventions = shouldLog
+    ? [...fault.interventions, entry]
+    : stripLastHelperJoinMarker(fault.interventions, operator.name);
+  const nextSummary = computeOperatorSummary(nextInterventions);
+
+  const path = `arizalar/${fault.id}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', fault.id), {
+      helpers: nextHelpers,
+      helperJoinedAt: nextHelperJoinedAt,
+      interventions: nextInterventions,
+      operatorDurationSummary: nextSummary,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await setOperatorLock(operator.id, {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  });
+
+  if (shouldLog) {
+    await recordPerformanceEntries(
+      [entry],
+      {
+        machine: fault.machine,
+        costCenter: fault.costCenter,
+        jobType: fault.jobType,
+        shift: fault.shift,
+      },
+      logSettings,
+    );
+  }
+
+  return { mins, logged: shouldLog };
+}
+
+export type PauseVariationKey = 'urgent' | 'part' | 'external' | 'shift' | 'handover';
+
+const VARIATION_META: Record<
+  PauseVariationKey,
+  { status: string; actionText: string; waitingType?: 'Parça Bekliyor' | 'Dış Servis Bekliyor' }
+> = {
+  urgent: {
+    status: 'Acil Geçiş / Duraklatıldı',
+    actionText: 'ACİL BAŞKA ARIZAYA GEÇTİ',
+  },
+  part: {
+    status: 'Parça Bekliyor',
+    actionText: 'PARÇA BEKLİYOR',
+    waitingType: 'Parça Bekliyor',
+  },
+  external: {
+    status: 'Dış Servis Bekliyor',
+    actionText: 'DIŞ SERVİS BEKLİYOR DURUMUNA ALDI',
+    waitingType: 'Dış Servis Bekliyor',
+  },
+  shift: {
+    status: 'Vardiya Devri',
+    actionText: 'VARDİYAYA DEVRETTİ',
+  },
+  handover: {
+    status: 'Arıza Devri',
+    actionText: 'ARIZAYI DEVRETTİ',
+  },
+};
+
+export async function applyFaultPauseVariation(
+  fault: FaultRecord,
+  operator: MaintenanceOperator,
+  allOperators: MaintenanceOperator[],
+  variation: PauseVariationKey,
+  note?: string,
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+): Promise<void> {
+  const now = new Date();
+  const meta = VARIATION_META[variation];
+  const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? now;
+  const primaryMins = diffMinutes(primaryStart, now);
+
+  const newEntries: InterventionEntry[] = [
+    {
+      operator: operator.name,
+      role: 'Ana Operatör',
+      action: meta.actionText,
+      minutes: primaryMins,
+      startedAt: primaryStart.toISOString(),
+      endedAt: now.toISOString(),
+      ...(note?.trim() ? { note: note.trim() } : {}),
+    },
+  ];
+
+  // Also cleanly close & unlock any active helpers; skip logging helpers under helperMinLogMinutes
+  let baseInterventions = [...fault.interventions];
+  for (const helperName of fault.helpers) {
+    const joinedAt = toDateOrNull(fault.helperJoinedAt[helperName]) ?? primaryStart;
+    if (!meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
+      baseInterventions = stripLastHelperJoinMarker(baseInterventions, helperName);
+      continue;
+    }
+    const helperMins = diffMinutes(joinedAt, now);
+    newEntries.push({
+      operator: helperName,
+      role: 'Yardımcı',
+      action: 'YARDIMDAN AYRILDI',
+      minutes: helperMins,
+      startedAt: joinedAt.toISOString(),
+      endedAt: now.toISOString(),
+    });
+  }
+
+  const nextInterventions = [...baseInterventions, ...newEntries];
+  const nextSummary = computeOperatorSummary(nextInterventions);
+  const nextWaitingLogs: WaitingLogEntry[] = meta.waitingType
+    ? [
+        ...fault.waitingLogs,
+        {
+          type: meta.waitingType,
+          startedAt: now.toISOString(),
+          arrivedAt: null,
+          ...(note?.trim() ? { note: note.trim() } : {}),
+        },
+      ]
+    : fault.waitingLogs;
+
+  const path = `arizalar/${fault.id}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', fault.id), {
+      status: meta.status,
+      assignedTo: null,
+      activeStartedAt: null,
+      helpers: [],
+      helperJoinedAt: {},
+      interventions: nextInterventions,
+      operatorDurationSummary: nextSummary,
+      waitingLogs: nextWaitingLogs,
+      handoverNote: note?.trim() ? note.trim() : fault.handoverNote,
+      totalDowntimeMinutes: fault.createdAt ? diffMinutes(fault.createdAt, now) : fault.totalDowntimeMinutes,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Unlock primary + all active helpers
+  const opsToUnlock = allOperators.filter(
+    (op) =>
+      op.id === operator.id ||
+      op.activeFaultId === fault.id ||
+      fault.helpers.some((h) => sameOperatorName(h, op.name)),
+  );
+  for (const op of opsToUnlock) {
+    await setOperatorLock(op.id, {
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+    });
+  }
+
+  await recordPerformanceEntries(
+    newEntries,
+    {
+      machine: fault.machine,
+      costCenter: fault.costCenter,
+      jobType: fault.jobType,
+      shift: fault.shift,
+    },
+    logSettings,
+  );
+}
+
+export async function markWaitingTriggerArrived(
+  fault: FaultRecord,
+  trigger: 'part-arrived' | 'external-arrived',
+): Promise<void> {
+  const now = new Date();
+  const targetStatus = trigger === 'part-arrived' ? 'Yedek Parça Geldi' : 'Dış Servis Geldi';
+  const nextWaitingLogs = fault.waitingLogs.map((w) => {
+    if (!w.arrivedAt) {
+      const startDate = toDateOrNull(w.startedAt);
+      return {
+        ...w,
+        arrivedAt: now.toISOString(),
+        minutes: diffMinutes(startDate, now),
+      };
+    }
+    return w;
+  });
+
+  const path = `arizalar/${fault.id}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', fault.id), {
+      status: targetStatus,
+      waitingLogs: nextWaitingLogs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface CloseFaultInput {
+  faultReason: string;
+  downtimeReason: string;
+  workDone: string;
+  replacedParts: string;
+}
+
+export function buildClosingEntriesPreview(
+  fault: FaultRecord,
+  primaryOperatorName: string,
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+) {
+  const now = new Date();
+  const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
+  const primaryMins = diffMinutes(primaryStart, now);
+
+  const closingEntries: InterventionEntry[] = [
+    {
+      operator: primaryOperatorName,
+      role: 'Ana Operatör',
+      action: 'ARIZAYI KAPATTI',
+      minutes: primaryMins,
+      startedAt: primaryStart.toISOString(),
+      endedAt: now.toISOString(),
+    },
+  ];
+
+  // Auto-close every active helper when primary operator closes; skip logging helpers under helperMinLogMinutes
+  let baseInterventions = [...fault.interventions];
+  const skippedHelpers: string[] = [];
+  for (const helperName of fault.helpers) {
+    const joinedAt = toDateOrNull(fault.helperJoinedAt[helperName]) ?? primaryStart;
+    if (!meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
+      baseInterventions = stripLastHelperJoinMarker(baseInterventions, helperName);
+      skippedHelpers.push(helperName);
+      continue;
+    }
+    const helperMins = diffMinutes(joinedAt, now);
+    closingEntries.push({
+      operator: helperName,
+      role: 'Yardımcı',
+      action: 'YARDIMI TAMAMLADI',
+      minutes: helperMins,
+      startedAt: joinedAt.toISOString(),
+      endedAt: now.toISOString(),
+    });
+  }
+
+  const finalInterventions = [...baseInterventions, ...closingEntries];
+  const totalMinutes = fault.startedAt
+    ? diffMinutes(fault.startedAt, now)
+    : finalInterventions.reduce((acc, item) => acc + item.minutes, 0);
+
+  return { now, closingEntries, finalInterventions, totalMinutes, skippedHelpers };
+}
+
+export async function closeFaultArchiveToSheetsAndDelete(
+  fault: FaultRecord,
+  operator: MaintenanceOperator,
+  allOperators: MaintenanceOperator[],
+  input: CloseFaultInput,
+  sheetsWebhookUrl: string | null,
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+): Promise<{ sheetSynced: boolean; sheetError?: string; closedHelpersCount: number }> {
+  const { now, closingEntries, finalInterventions, totalMinutes } = buildClosingEntriesPreview(
+    fault,
+    operator.name,
+    logSettings,
+  );
+
+  const row = buildArizaGirisRow(fault, {
+    faultReason: input.faultReason,
+    downtimeReason: input.downtimeReason,
+    workDone: input.workDone,
+    replacedParts: input.replacedParts,
+    closedAt: now,
+    finalInterventions,
+    totalMinutes,
+  });
+
+  // STEP 1: Send directly to Google Sheets (ariza-giris A-P) via passwordless Apps Script bridge if configured
+  let sheetSynced = false;
+  let sheetError: string | undefined;
+  if (sheetsWebhookUrl && sheetsWebhookUrl.trim()) {
+    const res = await sendRowsToSheetsWebhook(sheetsWebhookUrl, [row]);
+    sheetSynced = res.ok;
+    sheetError = res.error;
+  }
+
+  // STEP 2: Persist permanent archive backup in kapananArizalar (so zero closed records are ever lost)
+  const archivePath = 'kapananArizalar';
+  try {
+    await addDoc(collection(db, archivePath), {
+      machine: fault.machine || 'Bilinmeyen Makine',
+      costCenter: fault.costCenter || '-',
+      closedBy: operator.name,
+      row,
+      sheetSynced,
+      closedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, archivePath);
+  }
+
+  // STEP 3: Persist Ad & Süre performance rows to performansLoglari (respecting admin min duration rules)
+  await recordPerformanceEntries(
+    closingEntries,
+    {
+      machine: fault.machine,
+      costCenter: fault.costCenter,
+      jobType: fault.jobType,
+      shift: fault.shift,
+    },
+    logSettings,
+  );
+
+  // STEP 4: Unlock primary operator AND all active helper operators
+  const opsToUnlock = allOperators.filter(
+    (op) =>
+      op.id === operator.id ||
+      op.activeFaultId === fault.id ||
+      fault.helpers.some((h) => sameOperatorName(h, op.name)),
+  );
+  for (const op of opsToUnlock) {
+    await setOperatorLock(op.id, {
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+    });
+  }
+
+  // STEP 5: Safely delete active fault from arizalar
+  const path = `arizalar/${fault.id}`;
+  try {
+    await deleteDoc(doc(db, 'arizalar', fault.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  return { sheetSynced, sheetError, closedHelpersCount: fault.helpers.length };
+}
+
+// ==================== ADMIN & OPERATOR ACCOUNTS ====================
+
+export function makeOperatorSlugId(name: string): string {
+  const trMap: Record<string, string> = {
+    ç: 'c',
+    Ç: 'c',
+    ğ: 'g',
+    Ğ: 'g',
+    ı: 'i',
+    İ: 'i',
+    ö: 'o',
+    Ö: 'o',
+    ş: 's',
+    Ş: 's',
+    ü: 'u',
+    Ü: 'u',
+  };
+  const ascii = name
+    .trim()
+    .split('')
+    .map((ch) => trMap[ch] ?? ch)
+    .join('')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `op-${ascii || 'personel'}`.slice(0, 80);
+}
+
+export async function createOperatorProfile(input: {
+  name: string;
+  pin: string;
+  discipline: Discipline;
+  role: OperatorRole;
+  photoUrl?: string;
+}): Promise<MaintenanceOperator> {
+  const pinHash = await hashPin(input.pin);
+  const opId = makeOperatorSlugId(input.name);
+  const path = `bakimOplari/${opId}`;
+  try {
+    await setDoc(doc(db, 'bakimOplari', opId), {
+      name: input.name.trim(),
+      pinHash,
+      discipline: input.discipline,
+      role: input.role,
+      photoUrl: input.photoUrl?.trim() || null,
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+      qrBypassUntil: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+  return {
+    id: opId,
+    name: input.name.trim(),
+    pinHash,
+    discipline: input.discipline,
+    role: input.role,
+    photoUrl: input.photoUrl?.trim() || null,
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+    qrBypassUntil: null,
+  };
+}
+
+export async function resolveOperatorByPin(
+  pin: string,
+  firestoreOperators: MaintenanceOperator[],
+): Promise<{
+  operator: MaintenanceOperator | null;
+  liveVeri: Awaited<ReturnType<typeof fetchLiveVeriSheet>> | null;
+}> {
+  const cleaned = pin.trim();
+  if (cleaned.length < 3) return { operator: null, liveVeri: null };
+  const hashed = await hashPin(cleaned);
+
+  // 1. LIVE source of truth: fetch Google Sheets "veri" tab (OP İSİLERİ, şifre, YETKİ, FOTO)
+  const liveVeri = await fetchLiveVeriSheet(DEFAULT_SPREADSHEET_ID);
+
+  if (liveVeri.source === 'sheets' && liveVeri.sheetOperators.length > 0) {
+    const matchedSeed = liveVeri.sheetOperators.find((item) => item.pin.trim() === cleaned);
+    if (matchedSeed) {
+      const opId = makeOperatorSlugId(matchedSeed.name);
+      const existing = firestoreOperators.find((o) => o.id === opId);
+      const updatedOp: MaintenanceOperator = {
+        id: opId,
+        name: matchedSeed.name.trim(),
+        pinHash: hashed,
+        discipline: matchedSeed.discipline,
+        role: matchedSeed.role,
+        photoUrl: matchedSeed.photoUrl?.trim() || existing?.photoUrl || null,
+        activeFaultId: existing?.activeFaultId ?? null,
+        activeFaultMachine: existing?.activeFaultMachine ?? null,
+        activeRole: existing?.activeRole ?? null,
+        activeJobKind: existing?.activeJobKind ?? null,
+        qrBypassUntil: existing?.qrBypassUntil ?? null,
+      };
+
+      const needsWrite =
+        !existing ||
+        existing.pinHash !== hashed ||
+        existing.name !== updatedOp.name ||
+        existing.role !== updatedOp.role ||
+        existing.discipline !== updatedOp.discipline ||
+        (existing.photoUrl ?? null) !== (updatedOp.photoUrl ?? null);
+
+      if (needsWrite) {
+        try {
+          await setDoc(doc(db, 'bakimOplari', opId), {
+            name: updatedOp.name,
+            pinHash: hashed,
+            discipline: updatedOp.discipline,
+            role: updatedOp.role,
+            photoUrl: updatedOp.photoUrl ?? null,
+            activeFaultId: updatedOp.activeFaultId,
+            activeFaultMachine: updatedOp.activeFaultMachine,
+            activeRole: updatedOp.activeRole,
+            activeJobKind: updatedOp.activeJobKind,
+            qrBypassUntil: updatedOp.qrBypassUntil ?? null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal if offline; operator can still work locally
+        }
+      }
+      return { operator: updatedOp, liveVeri };
+    }
+
+    // If PIN didn't match anyone in the live "veri" sheet:
+    // ONLY allow Firestore-only custom operators that are NOT listed in "veri"
+    // (so if someone's password in "veri" was changed, their old password is immediately rejected!)
+    const sheetNameSet = new Set(
+      liveVeri.sheetOperators.map((s) => s.name.trim().toLocaleUpperCase('tr-TR')),
+    );
+    const firestoreOnlyMatch = firestoreOperators.find(
+      (op) =>
+        op.pinHash === hashed && !sheetNameSet.has(op.name.trim().toLocaleUpperCase('tr-TR')),
+    );
+    return { operator: firestoreOnlyMatch ?? null, liveVeri };
+  }
+
+  // 2. Offline fallback (Google Sheets unreachable): check cached Firestore bakimOplari first
+  const fromFirestore = firestoreOperators.find((op) => op.pinHash === hashed);
+  if (fromFirestore) return { operator: fromFirestore, liveVeri: null };
+
+  // 3. Offline fallback if Firestore is also empty: check built-in default roster
+  const seed = DEFAULT_VERI_OPERATORS.find((item) => item.pin === cleaned);
+  if (!seed) return { operator: null, liveVeri: null };
+
+  const opId = makeOperatorSlugId(seed.name);
+  const existingById = firestoreOperators.find(
+    (op) =>
+      op.id === opId ||
+      op.name.toLocaleUpperCase('tr-TR') === seed.name.toLocaleUpperCase('tr-TR'),
+  );
+  if (existingById) return { operator: null, liveVeri: null };
+
+  return {
+    operator: {
+      id: opId,
+      name: seed.name,
+      pinHash: hashed,
+      discipline: seed.discipline,
+      role: seed.role,
+      photoUrl: seed.photoUrl ?? null,
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+    },
+    liveVeri: null,
+  };
+}
+
+export async function syncOperatorsFromVeriSheet(
+  seeds: SheetOperatorSeed[],
+  existingOperators: MaintenanceOperator[],
+): Promise<{ total: number; updated: number }> {
+  let updated = 0;
+  for (const seed of seeds) {
+    const opId = makeOperatorSlugId(seed.name);
+    const existing = existingOperators.find((o) => o.id === opId);
+    const pinHash = await hashPin(seed.pin.trim());
+    const nextPhoto = seed.photoUrl?.trim() || existing?.photoUrl || null;
+    const nextName = seed.name.trim();
+
+    const unchanged =
+      existing &&
+      existing.name === nextName &&
+      existing.pinHash === pinHash &&
+      existing.discipline === seed.discipline &&
+      existing.role === seed.role &&
+      (existing.photoUrl ?? null) === nextPhoto;
+
+    if (unchanged) continue;
+
+    const path = `bakimOplari/${opId}`;
+    try {
+      await setDoc(doc(db, 'bakimOplari', opId), {
+        name: nextName,
+        pinHash,
+        discipline: seed.discipline,
+        role: seed.role,
+        photoUrl: nextPhoto,
+        activeFaultId: existing?.activeFaultId ?? null,
+        activeFaultMachine: existing?.activeFaultMachine ?? null,
+        activeRole: existing?.activeRole ?? null,
+        activeJobKind: existing?.activeJobKind ?? null,
+        qrBypassUntil: existing?.qrBypassUntil ?? null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      updated += 1;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+  return { total: seeds.length, updated };
+}
+
+export async function deleteOperatorProfile(opId: string): Promise<void> {
+  const path = `bakimOplari/${opId}`;
+  try {
+    await deleteDoc(doc(db, 'bakimOplari', opId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function forceUnlockOperator(opId: string): Promise<void> {
+  await setOperatorLock(opId, {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  });
+}
+
+export async function setOperatorQrBypass(
+  opId: string,
+  preset: QrBypassPreset,
+): Promise<string | null> {
+  const value = computeQrBypassUntilValue(preset);
+  const path = `bakimOplari/${opId}`;
+  try {
+    await updateDoc(doc(db, 'bakimOplari', opId), {
+      qrBypassUntil: value,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+  return value;
+}
+
+export async function setAllOperatorsQrBypass(
+  operators: MaintenanceOperator[],
+  preset: QrBypassPreset,
+): Promise<number> {
+  const value = computeQrBypassUntilValue(preset);
+  const targets = operators.filter((op) => op.role !== 'admin' && op.discipline !== 'Admin');
+  let count = 0;
+  for (const op of targets) {
+    const path = `bakimOplari/${op.id}`;
+    try {
+      await updateDoc(doc(db, 'bakimOplari', op.id), {
+        qrBypassUntil: value,
+        updatedAt: serverTimestamp(),
+      });
+      count += 1;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+  return count;
+}
+
+export async function assignFaultByAdmin(
+  faultId: string,
+  operatorName: string | null,
+  adminName: string,
+): Promise<void> {
+  const path = `arizalar/${faultId}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', faultId), {
+      preAssignedTo: operatorName,
+      assignedByAdmin: operatorName ? adminName : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// ==================== PLANNED MAINTENANCE ====================
+
+export async function createPlannedOrderByAdmin(input: {
+  machine: string;
+  costCenter: string;
+  title: string;
+  period: PlannedMaintenanceOrder['period'];
+  dueDate: string;
+  preAssignedTo: string | null;
+  assignedByAdmin: string;
+  checklistLabels: string[];
+  notes?: string;
+}): Promise<void> {
+  const path = 'planliBakimlar';
+  const checklist: ChecklistItem[] = input.checklistLabels
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((label, idx) => ({
+      id: `chk-${Date.now()}-${idx}`,
+      label,
+      done: false,
+    }));
+
+  try {
+    await addDoc(collection(db, path), {
+      machine: input.machine.trim(),
+      costCenter: input.costCenter.trim(),
+      title: input.title.trim(),
+      period: input.period,
+      jobType: 'PLANLI BAKIM',
+      status: 'Planlı Bakım',
+      preAssignedTo: input.preAssignedTo,
+      assignedByAdmin: input.preAssignedTo ? input.assignedByAdmin : null,
+      assignedTo: null,
+      startedAt: null,
+      dueDate: input.dueDate,
+      nextPlannedDate: '',
+      notes: input.notes?.trim() ?? '',
+      checklist,
+      interventions: [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function assignPlannedOrderByAdmin(
+  orderId: string,
+  operatorName: string | null,
+  adminName: string,
+): Promise<void> {
+  const path = `planliBakimlar/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'planliBakimlar', orderId), {
+      preAssignedTo: operatorName,
+      assignedByAdmin: operatorName ? adminName : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function startPlannedOrderWithQr(
+  order: PlannedMaintenanceOrder,
+  operator: MaintenanceOperator,
+): Promise<void> {
+  if (operator.activeFaultId && operator.activeFaultId !== order.id) {
+    throw new Error(
+      `Tek Aktif İş Kilidi: Şu an "${operator.activeFaultMachine ?? 'başka bir iş'}" üzerinde aktif göreviniz var.`,
+    );
+  }
+  const path = `planliBakimlar/${order.id}`;
+  try {
+    await updateDoc(doc(db, 'planliBakimlar', order.id), {
+      status: 'Müdahalede',
+      assignedTo: operator.name,
+      startedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await setOperatorLock(operator.id, {
+    activeFaultId: order.id,
+    activeFaultMachine: `${order.machine} (Planlı)`,
+    activeRole: 'primary',
+    activeJobKind: 'planned',
+  });
+}
+
+export async function togglePlannedChecklistItem(
+  order: PlannedMaintenanceOrder,
+  itemId: string,
+): Promise<void> {
+  const nextChecklist = order.checklist.map((item) =>
+    item.id === itemId ? { ...item, done: !item.done } : item,
+  );
+  const path = `planliBakimlar/${order.id}`;
+  try {
+    await updateDoc(doc(db, 'planliBakimlar', order.id), {
+      checklist: nextChecklist,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function pausePlannedOrderForUrgent(
+  order: PlannedMaintenanceOrder,
+  operator: MaintenanceOperator,
+): Promise<void> {
+  const now = new Date();
+  const mins = diffMinutes(order.startedAt, now);
+  const entry: InterventionEntry = {
+    operator: operator.name,
+    role: 'Ana Operatör',
+    action: 'PLANLI BAKIM DURAKLATILDI (ACİL ARIZA)',
+    minutes: mins,
+    ...(order.startedAt ? { startedAt: order.startedAt.toISOString() } : {}),
+    endedAt: now.toISOString(),
+  };
+
+  const path = `planliBakimlar/${order.id}`;
+  try {
+    await updateDoc(doc(db, 'planliBakimlar', order.id), {
+      status: 'Duraklatıldı',
+      assignedTo: null,
+      startedAt: null,
+      interventions: [...order.interventions, entry],
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await setOperatorLock(operator.id, {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  });
+
+  await recordPerformanceEntries([entry], {
+    machine: order.machine,
+    costCenter: order.costCenter,
+    jobType: 'PLANLI BAKIM',
+    shift: '',
+  });
+}
+
+function computeNextDueDate(period: PlannedMaintenanceOrder['period']): string {
+  const next = new Date();
+  if (period === 'Haftalık') next.setDate(next.getDate() + 7);
+  else if (period === 'Aylık') next.setMonth(next.getMonth() + 1);
+  else if (period === '3 Aylık') next.setMonth(next.getMonth() + 3);
+  else next.setFullYear(next.getFullYear() + 1);
+  return next.toISOString().slice(0, 10);
+}
+
+export async function completePlannedOrder(
+  order: PlannedMaintenanceOrder,
+  operator: MaintenanceOperator,
+  notes: string,
+): Promise<void> {
+  const now = new Date();
+  const mins = diffMinutes(order.startedAt, now);
+  const entry: InterventionEntry = {
+    operator: operator.name,
+    role: 'Ana Operatör',
+    action: 'PLANLI BAKIMI TAMAMLADI',
+    minutes: mins,
+    ...(order.startedAt ? { startedAt: order.startedAt.toISOString() } : {}),
+    endedAt: now.toISOString(),
+  };
+
+  const path = `planliBakimlar/${order.id}`;
+  try {
+    await updateDoc(doc(db, 'planliBakimlar', order.id), {
+      status: 'Tamamlandı',
+      assignedTo: null,
+      startedAt: null,
+      notes: notes.trim() || order.notes,
+      nextPlannedDate: computeNextDueDate(order.period),
+      interventions: [...order.interventions, entry],
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await setOperatorLock(operator.id, {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  });
+
+  await recordPerformanceEntries([entry], {
+    machine: order.machine,
+    costCenter: order.costCenter,
+    jobType: 'PLANLI BAKIM',
+    shift: '',
+  });
+}
+
+export async function deletePlannedOrderByAdmin(orderId: string): Promise<void> {
+  const path = `planliBakimlar/${orderId}`;
+  try {
+    await deleteDoc(doc(db, 'planliBakimlar', orderId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ==================== TEAM MESSAGING ====================
+
+export async function sendTeamMessage(input: {
+  senderName: string;
+  senderDiscipline: string;
+  senderUid: string;
+  text: string;
+  machine?: string | null;
+  faultId?: string | null;
+}): Promise<void> {
+  const path = 'mesajlar';
+  try {
+    await addDoc(collection(db, path), {
+      senderName: input.senderName,
+      senderDiscipline: input.senderDiscipline,
+      senderUid: input.senderUid,
+      text: input.text.trim(),
+      machine: input.machine || null,
+      faultId: input.faultId || null,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteTeamMessageByAdmin(messageId: string): Promise<void> {
+  const path = `mesajlar/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'mesajlar', messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ==================== SHEETS WEBHOOK & ARCHIVE BACKUP ====================
+
+export function subscribeSheetsWebhookUrl(onData: (url: string) => void) {
+  return onSnapshot(
+    doc(db, 'ayarlar', 'sheetsConfig'),
+    (snap) => {
+      const data = snap.data() as { sheetsWebhookUrl?: string } | undefined;
+      onData(typeof data?.sheetsWebhookUrl === 'string' ? data.sheetsWebhookUrl : '');
+    },
+    () => {
+      onData('');
+    },
+  );
+}
+
+export async function saveSheetsWebhookUrl(webhookUrl: string): Promise<void> {
+  const cleaned = webhookUrl.trim();
+  const path = 'ayarlar/sheetsConfig';
+  try {
+    await setDoc(doc(db, 'ayarlar', 'sheetsConfig'), {
+      sheetsWebhookUrl: cleaned || null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeLogDurationSettings(
+  onData: (settings: LogDurationSettings) => void,
+) {
+  return onSnapshot(
+    doc(db, 'ayarlar', 'logConfig'),
+    (snap) => {
+      const data = snap.data() as
+        | { helperMinLogMinutes?: unknown; primaryMinLogMinutes?: unknown }
+        | undefined;
+      const helperRaw =
+        typeof data?.helperMinLogMinutes === 'number' && !Number.isNaN(data.helperMinLogMinutes)
+          ? Math.max(0, Math.min(1440, Math.round(data.helperMinLogMinutes)))
+          : DEFAULT_LOG_DURATION_SETTINGS.helperMinLogMinutes;
+      const primaryRaw =
+        typeof data?.primaryMinLogMinutes === 'number' && !Number.isNaN(data.primaryMinLogMinutes)
+          ? Math.max(0, Math.min(1440, Math.round(data.primaryMinLogMinutes)))
+          : DEFAULT_LOG_DURATION_SETTINGS.primaryMinLogMinutes;
+      onData({
+        helperMinLogMinutes: helperRaw,
+        primaryMinLogMinutes: primaryRaw,
+      });
+    },
+    () => {
+      onData({ ...DEFAULT_LOG_DURATION_SETTINGS });
+    },
+  );
+}
+
+export async function saveLogDurationSettings(
+  settings: LogDurationSettings,
+): Promise<LogDurationSettings> {
+  const normalized: LogDurationSettings = {
+    helperMinLogMinutes: Math.max(
+      0,
+      Math.min(1440, Math.round(Number(settings.helperMinLogMinutes) || 0)),
+    ),
+    primaryMinLogMinutes: Math.max(
+      0,
+      Math.min(1440, Math.round(Number(settings.primaryMinLogMinutes) || 0)),
+    ),
+  };
+  const path = 'ayarlar/logConfig';
+  try {
+    await setDoc(doc(db, 'ayarlar', 'logConfig'), {
+      helperMinLogMinutes: normalized.helperMinLogMinutes,
+      primaryMinLogMinutes: normalized.primaryMinLogMinutes,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  return normalized;
+}
+
+// ==================== MACHINE PHYSICAL QR STICKER REGISTRY ====================
+
+export function subscribeMachineQrMappings(
+  onData: (mappings: MachineQrMapping[]) => void,
+) {
+  const q = query(collection(db, 'makineQrKodlari'), where('machine', '>=', ''), limit(400));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: MachineQrMapping[] = snapshot.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const qrCode = String(data.qrCode ?? '');
+        const qrToken = String(data.qrToken ?? '') || extractQrToken(qrCode);
+        return {
+          id: d.id,
+          machine: String(data.machine ?? ''),
+          costCenter: String(data.costCenter ?? ''),
+          qrCode,
+          qrToken,
+          pairedBy: typeof data.pairedBy === 'string' ? data.pairedBy : undefined,
+        };
+      });
+      onData(list);
+    },
+    () => {
+      onData([]);
+    },
+  );
+}
+
+export async function saveMachineQrMapping(input: {
+  machine: string;
+  costCenter?: string;
+  qrCode: string;
+  pairedBy?: string;
+}): Promise<MachineQrMapping> {
+  const machine = input.machine.trim().slice(0, 200);
+  const qrCode = input.qrCode.trim().slice(0, 500);
+  const qrToken = extractQrToken(qrCode).slice(0, 200);
+  if (!machine || !qrCode || !qrToken) {
+    throw new Error('Makine adı ve QR kodu boş olamaz.');
+  }
+  const id = makeMachineQrDocId(machine);
+  const costCenter = (input.costCenter ?? '').trim().slice(0, 200);
+  const pairedBy = (input.pairedBy ?? '').trim().slice(0, 120);
+  const path = `makineQrKodlari/${id}`;
+  try {
+    await setDoc(doc(db, 'makineQrKodlari', id), {
+      machine,
+      costCenter,
+      qrCode,
+      qrToken,
+      pairedBy: pairedBy || 'Sistem',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  return { id, machine, costCenter, qrCode, qrToken, pairedBy: pairedBy || 'Sistem' };
+}
+
+export async function deleteMachineQrMapping(id: string): Promise<void> {
+  const path = `makineQrKodlari/${id}`;
+  try {
+    await deleteDoc(doc(db, 'makineQrKodlari', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function bulkImportMachineQrMappings(
+  rawLines: string,
+  pairedBy: string,
+): Promise<number> {
+  const lines = rawLines
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let saved = 0;
+  for (const line of lines) {
+    // Support Tab (Excel/Sheets copy-paste), semicolon, pipe, or comma separation
+    const parts = line.includes('\t')
+      ? line.split('\t')
+      : line.includes(';')
+        ? line.split(';')
+        : line.includes('|')
+          ? line.split('|')
+          : line.split(',');
+    if (parts.length < 2) continue;
+    const col0 = parts[0].trim();
+    const col1 = parts[1].trim();
+    const col2 = parts[2]?.trim() ?? '';
+
+    // Auto-detect column order: if col0 looks like a URL or 8-char hex row ID and col1 looks like a machine name, swap!
+    const col0IsQr =
+      col0.toLowerCase().includes('appsheet.com') ||
+      /^[0-9a-f]{8}$/i.test(col0) ||
+      col0.toLowerCase().includes('row=');
+    const machine = col0IsQr ? col1 : col0;
+    const qrCode = col0IsQr ? col0 : col1;
+    const costCenter = col2;
+
+    if (!machine || !qrCode) continue;
+    // Skip header row
+    const upperM = machine.toLocaleUpperCase('tr-TR');
+    if (upperM.includes('MAKİNE') || upperM.includes('MAKINE') || upperM === 'ROW ID') {
+      continue;
+    }
+
+    await saveMachineQrMapping({ machine, costCenter, qrCode, pairedBy });
+    saved += 1;
+  }
+  return saved;
+}
+
+export function subscribeArchivedFaults(onData: (records: ArchivedFaultRecord[]) => void) {
+  const q = query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: ArchivedFaultRecord[] = snapshot.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            machine: String(data.machine ?? ''),
+            costCenter: String(data.costCenter ?? ''),
+            closedBy: String(data.closedBy ?? ''),
+            row: Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [],
+            sheetSynced: Boolean(data.sheetSynced),
+            closedAt: toDateOrNull(data.closedAt),
+          };
+        })
+        .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0));
+      onData(list);
+    },
+    () => {
+      onData([]);
+    },
+  );
+}
+
+export async function syncPendingArchivesToWebhook(
+  webhookUrl: string,
+  archives: ArchivedFaultRecord[],
+): Promise<number> {
+  // Send in chronological order (oldest first) so rows append cleanly in time order
+  const pending = archives
+    .filter((a) => !a.sheetSynced && a.row.length > 0)
+    .sort((a, b) => (a.closedAt?.getTime() ?? 0) - (b.closedAt?.getTime() ?? 0));
+  if (pending.length === 0) return 0;
+
+  const res = await sendRowsToSheetsWebhook(
+    webhookUrl,
+    pending.map((p) => p.row),
+  );
+  if (!res.ok) {
+    throw new Error(
+      res.error || 'Google Sheets Web App adresine bağlanılamadı. Adresi kontrol edin.',
+    );
+  }
+
+  for (const item of pending) {
+    await updateDoc(doc(db, 'kapananArizalar', item.id), { sheetSynced: true });
+  }
+  return pending.length;
+}

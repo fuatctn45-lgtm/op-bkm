@@ -1,0 +1,1533 @@
+import {
+  AlertTriangle,
+  BarChart3,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  LockOpen,
+  MessageSquare,
+  QrCode,
+  RefreshCw,
+  Send,
+  Trash2,
+  Upload,
+  UserCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  APPS_SCRIPT_BRIDGE_CODE,
+  ARCHIVE_SHEET_NAME,
+  exportArchivedRowsToCsv,
+  formatTrDuration,
+  formatTrTime,
+  REFERENCE_SHEET_NAME,
+  testSheetsWebhook,
+} from '../../lib/googleSheets';
+import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
+import {
+  formatQrBypassRemaining,
+  isOperatorQrBypassActive,
+  mergeMachineQrMappings,
+  normalizeOperatorName,
+  sameOperatorName,
+} from '../../lib/maintenanceService';
+import type {
+  ArchivedFaultRecord,
+  Discipline,
+  FaultRecord,
+  LogDurationSettings,
+  MachineQrMapping,
+  MaintenanceOperator,
+  OperatorRole,
+  PerformanceLogRecord,
+  QrBypassPreset,
+  ReferenceLists,
+  TeamMessage,
+} from '../../types/app';
+import { QrScannerModal } from './QrScannerModal';
+
+interface AdminPanelViewProps {
+  currentAdmin: MaintenanceOperator;
+  faults: FaultRecord[];
+  operators: MaintenanceOperator[];
+  messages: TeamMessage[];
+  performanceLogs: PerformanceLogRecord[];
+  archivedFaults: ArchivedFaultRecord[];
+  referenceLists: ReferenceLists;
+  spreadsheetId: string;
+  sheetsWebhookUrl: string;
+  logSettings: LogDurationSettings;
+  machineQrMappings: MachineQrMapping[];
+  onAssignFault: (faultId: string, operatorName: string | null) => Promise<void>;
+  onCreateOperator: (input: {
+    name: string;
+    pin: string;
+    discipline: Discipline;
+    role: OperatorRole;
+    photoUrl?: string;
+  }) => Promise<void>;
+  onDeleteOperator: (opId: string) => Promise<void>;
+  onForceUnlockOperator: (opId: string) => Promise<void>;
+  onSetOperatorQrBypass: (op: MaintenanceOperator, preset: QrBypassPreset) => Promise<void>;
+  onSetAllOperatorsQrBypass: (preset: QrBypassPreset) => Promise<void>;
+  onSaveLogDurationSettings: (settings: LogDurationSettings) => Promise<void>;
+  onSaveMachineQrMapping: (input: {
+    machine: string;
+    costCenter?: string;
+    qrCode: string;
+  }) => Promise<void>;
+  onDeleteMachineQrMapping: (id: string) => Promise<void>;
+  onBulkImportMachineQr: (rawText: string) => Promise<number>;
+  onDeleteMessage: (msgId: string) => Promise<void>;
+  onSyncVeriSheet: () => Promise<void>;
+  onSaveSheetsWebhookUrl: (url: string) => Promise<void>;
+  onPushPendingArchives: () => Promise<void>;
+}
+
+const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
+  { id: 'required', label: 'QR Zorunlu' },
+  { id: '1h', label: '1 Saat' },
+  { id: '4h', label: '4 Saat' },
+  { id: '8h', label: '8 Saat' },
+  { id: '24h', label: '1 Gün' },
+  { id: 'always', label: 'Süresiz' },
+];
+
+type AdminSubTab = 'assign' | 'operators' | 'qr' | 'performance' | 'messages';
+
+export function AdminPanelView({
+  currentAdmin,
+  faults,
+  operators,
+  messages,
+  performanceLogs,
+  archivedFaults,
+  referenceLists,
+  spreadsheetId,
+  sheetsWebhookUrl,
+  logSettings,
+  machineQrMappings,
+  onAssignFault,
+  onCreateOperator,
+  onDeleteOperator,
+  onForceUnlockOperator,
+  onSetOperatorQrBypass,
+  onSetAllOperatorsQrBypass,
+  onSaveLogDurationSettings,
+  onSaveMachineQrMapping,
+  onDeleteMachineQrMapping,
+  onBulkImportMachineQr,
+  onDeleteMessage,
+  onSyncVeriSheet,
+  onSaveSheetsWebhookUrl,
+  onPushPendingArchives,
+}: AdminPanelViewProps) {
+  const [subTab, setSubTab] = useState<AdminSubTab>('assign');
+
+  // Machine QR Management
+  const [qrMachineInput, setQrMachineInput] = useState('');
+  const [qrCostCenterInput, setQrCostCenterInput] = useState('');
+  const [qrCodeInput, setQrCodeInput] = useState('');
+  const [qrSaving, setQrSaving] = useState(false);
+  const [bulkQrText, setBulkQrText] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [pairScanTarget, setPairScanTarget] = useState<{
+    machine: string;
+    costCenter: string;
+  } | null>(null);
+
+  const mergedQrMappings = useMemo(
+    () => mergeMachineQrMappings(machineQrMappings),
+    [machineQrMappings],
+  );
+
+  const knownMachines = useMemo(() => {
+    const map = new Map<string, { machine: string; costCenter: string }>();
+    for (const f of faults) {
+      if (f.machine) map.set(f.machine.trim().toLocaleUpperCase('tr-TR'), { machine: f.machine.trim(), costCenter: f.costCenter.trim() });
+    }
+    for (const a of archivedFaults) {
+      if (a.machine) {
+        const k = a.machine.trim().toLocaleUpperCase('tr-TR');
+        if (!map.has(k)) map.set(k, { machine: a.machine.trim(), costCenter: a.costCenter.trim() });
+      }
+    }
+    for (const m of referenceLists.machines) {
+      if (m.machine) {
+        const k = m.machine.trim().toLocaleUpperCase('tr-TR');
+        if (!map.has(k)) map.set(k, { machine: m.machine.trim(), costCenter: m.costCenter.trim() });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.machine.localeCompare(b.machine, 'tr'));
+  }, [faults, archivedFaults, referenceLists.machines]);
+
+  // New Operator Form
+  const [opName, setOpName] = useState('');
+  const [opPin, setOpPin] = useState('');
+  const [opDiscipline, setOpDiscipline] = useState<Discipline>('Teknisyen');
+  const [opRole, setOpRole] = useState<OperatorRole>('operator');
+  const [opPhotoUrl, setOpPhotoUrl] = useState('');
+  const [opBusy, setOpBusy] = useState(false);
+  const [qrBusyId, setQrBusyId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [helperMinInput, setHelperMinInput] = useState(String(logSettings.helperMinLogMinutes));
+  const [primaryMinInput, setPrimaryMinInput] = useState(String(logSettings.primaryMinLogMinutes));
+  const [savingLogSettings, setSavingLogSettings] = useState(false);
+
+  useEffect(() => {
+    setHelperMinInput(String(logSettings.helperMinLogMinutes));
+    setPrimaryMinInput(String(logSettings.primaryMinLogMinutes));
+  }, [logSettings.helperMinLogMinutes, logSettings.primaryMinLogMinutes]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const [syncingSheets, setSyncingSheets] = useState(false);
+  const [webhookInput, setWebhookInput] = useState(sheetsWebhookUrl);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookFeedback, setWebhookFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [pushingArchives, setPushingArchives] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+  const [showScriptCode, setShowScriptCode] = useState(false);
+
+  useEffect(() => {
+    setWebhookInput(sheetsWebhookUrl);
+  }, [sheetsWebhookUrl]);
+
+  const pendingArchiveCount = archivedFaults.filter((a) => !a.sheetSynced).length;
+
+  const filteredPerformanceLogs = useMemo(() => {
+    return performanceLogs.filter((log) => {
+      if (log.role === 'Yardımcı') {
+        return log.minutes >= logSettings.helperMinLogMinutes;
+      }
+      return log.minutes >= logSettings.primaryMinLogMinutes;
+    });
+  }, [performanceLogs, logSettings.helperMinLogMinutes, logSettings.primaryMinLogMinutes]);
+
+  const excludedLogCount = performanceLogs.length - filteredPerformanceLogs.length;
+
+  const operatorSummary = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; totalMinutes: number; primaryMinutes: number; helperMinutes: number; count: number }
+    >();
+    for (const log of filteredPerformanceLogs) {
+      const existing = map.get(log.operator) ?? {
+        name: log.operator,
+        totalMinutes: 0,
+        primaryMinutes: 0,
+        helperMinutes: 0,
+        count: 0,
+      };
+      existing.totalMinutes += log.minutes;
+      if (log.role === 'Yardımcı') {
+        existing.helperMinutes += log.minutes;
+      } else {
+        existing.primaryMinutes += log.minutes;
+      }
+      existing.count += 1;
+      map.set(log.operator, existing);
+    }
+    return Array.from(map.values()).sort((a, b) => b.totalMinutes - a.totalMinutes);
+  }, [filteredPerformanceLogs]);
+
+  const handleSaveLogConfig = async (next: LogDurationSettings) => {
+    setSavingLogSettings(true);
+    try {
+      await onSaveLogDurationSettings(next);
+    } finally {
+      setSavingLogSettings(false);
+    }
+  };
+
+  const handleCreateOp = async (e: FormEvent) => {
+    e.preventDefault();
+    if (opName.trim().length < 2 || opPin.trim().length < 4) return;
+    setOpBusy(true);
+    try {
+      await onCreateOperator({
+        name: opName.trim(),
+        pin: opPin.trim(),
+        discipline: opDiscipline,
+        role: opRole,
+        photoUrl: opPhotoUrl.trim() || undefined,
+      });
+      setOpName('');
+      setOpPin('');
+      setOpPhotoUrl('');
+    } finally {
+      setOpBusy(false);
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncingSheets(true);
+    try {
+      await onSyncVeriSheet();
+    } finally {
+      setSyncingSheets(false);
+    }
+  };
+
+  const assignableOperators = useMemo(() => {
+    const map = new Map<string, MaintenanceOperator>();
+    for (const op of operators) {
+      const key = normalizeOperatorName(op.name);
+      if (!key) continue;
+      const existing = map.get(key);
+      // Prefer canonical veri-synced operator docs (id starts with "op-")
+      if (!existing || (op.id.startsWith('op-') && !existing.id.startsWith('op-'))) {
+        map.set(key, op);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  }, [operators]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-white">
+            <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
+            <span>
+              Admin <span className="text-[#22D3EE]">Yönetim Paneli</span>
+            </span>
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Yönetici: <span className="text-zinc-200">{currentAdmin.name}</span> · Görevli atama, operatörler, performans ve Sheets bağlantısı
+          </p>
+        </div>
+      </div>
+
+      {!sheetsWebhookUrl && subTab !== 'messages' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-950/40 px-4 py-3 text-xs text-amber-100">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <div>
+              <strong className="text-white">Google Sheets (ariza-giris) yazma adresi henüz bağlanmadı.</strong>{' '}
+              {pendingArchiveCount > 0
+                ? `Kapatılan ${pendingArchiveCount} arıza arşivde bekliyor; adresi bağlayınca hepsi otomatik tabloya düşer.`
+                : 'Operatörler şifreyle arıza kapattığında tabloya otomatik düşmesi için 1 kez kurulum yapın.'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('messages')}
+            className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
+          >
+            Sheets Bağlantısını Kur
+          </button>
+        </div>
+      )}
+
+      {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 5-column grid on desktop */}
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-5 sm:gap-1">
+        {(
+          [
+            { id: 'assign', label: 'Görev Ata', icon: UserCheck },
+            { id: 'operators', label: `Operatör (${operators.length})`, icon: Users },
+            { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, icon: QrCode },
+            { id: 'performance', label: 'Performans', icon: BarChart3 },
+            { id: 'messages', label: `Mesaj & Sheets`, icon: MessageSquare },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                subTab === tab.id
+                  ? 'bg-[#22D3EE] text-[#070A0D]'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: ASSIGN OPERATORS TO INCOMING FAULTS */}
+      {subTab === 'assign' && (
+        <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                Açık Arızalara Görevli Ata
+              </h3>
+              <p className="text-[11px] text-zinc-400">
+                Diğer sistemden düşen aktif arızalara müdahale edecek operatörü atayabilirsiniz.
+              </p>
+            </div>
+            <span className="font-mono text-xs tabular-nums text-zinc-400">
+              {faults.length} arıza
+            </span>
+          </div>
+
+          {faults.length === 0 ? (
+            <p className="py-8 text-center text-xs text-zinc-400">
+              Şu an kapatılmamış arıza bulunmuyor.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {faults.map((fault) => {
+                if (fault.status === 'Müdahalede') {
+                  return (
+                    <div
+                      key={fault.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-emerald-400/55 bg-[#09231B] px-3.5 py-2.5 text-white"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-[0.06em] text-emerald-300">
+                          <span className="inline-block h-2 w-2 rounded-[2px] bg-emerald-400" aria-hidden="true" />
+                          <span>MÜDAHALEDE</span>
+                        </div>
+                        <div className="mt-0.5 text-sm font-bold truncate text-white">
+                          {fault.machine}
+                        </div>
+                        <div className="text-xs font-medium text-emerald-200 truncate">
+                          Müdahale Eden: <strong className="text-white">{fault.assignedTo || 'Operatör'}</strong>
+                          {fault.helpers.length > 0 ? ` · +${fault.helpers.join(', ')}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const theme = getJobTypeCardTheme(fault.jobType);
+                return (
+                  <div
+                    key={fault.id}
+                    className={`rounded-xl border p-3.5 space-y-2.5 ${theme.cardClass}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.06em]">
+                          <span className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${theme.squareClass}`} aria-hidden="true" />
+                          <span className={`font-semibold ${theme.accentTextClass}`}>{fault.jobType}</span>
+                          <span className="text-zinc-600">·</span>
+                          <span className="text-zinc-400">{fault.status}</span>
+                        </div>
+                        <div className="mt-1 text-sm font-bold truncate text-white">
+                          {fault.machine}
+                        </div>
+                        {fault.userName && (
+                          <div className="text-[11px] text-zinc-400">
+                            Açan: {fault.userName}
+                          </div>
+                        )}
+                        {fault.description && (
+                          <p className={`mt-1.5 rounded-lg px-2.5 py-1.5 text-xs line-clamp-2 ${theme.messageBoxClass}`}>
+                            {fault.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <select
+                      aria-label={`${fault.machine} için görevli seç`}
+                      value={
+                        assignableOperators.find((op) =>
+                          sameOperatorName(op.name, fault.preAssignedTo),
+                        )?.name ?? ''
+                      }
+                      onChange={(e) =>
+                        void onAssignFault(fault.id, e.target.value || null)
+                      }
+                      className="min-h-[44px] w-full rounded-lg border border-white/15 bg-[#0D1013] px-3 text-xs font-semibold text-white focus:border-[#22D3EE] focus:outline-none"
+                    >
+                      <option value="">Serbest Kuyruk (Görevli Atanmadı)</option>
+                      {assignableOperators.map((op) => (
+                        <option key={op.id} value={op.name}>
+                          {op.name} ({op.discipline})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: OPERATORS & PIN MANAGEMENT */}
+      {subTab === 'operators' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <form
+            onSubmit={handleCreateOp}
+            className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <UserPlus className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
+              <span>Yeni Bakım Operatörü / Admin Ekle</span>
+            </div>
+
+            <input
+              type="text"
+              required
+              minLength={2}
+              value={opName}
+              onChange={(e) => setOpName(e.target.value)}
+              placeholder="Ad Soyad (Örn: Engin Vardar)"
+              className="min-h-[46px] w-full rounded-xl border border-white/10 bg-[#0D1013] px-3.5 text-sm text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+            />
+
+            <input
+              type="password"
+              inputMode="numeric"
+              required
+              minLength={4}
+              maxLength={8}
+              value={opPin}
+              onChange={(e) => setOpPin(e.target.value.replace(/\D/g, ''))}
+              placeholder="Kişisel Giriş Şifresi / PIN (4–8 rakam)"
+              className="min-h-[46px] w-full rounded-xl border border-white/10 bg-[#0D1013] px-3.5 font-mono text-sm tracking-widest text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+            />
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <select
+                value={opDiscipline}
+                onChange={(e) => {
+                  const val = e.target.value as Discipline;
+                  setOpDiscipline(val);
+                  if (val === 'Admin') setOpRole('admin');
+                }}
+                className="min-h-[46px] rounded-xl border border-white/10 bg-[#0D1013] px-3 text-xs font-medium text-white"
+              >
+                <option value="Teknisyen">Teknisyen</option>
+                <option value="Mekanik">Mekanik</option>
+                <option value="Elektrik">Elektrik</option>
+                <option value="Admin">Admin</option>
+              </select>
+
+              <select
+                value={opRole}
+                onChange={(e) => setOpRole(e.target.value as OperatorRole)}
+                className="min-h-[46px] rounded-xl border border-white/10 bg-[#0D1013] px-3 text-xs font-medium text-white"
+              >
+                <option value="operator">Teknisyen / Operatör</option>
+                <option value="admin">Admin Yetkisi</option>
+              </select>
+            </div>
+
+            <input
+              type="url"
+              value={opPhotoUrl}
+              onChange={(e) => setOpPhotoUrl(e.target.value)}
+              placeholder="Fotoğraf URL (opsiyonel — veri sayfası FOTO sütunu)"
+              className="min-h-[46px] w-full rounded-xl border border-white/10 bg-[#0D1013] px-3.5 text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+            />
+
+            <button
+              type="submit"
+              disabled={opBusy}
+              className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-50"
+            >
+              {opBusy ? 'Ekleniyor...' : 'Operatörü Şifresiyle Kaydet'}
+            </button>
+          </form>
+
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                Kayıtlı Operatörler, Kilit & QR Yetkileri
+              </h3>
+              <p className="mt-0.5 text-[11px] text-zinc-400">
+                Operatör bazında veya topluca QR zorunluluğunu süreli/süresiz kaldırabilirsiniz.
+              </p>
+            </div>
+
+            {/* Bulk QR Permission Bar */}
+            <div className="rounded-xl border border-white/10 bg-[#0D1013] p-3 space-y-2">
+              <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-[0.04em] text-[#22D3EE]">
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>TÜM TEKNİSYENLERE TOPLU QR YETKİSİ</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
+                {QR_BYPASS_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={qrBusyId === 'ALL'}
+                    onClick={async () => {
+                      setQrBusyId('ALL');
+                      try {
+                        await onSetAllOperatorsQrBypass(preset.id);
+                        setNowMs(Date.now());
+                      } finally {
+                        setQrBusyId(null);
+                      }
+                    }}
+                    className={`min-h-[40px] rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
+                      preset.id === 'required'
+                        ? 'border-white/15 bg-white/5 text-zinc-200 hover:bg-white/10'
+                        : 'border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#22D3EE] hover:bg-[#22D3EE]/20'
+                    }`}
+                  >
+                    {preset.id === 'required' ? 'Hepsi QR Zorunlu' : `Hepsi ${preset.label}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="divide-y divide-white/10">
+              {operators.map((op) => {
+                const isOpAdmin = op.role === 'admin' || op.discipline === 'Admin';
+                const bypassActive = isOperatorQrBypassActive(op, nowMs);
+                const remainingLabel = formatQrBypassRemaining(op.qrBypassUntil, nowMs);
+
+                return (
+                  <div
+                    key={op.id}
+                    className="space-y-2.5 py-3.5 first:pt-1 last:pb-0"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white truncate">
+                          {op.name}
+                        </div>
+                        <div className="text-xs text-zinc-400">
+                          {op.discipline} · {isOpAdmin ? 'Admin' : 'Operatör'}
+                          {op.activeFaultMachine ? (
+                            <span className="text-amber-300"> · Kilitli: {op.activeFaultMachine}</span>
+                          ) : (
+                            ' · Boşta'
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {op.activeFaultId && (
+                          <button
+                            type="button"
+                            onClick={() => void onForceUnlockOperator(op.id)}
+                            title="Kilidi zorla aç"
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-950/50 px-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/50"
+                          >
+                            <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Kilidi Aç</span>
+                          </button>
+                        )}
+                        {op.id !== currentAdmin.id && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteOperator(op.id)}
+                            aria-label={`${op.name} kaydını sil`}
+                            className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-400"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Per-Operator QR Permission Control */}
+                    <div className="rounded-lg border border-white/10 bg-[#0D1013] px-3 py-2 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-zinc-400">
+                          <QrCode className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                          <span>QR Giriş Yetkisi:</span>
+                        </span>
+                        {isOpAdmin ? (
+                          <span className="font-mono font-semibold text-emerald-400">
+                            Admin · Her Zaman QR’sız
+                          </span>
+                        ) : bypassActive && remainingLabel ? (
+                          <span className="font-mono font-semibold text-[#22D3EE]">
+                            {remainingLabel}
+                          </span>
+                        ) : (
+                          <span className="font-mono font-semibold text-zinc-300">
+                            QR Okutma Zorunlu
+                          </span>
+                        )}
+                      </div>
+
+                      {!isOpAdmin && (
+                        <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap">
+                          {QR_BYPASS_PRESETS.map((preset) => {
+                            const isSelected =
+                              (preset.id === 'required' && !bypassActive) ||
+                              (preset.id === 'always' && op.qrBypassUntil === 'ALWAYS');
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                disabled={qrBusyId === op.id}
+                                onClick={async () => {
+                                  setQrBusyId(op.id);
+                                  try {
+                                    await onSetOperatorQrBypass(op, preset.id);
+                                    setNowMs(Date.now());
+                                  } finally {
+                                    setQrBusyId(null);
+                                  }
+                                }}
+                                className={`min-h-[38px] rounded-lg border px-2 text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                                  isSelected
+                                    ? 'border-[#22D3EE] bg-[#22D3EE] text-[#070A0D]'
+                                    : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25 hover:text-white'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: PERFORMANCE (AD & SÜRE) */}
+      {subTab === 'performance' && (
+        <div className="space-y-4">
+          {/* Admin Configurable Minimum Log Duration Card */}
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    Minimum Log Süresi Ayarları
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Belirlenen dakikanın altındaki kısa müdahaleler loglanmaz.
+                  </p>
+                </div>
+              </div>
+              <span className="font-mono text-[11px] font-semibold text-[#22D3EE]">
+                Yardımcı: {logSettings.helperMinLogMinutes > 0 ? `≥ ${logSettings.helperMinLogMinutes} dk` : 'Tümü'} · Ana Op.:{' '}
+                {logSettings.primaryMinLogMinutes > 0 ? `≥ ${logSettings.primaryMinLogMinutes} dk` : 'Tümü'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {/* Helper Minimum Duration */}
+              <div className="rounded-xl border border-white/10 bg-[#0D1013] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-white">Yardımcı Bakımcı Alt Sınırı</span>
+                  <span className="font-mono text-[11px] font-semibold text-[#22D3EE]">
+                    {logSettings.helperMinLogMinutes > 0
+                      ? `${logSettings.helperMinLogMinutes} dk altı log alınmaz`
+                      : 'Tüm süreler loglanır'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[0, 1, 2, 3, 5, 10].map((mins) => {
+                    const active = logSettings.helperMinLogMinutes === mins;
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        disabled={savingLogSettings}
+                        onClick={() =>
+                          void handleSaveLogConfig({
+                            ...logSettings,
+                            helperMinLogMinutes: mins,
+                          })
+                        }
+                        className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                          active
+                            ? 'border-[#22D3EE] bg-[#22D3EE] text-[#070A0D]'
+                            : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        {mins === 0 ? '0 dk (Tümü)' : `${mins} dk`}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    step={1}
+                    value={helperMinInput}
+                    onChange={(e) => setHelperMinInput(e.target.value)}
+                    aria-label="Yardımcı minimum log süresi (dakika)"
+                    className="min-h-[40px] w-24 rounded-lg border border-white/10 bg-[#14171A] px-3 font-mono text-xs text-white focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  <span className="text-xs text-zinc-400">dakika</span>
+                  <button
+                    type="button"
+                    disabled={savingLogSettings}
+                    onClick={() =>
+                      void handleSaveLogConfig({
+                        ...logSettings,
+                        helperMinLogMinutes: Math.max(
+                          0,
+                          Math.min(1440, Math.round(Number(helperMinInput) || 0)),
+                        ),
+                      })
+                    }
+                    className="ml-auto min-h-[40px] rounded-lg bg-[#22D3EE] px-3.5 text-xs font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-45"
+                  >
+                    Kaydet
+                  </button>
+                </div>
+              </div>
+
+              {/* Primary Operator Minimum Duration */}
+              <div className="rounded-xl border border-white/10 bg-[#0D1013] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-white">Ana Operatör Alt Sınırı</span>
+                  <span className="font-mono text-[11px] font-semibold text-zinc-300">
+                    {logSettings.primaryMinLogMinutes > 0
+                      ? `${logSettings.primaryMinLogMinutes} dk altı log alınmaz`
+                      : 'Tüm süreler loglanır'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[0, 1, 2, 3, 5].map((mins) => {
+                    const active = logSettings.primaryMinLogMinutes === mins;
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        disabled={savingLogSettings}
+                        onClick={() =>
+                          void handleSaveLogConfig({
+                            ...logSettings,
+                            primaryMinLogMinutes: mins,
+                          })
+                        }
+                        className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                          active
+                            ? 'border-[#22D3EE] bg-[#22D3EE] text-[#070A0D]'
+                            : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        {mins === 0 ? '0 dk (Tümü)' : `${mins} dk`}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    step={1}
+                    value={primaryMinInput}
+                    onChange={(e) => setPrimaryMinInput(e.target.value)}
+                    aria-label="Ana operatör minimum log süresi (dakika)"
+                    className="min-h-[40px] w-24 rounded-lg border border-white/10 bg-[#14171A] px-3 font-mono text-xs text-white focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  <span className="text-xs text-zinc-400">dakika</span>
+                  <button
+                    type="button"
+                    disabled={savingLogSettings}
+                    onClick={() =>
+                      void handleSaveLogConfig({
+                        ...logSettings,
+                        primaryMinLogMinutes: Math.max(
+                          0,
+                          Math.min(1440, Math.round(Number(primaryMinInput) || 0)),
+                        ),
+                      })
+                    }
+                    className="ml-auto min-h-[40px] rounded-lg bg-[#22D3EE] px-3.5 text-xs font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-45"
+                  >
+                    Kaydet
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white">
+                Operatör Bazlı Performans Özeti (Ad & Süre)
+              </h3>
+              {excludedLogCount > 0 && (
+                <span className="font-mono text-[11px] text-zinc-400">
+                  Alt sınır altı {excludedLogCount} kısa kayıt hariç tutuldu
+                </span>
+              )}
+            </div>
+            {operatorSummary.length === 0 ? (
+              <p className="py-8 text-center text-xs text-zinc-400">
+                Henüz belirlenen süreyi karşılayan müdahale performans logu yok.
+              </p>
+            ) : (
+              <>
+                {/* Phone-optimized stacked performance cards */}
+                <div className="mt-3 space-y-2 sm:hidden">
+                  {operatorSummary.map((row) => (
+                    <div
+                      key={row.name}
+                      className="rounded-xl border border-white/10 bg-[#0D1013] p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-white truncate">{row.name}</span>
+                        <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-[#22D3EE]">
+                          {formatTrDuration(row.totalMinutes)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
+                        <span>Ana: {formatTrDuration(row.primaryMinutes)}</span>
+                        <span>Yrd: {formatTrDuration(row.helperMinutes)}</span>
+                        <span>{row.count} oturum</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Tablet / Desktop table */}
+                <div className="mt-3 hidden overflow-x-auto sm:block">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-white/10 text-zinc-400">
+                      <tr>
+                        <th className="py-2 pr-3 font-semibold">Operatör Adı</th>
+                        <th className="py-2 px-3 font-semibold text-right">Toplam Süre</th>
+                        <th className="py-2 px-3 font-semibold text-right">Ana Op.</th>
+                        <th className="py-2 px-3 font-semibold text-right">Yardımcı</th>
+                        <th className="py-2 pl-3 font-semibold text-right">Oturum</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {operatorSummary.map((row) => (
+                        <tr key={row.name}>
+                          <td className="py-2.5 pr-3 font-semibold text-white">{row.name}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#22D3EE]">
+                            {formatTrDuration(row.totalMinutes)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-300">
+                            {formatTrDuration(row.primaryMinutes)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-300">
+                            {formatTrDuration(row.helperMinutes)}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right font-mono tabular-nums text-zinc-400">
+                            {row.count}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
+
+          {filteredPerformanceLogs.length > 0 && (
+            <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
+              <h3 className="text-sm font-bold text-white">Son Müdahale Logları</h3>
+              <div className="mt-2 divide-y divide-white/10 text-xs">
+                {filteredPerformanceLogs.slice(0, 20).map((log) => (
+                  <div key={log.id} className="flex items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-white">{log.operator}</span>
+                      <span className="mx-1.5 text-zinc-600">·</span>
+                      <span className="text-zinc-300">{log.action}</span>
+                      <div className="text-[11px] text-zinc-500 truncate">
+                        {log.machine} · {log.role}
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono font-bold tabular-nums text-[#22D3EE]">
+                      {log.minutes} dk
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: ADMIN MESSAGE MODERATION & GOOGLE SHEETS SYNC */}
+      {subTab === 'messages' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">
+                Ekip Mesajları Denetimi (Gör & Sil)
+              </h3>
+              <span className="font-mono text-xs tabular-nums text-zinc-400">
+                {messages.length} mesaj
+              </span>
+            </div>
+            {messages.length === 0 ? (
+              <p className="py-6 text-center text-xs text-zinc-400">
+                Kayıtlı ekip mesajı bulunmuyor.
+              </p>
+            ) : (
+              <div className="max-h-[420px] divide-y divide-white/10 overflow-y-auto">
+                {[...messages].reverse().map((msg) => (
+                  <div
+                    key={msg.id}
+                    className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white">
+                        {msg.senderName}{' '}
+                        <span className="font-normal text-zinc-400">
+                          · {msg.senderDiscipline} ·{' '}
+                          {msg.createdAt ? formatTrTime(msg.createdAt) : ''}
+                        </span>
+                      </div>
+                      {msg.machine && (
+                        <div className="font-mono text-[11px] text-[#22D3EE]">
+                          {msg.machine}
+                        </div>
+                      )}
+                      <p className="mt-1 text-xs text-zinc-300 break-words">{msg.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteMessage(msg.id)}
+                      aria-label="Mesajı sil"
+                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-red-500/35 bg-red-950/40 text-red-400 hover:bg-red-900/50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-4">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <FileSpreadsheet className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <span>Google Sheets (Şifresiz Canlı Bağlantı)</span>
+            </div>
+            <div className="rounded-lg border border-white/10 bg-[#0D1013] p-3 text-xs text-zinc-300 space-y-1">
+              <div>
+                Hedef Dosya ID: <span className="font-mono break-all text-zinc-100">{spreadsheetId}</span>
+              </div>
+              <div>
+                Kapanış Sekmesi: <strong className="text-white">{ARCHIVE_SHEET_NAME}</strong> (A–P sütunları)
+              </div>
+              <div>
+                Referans Sekmesi: <strong className="text-white">{REFERENCE_SHEET_NAME}</strong> (
+                {referenceLists.source === 'sheets'
+                  ? 'Otomatik canlı bağlı'
+                  : 'Varsayılan listeler aktif'}
+                )
+              </div>
+              <div>
+                Yüklü Seçenekler: {referenceLists.sheetOperators.length} Operatör ·{' '}
+                {referenceLists.faultReasons.length} Arıza Nedeni ·{' '}
+                {referenceLists.downtimeReasons.length} Duruş Nedeni
+              </div>
+              <div>
+                Kapanan Arıza Arşivi: <strong className="text-white">{archivedFaults.length}</strong> kayıt
+                {pendingArchiveCount > 0 ? (
+                  <span className="text-amber-300"> ({pendingArchiveCount} kayıt Sheets gönderimi bekliyor)</span>
+                ) : (
+                  ''
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={syncingSheets}
+              onClick={() => void handleSync()}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 text-xs font-bold text-[#070A0D] hover:bg-emerald-300 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${syncingSheets ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>
+                {syncingSheets
+                  ? 'Senkronize ediliyor...'
+                  : '"veri" Sekmesinden Operatörleri & Listeleri Çek'}
+              </span>
+            </button>
+
+            {/* Passwordless Apps Script Web App URL Setup */}
+            <div className="border-t border-white/10 pt-3 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-white">
+                  Otomatik Sheets Yazma (ariza-giris · Google Girişi İstemez)
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
+                    sheetsWebhookUrl ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {sheetsWebhookUrl ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Bağlı</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Kurulum Bekliyor</span>
+                    </>
+                  )}
+                </span>
+              </div>
+
+              <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed text-zinc-400">
+                <li>
+                  <strong className="text-zinc-200">ariza-takip-sistemi</strong> tablosunda <em>Uzantılar → Apps Script</em> açın, içindeki eski kodu silip aşağıdaki kodu yapıştırın ve kaydedin.
+                </li>
+                <li>
+                  Sağ üstten <strong className="text-zinc-200">Dağıt → Yeni dağıtım</strong> seçin, tür olarak <strong className="text-zinc-200">Web uygulaması</strong> seçin.
+                </li>
+                <li>
+                  <strong className="text-zinc-200">Yürütme kullanıcısı: Ben</strong>, <strong className="text-zinc-200">Erişim sahibi: Herkes</strong> yapıp <strong className="text-zinc-200">Dağıt</strong> butonuna basın ve izin verin.
+                </li>
+                <li>
+                  Oluşan <code className="text-[#22D3EE]">https://script.google.com/macros/s/.../exec</code> adresini aşağıya yapıştırıp <strong className="text-zinc-200">Kaydet & Bağla</strong> butonuna basın.
+                </li>
+              </ol>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="url"
+                  value={webhookInput}
+                  onChange={(e) => {
+                    setWebhookInput(e.target.value);
+                    setWebhookFeedback(null);
+                  }}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-[#0D1013] px-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+                />
+                <div className="flex gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={testingWebhook || !webhookInput.trim()}
+                    onClick={async () => {
+                      setTestingWebhook(true);
+                      setWebhookFeedback(null);
+                      try {
+                        const res = await testSheetsWebhook(webhookInput);
+                        if (res.ok) {
+                          setWebhookFeedback({
+                            type: 'success',
+                            text: `Bağlantı başarılı! Hedef sekme: ${res.sheet || ARCHIVE_SHEET_NAME}${
+                              res.nextRow ? ` · Sonraki yazılacak satır: ${res.nextRow}` : ''
+                            }`,
+                          });
+                        } else {
+                          setWebhookFeedback({
+                            type: 'error',
+                            text: res.error || 'Bağlantı doğrulanamadı.',
+                          });
+                        }
+                      } finally {
+                        setTestingWebhook(false);
+                      }
+                    }}
+                    className="min-h-[44px] rounded-xl border border-white/15 bg-[#0D1013] px-3.5 text-xs font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    {testingWebhook ? 'Test...' : 'Test Et'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingWebhook}
+                    onClick={async () => {
+                      setSavingWebhook(true);
+                      setWebhookFeedback(null);
+                      try {
+                        const cleaned = webhookInput.trim();
+                        if (cleaned) {
+                          const testRes = await testSheetsWebhook(cleaned);
+                          if (!testRes.ok) {
+                            setWebhookFeedback({
+                              type: 'error',
+                              text: testRes.error || 'Adres doğrulanamadı.',
+                            });
+                            return;
+                          }
+                        }
+                        await onSaveSheetsWebhookUrl(cleaned);
+                        if (cleaned) {
+                          setWebhookFeedback({
+                            type: 'success',
+                            text: 'Adres doğrulandı ve tüm cihazlar için kaydedildi.',
+                          });
+                        }
+                      } finally {
+                        setSavingWebhook(false);
+                      }
+                    }}
+                    className="min-h-[44px] rounded-xl bg-[#22D3EE] px-4 text-xs font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-50"
+                  >
+                    {savingWebhook ? 'Kaydediliyor...' : 'Kaydet & Bağla'}
+                  </button>
+                </div>
+              </div>
+
+              {webhookFeedback && (
+                <div
+                  role="alert"
+                  className={`rounded-xl border px-3 py-2 text-xs font-medium ${
+                    webhookFeedback.type === 'success'
+                      ? 'border-emerald-400/35 bg-emerald-950/50 text-emerald-200'
+                      : 'border-red-500/40 bg-red-950/50 text-red-200'
+                  }`}
+                >
+                  {webhookFeedback.text}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(APPS_SCRIPT_BRIDGE_CODE);
+                      setCopiedScript(true);
+                      window.setTimeout(() => setCopiedScript(false), 2500);
+                    } catch {
+                      setShowScriptCode(true);
+                    }
+                  }}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-xs font-semibold text-white hover:bg-white/15"
+                >
+                  <Copy className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
+                  <span>{copiedScript ? 'Kod Kopyalandı!' : 'Apps Script Kodunu Kopyala'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowScriptCode((prev) => !prev)}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#0D1013] px-3.5 text-xs font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+                >
+                  <span>{showScriptCode ? 'Kodu Gizle' : 'Kodu Göster'}</span>
+                </button>
+
+                {pendingArchiveCount > 0 && sheetsWebhookUrl && (
+                  <button
+                    type="button"
+                    disabled={pushingArchives}
+                    onClick={async () => {
+                      setPushingArchives(true);
+                      try {
+                        await onPushPendingArchives();
+                      } finally {
+                        setPushingArchives(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#22D3EE] px-3.5 text-xs font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {pushingArchives
+                        ? 'Gönderiliyor...'
+                        : `Bekleyen ${pendingArchiveCount} Kaydı Sheets’e Gönder`}
+                    </span>
+                  </button>
+                )}
+
+                {archivedFaults.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportArchivedRowsToCsv(archivedFaults.map((a) => a.row))
+                    }
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#0D1013] px-3.5 text-xs font-semibold text-zinc-200 hover:bg-white/10"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Excel/CSV İndir ({archivedFaults.length})</span>
+                  </button>
+                )}
+              </div>
+
+              {showScriptCode && (
+                <pre className="max-h-60 overflow-auto rounded-xl border border-white/10 bg-black p-3 font-mono text-[11px] leading-relaxed text-zinc-200 select-all">
+                  {APPS_SCRIPT_BRIDGE_CODE}
+                </pre>
+              )}
+
+              {archivedFaults.length > 0 && (
+                <div className="border-t border-white/10 pt-3 space-y-2">
+                  <div className="text-xs font-bold text-white">
+                    Son Kapatılan Arızalar ({archivedFaults.length})
+                  </div>
+                  <div className="max-h-48 divide-y divide-white/10 overflow-y-auto rounded-xl border border-white/10 bg-[#0D1013] px-3">
+                    {archivedFaults.slice(0, 12).map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate">
+                            {item.machine}
+                          </div>
+                          <div className="text-[11px] text-zinc-400 truncate">
+                            {item.closedBy} · {item.row[11] || ''} · {item.row[9] || ''}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-[10px] font-semibold ${
+                            item.sheetSynced ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {item.sheetSynced ? 'Sheets’te' : 'Bekliyor'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB: MACHINE PHYSICAL QR STICKER REGISTRY */}
+      {subTab === 'qr' && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="space-y-4">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!qrMachineInput.trim() || !qrCodeInput.trim()) return;
+                setQrSaving(true);
+                try {
+                  await onSaveMachineQrMapping({
+                    machine: qrMachineInput.trim(),
+                    costCenter: qrCostCenterInput.trim(),
+                    qrCode: qrCodeInput.trim(),
+                  });
+                  setQrMachineInput('');
+                  setQrCostCenterInput('');
+                  setQrCodeInput('');
+                } finally {
+                  setQrSaving(false);
+                }
+              }}
+              className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3"
+            >
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <QrCode className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
+                <span>Makine Fiziksel QR Etiketi Eşleştir</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-zinc-400">
+                Makinelerin üzerindeki AppSheet (<code className="text-[#22D3EE]">...row=eac54b58</code>) veya barkod etiketlerini makine adıyla eşleştirin. Operatörler ilk okutmada da eşleştirme yapabilir.
+              </p>
+
+              {knownMachines.length > 0 && (
+                <select
+                  aria-label="Kayıtlı makinelerden seç"
+                  value=""
+                  onChange={(e) => {
+                    const selected = knownMachines.find((m) => m.machine === e.target.value);
+                    if (selected) {
+                      setQrMachineInput(selected.machine);
+                      setQrCostCenterInput(selected.costCenter);
+                    }
+                  }}
+                  className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#0D1013] px-3 text-xs font-medium text-zinc-200 focus:border-[#22D3EE] focus:outline-none"
+                >
+                  <option value="">Aktif / Geçmiş Makinelerden Hızlı Seç...</option>
+                  {knownMachines.map((m) => (
+                    <option key={m.machine} value={m.machine}>
+                      {m.machine} {m.costCenter ? `(${m.costCenter})` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <input
+                type="text"
+                required
+                value={qrMachineInput}
+                onChange={(e) => setQrMachineInput(e.target.value)}
+                placeholder="Makine Adı (Örn: HAAS CNC VF4 / 2)"
+                className="min-h-[46px] w-full rounded-xl border border-white/10 bg-[#0D1013] px-3.5 text-sm text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+              />
+
+              <input
+                type="text"
+                value={qrCostCenterInput}
+                onChange={(e) => setQrCostCenterInput(e.target.value)}
+                placeholder="Maliyet Merkezi (opsiyonel)"
+                className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#0D1013] px-3.5 text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+              />
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  value={qrCodeInput}
+                  onChange={(e) => setQrCodeInput(e.target.value)}
+                  placeholder="QR Linki veya Row ID (Örn: eac54b58)"
+                  className="min-h-[46px] flex-1 rounded-xl border border-white/10 bg-[#0D1013] px-3.5 font-mono text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!qrMachineInput.trim()}
+                  onClick={() =>
+                    setPairScanTarget({
+                      machine: qrMachineInput.trim(),
+                      costCenter: qrCostCenterInput.trim(),
+                    })
+                  }
+                  title="Kamerayla makine QR etiketini okut"
+                  className="inline-flex min-h-[46px] shrink-0 items-center gap-1.5 rounded-xl border border-[#22D3EE]/40 bg-[#22D3EE]/15 px-3.5 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/25 disabled:opacity-40"
+                >
+                  <Camera className="h-4 w-4" aria-hidden="true" />
+                  <span>Okut</span>
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={qrSaving || !qrMachineInput.trim() || !qrCodeInput.trim()}
+                className="flex min-h-[46px] w-full items-center justify-center rounded-xl bg-[#22D3EE] px-4 text-xs font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-45"
+              >
+                {qrSaving ? 'Kaydediliyor...' : 'Makine QR Eşleştirmesini Kaydet'}
+              </button>
+            </form>
+
+            {/* Bulk Excel / Google Sheets Paste Import */}
+            <div className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <Upload className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                <span>Toplu QR İçe Aktar (Excel / AppSheet batkod)</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-zinc-400">
+                AppSheet <strong className="text-zinc-200">batkod</strong> tablosundan <strong className="text-zinc-200">Makine Adı</strong> ve <strong className="text-zinc-200">QR Linki / Row ID</strong> sütunlarını kopyalayıp aşağıya yapıştırın (her satıra bir makine):
+              </p>
+              <textarea
+                rows={4}
+                value={bulkQrText}
+                onChange={(e) => setBulkQrText(e.target.value)}
+                placeholder={`HAAS CNC VF4 / 2\teac54b58\nYAĞ ALMA -EMO\thttps://www.appsheet.com/...&row=12ab34cd`}
+                className="w-full rounded-xl border border-white/10 bg-[#0D1013] p-3 font-mono text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={bulkImporting || !bulkQrText.trim()}
+                onClick={async () => {
+                  setBulkImporting(true);
+                  try {
+                    const count = await onBulkImportMachineQr(bulkQrText);
+                    if (count > 0) setBulkQrText('');
+                  } finally {
+                    setBulkImporting(false);
+                  }
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 text-xs font-bold text-[#070A0D] hover:bg-emerald-300 disabled:opacity-45"
+              >
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                <span>{bulkImporting ? 'Aktarılıyor...' : 'Listeyi Toplu Kaydet'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Registered Machine QR List */}
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">Kayıtlı Makine QR Etiketleri</h3>
+                <p className="text-[11px] text-zinc-400">
+                  Operatör bu makineyi açtığında yalnızca aşağıdaki QR etiketi kabul edilir.
+                </p>
+              </div>
+              <span className="font-mono text-xs tabular-nums text-[#22D3EE]">
+                {mergedQrMappings.length} makine
+              </span>
+            </div>
+
+            <div className="max-h-[540px] divide-y divide-white/10 overflow-y-auto">
+              {mergedQrMappings.map((item) => {
+                const isStoredInFirestore = machineQrMappings.some((m) => m.id === item.id);
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white truncate">{item.machine}</div>
+                      {item.costCenter && (
+                        <div className="text-[11px] text-zinc-400 truncate">{item.costCenter}</div>
+                      )}
+                      <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                        <span className="rounded bg-[#22D3EE]/15 px-2 py-0.5 font-semibold text-[#22D3EE]">
+                          QR: {item.qrToken}
+                        </span>
+                        {item.pairedBy && (
+                          <span className="text-zinc-500">Eşleştiren: {item.pairedBy}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPairScanTarget({
+                            machine: item.machine,
+                            costCenter: item.costCenter,
+                          })
+                        }
+                        title="Kamerayla yeni QR okut"
+                        className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/10 bg-[#0D1013] text-zinc-300 hover:border-[#22D3EE]/40 hover:text-[#22D3EE]"
+                      >
+                        <Camera className="h-4 w-4" />
+                      </button>
+                      {isStoredInFirestore && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteMachineQrMapping(item.id)}
+                          aria-label={`${item.machine} QR eşleştirmesini sil`}
+                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {pairScanTarget && (
+        <QrScannerModal
+          machine={pairScanTarget.machine}
+          costCenter={pairScanTarget.costCenter}
+          modeLabel="Makine QR Etiketi Eşleştir"
+          machineQrMappings={machineQrMappings}
+          isAdmin
+          pairOnly
+          onVerified={async (scannedCode) => {
+            await onSaveMachineQrMapping({
+              machine: pairScanTarget.machine,
+              costCenter: pairScanTarget.costCenter,
+              qrCode: scannedCode,
+            });
+            setPairScanTarget(null);
+            setQrMachineInput('');
+            setQrCostCenterInput('');
+            setQrCodeInput('');
+          }}
+          onClose={() => setPairScanTarget(null)}
+        />
+      )}
+    </div>
+  );
+}

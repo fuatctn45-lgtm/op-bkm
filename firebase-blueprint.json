@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "Fault": {
+      "title": "Fault",
+      "description": "Active machine maintenance fault record created externally and managed until archived to Google Sheets and deleted.",
+      "type": "object",
+      "properties": {
+        "machine": { "type": "string", "maxLength": 200 },
+        "costCenter": { "type": "string", "maxLength": 200 },
+        "jobType": { "type": "string", "maxLength": 120 },
+        "shift": { "type": "string", "maxLength": 120 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "photoUploadStatus": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "maxLength": 80 },
+        "assignedTo": { "type": "string", "maxLength": 120 },
+        "preAssignedTo": { "type": "string", "maxLength": 120 },
+        "assignedByAdmin": { "type": "string", "maxLength": 120 },
+        "handoverNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "activeStartedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "helpers": { "type": "array" },
+        "helperJoinedAt": { "type": "object" },
+        "interventions": { "type": "array" },
+        "waitingLogs": { "type": "array" },
+        "operatorDurationSummary": { "type": "object" },
+        "responseMinutes": { "type": "number" },
+        "totalDowntimeMinutes": { "type": "number" },
+        "resolvedData": { "type": "object" }
+      },
+      "required": ["machine", "costCenter", "jobType", "description", "status"]
+    },
+    "MaintenanceOperator": {
+      "title": "MaintenanceOperator",
+      "description": "Maintenance operator or admin identified by personal PIN hash, tracking single active job lock.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "discipline": { "type": "string", "enum": ["Teknisyen", "Mekanik", "Elektrik", "Admin"] },
+        "role": { "type": "string", "enum": ["operator", "admin"] },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "activeFaultId": { "type": "string", "maxLength": 128 },
+        "activeFaultMachine": { "type": "string", "maxLength": 200 },
+        "activeRole": { "type": "string", "maxLength": 40 },
+        "activeJobKind": { "type": "string", "maxLength": 40 },
+        "qrBypassUntil": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "pinHash", "discipline", "role"]
+    },
+    "PlannedMaintenance": {
+      "title": "PlannedMaintenance",
+      "description": "Periodic planned maintenance work order with checklist and optional admin assignment.",
+      "type": "object",
+      "properties": {
+        "machine": { "type": "string", "maxLength": 200 },
+        "costCenter": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 200 },
+        "period": { "type": "string", "maxLength": 60 },
+        "jobType": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "maxLength": 60 },
+        "preAssignedTo": { "type": "string", "maxLength": 120 },
+        "assignedByAdmin": { "type": "string", "maxLength": 120 },
+        "assignedTo": { "type": "string", "maxLength": 120 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "nextPlannedDate": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "checklist": { "type": "array" },
+        "interventions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["machine", "costCenter", "title", "status"]
+    },
+    "TeamMessage": {
+      "title": "TeamMessage",
+      "description": "Internal maintenance operator chat message; all operators read/send, admins can delete.",
+      "type": "object",
+      "properties": {
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderDiscipline": { "type": "string", "maxLength": 60 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 1000 },
+        "machine": { "type": "string", "maxLength": 200 },
+        "faultId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderName", "senderDiscipline", "senderUid", "text", "createdAt"]
+    },
+    "PerformanceLog": {
+      "title": "PerformanceLog",
+      "description": "Operator name and net duration log recorded upon fault/planned maintenance completion or intervention.",
+      "type": "object",
+      "properties": {
+        "operator": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 60 },
+        "minutes": { "type": "number" },
+        "machine": { "type": "string", "maxLength": 200 },
+        "costCenter": { "type": "string", "maxLength": 200 },
+        "jobType": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 160 },
+        "shift": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["operator", "role", "minutes", "machine", "action", "createdAt"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Shared Google Sheets Apps Script webhook and performance log minimum duration settings.",
+      "type": "object",
+      "properties": {
+        "sheetsWebhookUrl": { "type": "string", "maxLength": 500 },
+        "helperMinLogMinutes": { "type": "number" },
+        "primaryMinLogMinutes": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ArchivedFault": {
+      "title": "ArchivedFault",
+      "description": "Closed 16-column ariza-giris row archive backup and Google Sheets sync state.",
+      "type": "object",
+      "properties": {
+        "machine": { "type": "string", "maxLength": 200 },
+        "costCenter": { "type": "string", "maxLength": 200 },
+        "closedBy": { "type": "string", "maxLength": 120 },
+        "row": { "type": "array" },
+        "sheetSynced": { "type": "boolean" },
+        "closedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["machine", "closedBy", "row", "sheetSynced", "closedAt"]
+    },
+    "MachineQrMapping": {
+      "title": "MachineQrMapping",
+      "description": "Maps a physical machine QR sticker (such as an AppSheet URL or row ID) to its machine name and cost center.",
+      "type": "object",
+      "properties": {
+        "machine": { "type": "string", "maxLength": 200 },
+        "costCenter": { "type": "string", "maxLength": 200 },
+        "qrCode": { "type": "string", "maxLength": 500 },
+        "qrToken": { "type": "string", "maxLength": 200 },
+        "pairedBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["machine", "qrCode", "qrToken"]
+    }
+  },
+  "firestore": {
+    "/arizalar/{faultId}": {
+      "schema": { "$ref": "#/entities/Fault" },
+      "description": "Active unclosed machine faults; archived and deleted on close."
+    },
+    "/bakimOplari/{opId}": {
+      "schema": { "$ref": "#/entities/MaintenanceOperator" },
+      "description": "Maintenance operator profiles, SHA-256 PIN hashes, roles, and single active job locks."
+    },
+    "/planliBakimlar/{orderId}": {
+      "schema": { "$ref": "#/entities/PlannedMaintenance" },
+      "description": "Periodic planned maintenance work orders and checklists."
+    },
+    "/mesajlar/{msgId}": {
+      "schema": { "$ref": "#/entities/TeamMessage" },
+      "description": "Operator-to-operator live chat messages; admins can view and delete."
+    },
+    "/performansLoglari/{logId}": {
+      "schema": { "$ref": "#/entities/PerformanceLog" },
+      "description": "Persistent operator Ad & Süre performance ledger for live KPI reporting."
+    },
+    "/ayarlar/{settingId}": {
+      "schema": { "$ref": "#/entities/Settings" },
+      "description": "Shared Google Sheets Apps Script bridge settings."
+    },
+    "/kapananArizalar/{archiveId}": {
+      "schema": { "$ref": "#/entities/ArchivedFault" },
+      "description": "Closed fault archive rows synced to ariza-giris."
+    },
+    "/makineQrKodlari/{qrId}": {
+      "schema": { "$ref": "#/entities/MachineQrMapping" },
+      "description": "Physical factory QR sticker mappings (AppSheet URL / row ID to machine name)."
+    }
+  }
+}

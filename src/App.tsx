@@ -1,0 +1,1194 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  AlertTriangle,
+  CheckCircle2,
+  KeyRound,
+  MessageSquare,
+  ShieldCheck,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
+import { ActiveJobView } from './components/mobile/ActiveJobView';
+import { AdminPanelView } from './components/mobile/AdminPanelView';
+import { CloseFaultSheet } from './components/mobile/CloseFaultSheet';
+import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
+import { LoginPinScreen } from './components/mobile/LoginPinScreen';
+import { QrScannerModal } from './components/mobile/QrScannerModal';
+import { TeamChatView } from './components/mobile/TeamChatView';
+import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
+import { hashPin, testFirestoreConnection } from './lib/firebase';
+import {
+  DEFAULT_SPREADSHEET_ID,
+  DEFAULT_VERI_OPERATORS,
+  fetchLiveVeriSheet,
+} from './lib/googleSheets';
+import {
+  applyFaultPauseVariation,
+  assignFaultByAdmin,
+  bulkImportMachineQrMappings,
+  closeFaultArchiveToSheetsAndDelete,
+  createOperatorProfile,
+  DEFAULT_LOG_DURATION_SETTINGS,
+  deleteMachineQrMapping,
+  deleteOperatorProfile,
+  deleteTeamMessageByAdmin,
+  forceUnlockOperator,
+  isOperatorQrBypassActive,
+  leaveFaultAsHelper,
+  markWaitingTriggerArrived,
+  sameOperatorName,
+  saveLogDurationSettings,
+  saveMachineQrMapping,
+  saveSheetsWebhookUrl,
+  sendTeamMessage,
+  setAllOperatorsQrBypass,
+  setOperatorQrBypass,
+  startOrJoinFaultWithQr,
+  subscribeArchivedFaults,
+  subscribeFaults,
+  subscribeLogDurationSettings,
+  subscribeMachineQrMappings,
+  subscribeMessages,
+  subscribeOperators,
+  subscribePerformanceLogs,
+  subscribeSheetsWebhookUrl,
+  syncOperatorsFromVeriSheet,
+  syncPendingArchivesToWebhook,
+  type CloseFaultInput,
+  type PauseVariationKey,
+} from './lib/maintenanceService';
+import type {
+  AppTab,
+  ArchivedFaultRecord,
+  FaultRecord,
+  LogDurationSettings,
+  MachineQrMapping,
+  MaintenanceOperator,
+  PerformanceLogRecord,
+  QrBypassPreset,
+  ReferenceLists,
+  TeamMessage,
+} from './types/app';
+
+const SAVED_OPERATOR_KEY = 'bakim_takip_operator_session';
+const CHAT_READ_STATE_PREFIX = 'bakim_takip_chat_read_';
+
+interface ChatReadState {
+  lastReadMs: number;
+  readIds: string[];
+}
+
+function loadChatReadState(operatorId: string): ChatReadState | null {
+  try {
+    const raw = localStorage.getItem(`${CHAT_READ_STATE_PREFIX}${operatorId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ChatReadState>;
+    if (typeof parsed.lastReadMs !== 'number') return null;
+    return {
+      lastReadMs: parsed.lastReadMs,
+      readIds: Array.isArray(parsed.readIds)
+        ? parsed.readIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveChatReadState(operatorId: string, state: ChatReadState) {
+  try {
+    localStorage.setItem(
+      `${CHAT_READ_STATE_PREFIX}${operatorId}`,
+      JSON.stringify({
+        lastReadMs: state.lastReadMs,
+        readIds: state.readIds.slice(-150),
+      }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function playChatAlertTone() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1174.66, now + 0.09);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 350);
+  } catch {
+    // Ignore autoplay restrictions
+  }
+}
+
+interface ToastMessage {
+  kind: 'success' | 'error';
+  text: string;
+}
+
+export default function App() {
+  const [sheetsWebhookUrl, setSheetsWebhookUrl] = useState('');
+  const [logSettings, setLogSettings] = useState<LogDurationSettings>({
+    ...DEFAULT_LOG_DURATION_SETTINGS,
+  });
+  const [machineQrMappings, setMachineQrMappings] = useState<MachineQrMapping[]>([]);
+  const [archivedFaults, setArchivedFaults] = useState<ArchivedFaultRecord[]>([]);
+
+  const [operators, setOperators] = useState<MaintenanceOperator[]>([]);
+  const [sessionOperator, setSessionOperator] = useState<MaintenanceOperator | null>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_OPERATOR_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as MaintenanceOperator;
+      return parsed?.id && parsed?.name ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [faults, setFaults] = useState<FaultRecord[]>([]);
+  const [messages, setMessages] = useState<TeamMessage[]>([]);
+  const [performanceLogs, setPerformanceLogs] = useState<PerformanceLogRecord[]>([]);
+
+  const [referenceLists, setReferenceLists] = useState<ReferenceLists>({
+    faultReasons: [...FAULT_REASONS],
+    downtimeReasons: [...DOWNTIME_REASONS],
+    machines: [],
+    sheetOperators: [...DEFAULT_VERI_OPERATORS],
+    source: 'default',
+  });
+
+  const [activeTab, setActiveTab] = useState<AppTab>('faults');
+  const [qrScanIntent, setQrScanIntent] = useState<{
+    fault: FaultRecord;
+    purpose: 'start' | 'unlock-actions';
+  } | null>(null);
+  const [secondQrUnlockedFaultId, setSecondQrUnlockedFaultId] = useState<string | null>(null);
+  const [closingFault, setClosingFault] = useState<FaultRecord | null>(null);
+  const [closingMode, setClosingMode] = useState<'fault' | 'planned'>('fault');
+  const [chatLinkedFault, setChatLinkedFault] = useState<FaultRecord | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [incomingMessageBanner, setIncomingMessageBanner] = useState<TeamMessage | null>(null);
+  const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const messagesBootstrappedRef = useRef(false);
+
+  const showToast = (kind: ToastMessage['kind'], text: string) => {
+    setToast({ kind, text });
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
+  // Connection check on boot
+  useEffect(() => {
+    void testFirestoreConnection();
+  }, []);
+
+  // Automatically read live "veri" tab from Google Sheets on startup & foreground return (zero Google login needed)
+  useEffect(() => {
+    let cancelled = false;
+
+    const refreshFromVeri = async () => {
+      const lists = await fetchLiveVeriSheet(DEFAULT_SPREADSHEET_ID);
+      if (cancelled || lists.source !== 'sheets') return;
+      setReferenceLists(lists);
+
+      // Re-validate saved session against live "veri" sheet passwords & roles
+      if (sessionOperator && lists.sheetOperators.length > 0) {
+        const matchedSeed = lists.sheetOperators.find(
+          (s) =>
+            s.name.trim().toLocaleUpperCase('tr-TR') ===
+            sessionOperator.name.trim().toLocaleUpperCase('tr-TR'),
+        );
+        if (matchedSeed) {
+          const livePinHash = await hashPin(matchedSeed.pin.trim());
+          if (cancelled) return;
+          if (sessionOperator.pinHash !== livePinHash) {
+            try {
+              localStorage.removeItem(SAVED_OPERATOR_KEY);
+            } catch {
+              // Ignore storage errors
+            }
+            setSessionOperator(null);
+            showToast('error', 'Şifreniz veri sayfasında değiştirildi. Lütfen yeni şifrenizle giriş yapın.');
+          } else if (
+            sessionOperator.role !== matchedSeed.role ||
+            sessionOperator.discipline !== matchedSeed.discipline
+          ) {
+            const refreshed: MaintenanceOperator = {
+              ...sessionOperator,
+              role: matchedSeed.role,
+              discipline: matchedSeed.discipline,
+              photoUrl: matchedSeed.photoUrl ?? sessionOperator.photoUrl ?? null,
+            };
+            setSessionOperator(refreshed);
+            try {
+              localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(refreshed));
+            } catch {
+              // Ignore storage errors
+            }
+          }
+        }
+      }
+    };
+
+    void refreshFromVeri();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshFromVeri();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [sessionOperator?.id, sessionOperator?.pinHash]);
+
+  // Keep Firestore bakimOplari automatically synced with any changed rows in live "veri" sheet (0 writes when unchanged)
+  useEffect(() => {
+    if (referenceLists.source !== 'sheets' || referenceLists.sheetOperators.length === 0) return;
+    void syncOperatorsFromVeriSheet(referenceLists.sheetOperators, operators).catch(() => {
+      // Non-fatal if temporarily offline
+    });
+  }, [referenceLists, operators.length]);
+
+  // Live Firestore subscriptions start immediately for PIN-only shop-floor access
+  useEffect(() => {
+    const unsubOps = subscribeOperators(
+      (list) => setOperators(list),
+      (err) => showToast('error', `Operatör listesi alınamadı: ${err.message}`),
+    );
+
+    const unsubFaults = subscribeFaults(
+      (list) => setFaults(list),
+      (err) => showToast('error', `Arızalar yüklenemedi: ${err.message}`),
+    );
+
+    const unsubMessages = subscribeMessages(
+      (list) => {
+        if (!messagesBootstrappedRef.current) {
+          for (const m of list) seenMessageIdsRef.current.add(m.id);
+          messagesBootstrappedRef.current = true;
+        }
+        setMessages(list);
+      },
+      () => {
+        messagesBootstrappedRef.current = true;
+      },
+    );
+
+    const unsubPerf = subscribePerformanceLogs(
+      (list) => setPerformanceLogs(list),
+      () => {
+        // Non-fatal if collection empty
+      },
+    );
+
+    const unsubWebhook = subscribeSheetsWebhookUrl((url) => setSheetsWebhookUrl(url));
+    const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
+    const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
+    const unsubArchives = subscribeArchivedFaults((records) => setArchivedFaults(records));
+
+    return () => {
+      unsubOps();
+      unsubFaults();
+      unsubMessages();
+      unsubPerf();
+      unsubWebhook();
+      unsubLogSettings();
+      unsubMachineQrs();
+      unsubArchives();
+    };
+  }, []);
+
+  const currentOperator = useMemo(() => {
+    if (!sessionOperator) return null;
+    const liveMatch = operators.find((o) => o.id === sessionOperator.id);
+    return liveMatch ?? sessionOperator;
+  }, [operators, sessionOperator]);
+
+  // Load persisted per-operator chat read state whenever operator changes
+  useEffect(() => {
+    if (!currentOperator) {
+      setChatReadState(null);
+      setIncomingMessageBanner(null);
+      return;
+    }
+    setChatReadState(loadChatReadState(currentOperator.id));
+  }, [currentOperator?.id]);
+
+  // Compute unread team messages from other operators (persists across refreshes & PIN switches)
+  const unreadMessageCount = useMemo(() => {
+    if (!currentOperator || activeTab === 'chat') return 0;
+    const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
+    const readIdSet = chatReadState ? new Set(chatReadState.readIds) : null;
+
+    return messages.filter((m) => {
+      if (sameOperatorName(m.senderName, currentOperator.name)) return false;
+      const msgTime = m.createdAt?.getTime() ?? null;
+      if (chatReadState && readIdSet) {
+        if (readIdSet.has(m.id)) return false;
+        if (msgTime !== null && msgTime <= chatReadState.lastReadMs) return false;
+        return true;
+      }
+      // First visit on this device for this operator: surface team messages from the last 24 hours
+      return msgTime === null || msgTime >= cutoff24h;
+    }).length;
+  }, [messages, currentOperator, chatReadState, activeTab]);
+
+  // Detect brand-new live incoming team messages and surface banner + alert feedback
+  useEffect(() => {
+    if (!messagesBootstrappedRef.current) return;
+
+    const newlyArrived = messages.filter((m) => !seenMessageIdsRef.current.has(m.id));
+    if (newlyArrived.length === 0) return;
+
+    for (const m of newlyArrived) {
+      seenMessageIdsRef.current.add(m.id);
+    }
+
+    const latestOther = [...newlyArrived]
+      .reverse()
+      .find((m) => !sameOperatorName(m.senderName, currentOperator?.name));
+
+    if (latestOther && activeTab !== 'chat') {
+      setIncomingMessageBanner(latestOther);
+      playChatAlertTone();
+      try {
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate([120, 60, 120]);
+        }
+      } catch {
+        // Ignore vibrate errors
+      }
+    }
+  }, [messages, activeTab, currentOperator?.name]);
+
+  // Mark all current messages read while operator is viewing Sohbet
+  useEffect(() => {
+    if (activeTab !== 'chat' || !currentOperator) return;
+    setIncomingMessageBanner(null);
+    const maxMsgMs = messages.reduce(
+      (max, m) => Math.max(max, m.createdAt?.getTime() ?? 0),
+      0,
+    );
+    const nextState: ChatReadState = {
+      lastReadMs: Math.max(Date.now(), maxMsgMs),
+      readIds: messages.map((m) => m.id),
+    };
+    saveChatReadState(currentOperator.id, nextState);
+    setChatReadState(nextState);
+  }, [activeTab, currentOperator?.id, messages]);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const isAdmin = useMemo(() => {
+    if (!currentOperator) return false;
+    return currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
+  }, [currentOperator]);
+
+  const canBypassQr = useMemo(() => {
+    if (!currentOperator) return false;
+    return isAdmin || isOperatorQrBypassActive(currentOperator, nowMs);
+  }, [currentOperator, isAdmin, nowMs]);
+
+  const activeFaultForCurrentOp = useMemo(() => {
+    if (!currentOperator) return null;
+    if (currentOperator.activeFaultId) {
+      const byLock = faults.find((f) => f.id === currentOperator.activeFaultId);
+      if (byLock) return byLock;
+    }
+    return (
+      faults.find(
+        (f) =>
+          sameOperatorName(f.assignedTo, currentOperator.name) ||
+          f.helpers.some((h) => sameOperatorName(h, currentOperator.name)),
+      ) ?? null
+    );
+  }, [faults, currentOperator]);
+
+  const isSecondQrUnlocked = Boolean(
+    activeFaultForCurrentOp &&
+      (canBypassQr || secondQrUnlockedFaultId === activeFaultForCurrentOp.id),
+  );
+
+  useEffect(() => {
+    if (
+      secondQrUnlockedFaultId &&
+      (!activeFaultForCurrentOp || activeFaultForCurrentOp.id !== secondQrUnlockedFaultId)
+    ) {
+      setSecondQrUnlockedFaultId(null);
+    }
+  }, [activeFaultForCurrentOp, secondQrUnlockedFaultId]);
+
+  const handleOperatorSwitch = () => {
+    try {
+      localStorage.removeItem(SAVED_OPERATOR_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setSecondQrUnlockedFaultId(null);
+    setQrScanIntent(null);
+    setSessionOperator(null);
+  };
+
+  const handlePinSuccess = (
+    operator: MaintenanceOperator,
+    liveVeri?: ReferenceLists | null,
+  ) => {
+    if (liveVeri && liveVeri.source === 'sheets') {
+      setReferenceLists(liveVeri);
+    }
+    setSecondQrUnlockedFaultId(null);
+    setQrScanIntent(null);
+    setSessionOperator(operator);
+    try {
+      localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(operator));
+    } catch {
+      // Ignore storage errors
+    }
+    if (operator.role === 'admin' || operator.discipline === 'Admin') {
+      setActiveTab('admin');
+    } else if (operator.activeFaultId) {
+      setActiveTab('active');
+    } else {
+      setActiveTab('faults');
+    }
+    showToast('success', `Hoş geldiniz, ${operator.name} (${operator.discipline})`);
+  };
+
+  const executeStartFault = async (fault: FaultRecord) => {
+    if (!currentOperator) return;
+    try {
+      const outcome = await startOrJoinFaultWithQr(fault, currentOperator);
+      setQrScanIntent(null);
+      setSecondQrUnlockedFaultId(null);
+      setActiveTab('active');
+      if (outcome === 'joined-helper') {
+        showToast('success', `${fault.machine} arızasına Yardımcı olarak katıldınız.`);
+      } else if (outcome === 'resumed') {
+        showToast('success', `${fault.machine} müdahalesine kaldığınız yerden devam edildi.`);
+      } else {
+        showToast('success', `${fault.machine} için bakım başlatıldı.`);
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Müdahale başlatılamadı.');
+    }
+  };
+
+  const handleRequestFaultStart = (fault: FaultRecord) => {
+    if (canBypassQr) {
+      void executeStartFault(fault);
+      return;
+    }
+    setQrScanIntent({ fault, purpose: 'start' });
+  };
+
+  const handleRequestSecondQr = (fault: FaultRecord) => {
+    if (canBypassQr || secondQrUnlockedFaultId === fault.id) {
+      setSecondQrUnlockedFaultId(fault.id);
+      setActiveTab('active');
+      return;
+    }
+    setQrScanIntent({ fault, purpose: 'unlock-actions' });
+  };
+
+  const handleQrVerified = async () => {
+    if (!qrScanIntent || !currentOperator) return;
+    if (qrScanIntent.purpose === 'unlock-actions') {
+      setSecondQrUnlockedFaultId(qrScanIntent.fault.id);
+      setQrScanIntent(null);
+      setActiveTab('active');
+      showToast('success', `${qrScanIntent.fault.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+      return;
+    }
+    await executeStartFault(qrScanIntent.fault);
+  };
+
+  const handleApplyVariation = async (
+    fault: FaultRecord,
+    variation: PauseVariationKey,
+    note?: string,
+  ) => {
+    if (!currentOperator) return;
+    try {
+      await applyFaultPauseVariation(
+        fault,
+        currentOperator,
+        operators,
+        variation,
+        note,
+        logSettings,
+      );
+      setSecondQrUnlockedFaultId(null);
+      setActiveTab('faults');
+      showToast('success', 'Süre kaydedildi ve iş kilidiniz açıldı.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'İşlem kaydedilemedi.');
+    }
+  };
+
+  const handleLeaveAsHelper = async (fault: FaultRecord) => {
+    if (!currentOperator) return;
+    try {
+      const { mins, logged } = await leaveFaultAsHelper(fault, currentOperator, logSettings);
+      setSecondQrUnlockedFaultId(null);
+      setActiveTab('faults');
+      showToast(
+        'success',
+        logged
+          ? `Yardımcılıktan çıkıldı (${mins} dk kaydedildi). Yalnızca sizin kilidiniz açıldı.`
+          : `Yardımcılıktan çıkıldı (${logSettings.helperMinLogMinutes} dk altı olduğu için log alınmadı). Yalnızca sizin kilidiniz açıldı.`,
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Çıkış yapılamadı.');
+    }
+  };
+
+  const handleConfirmCloseFault = async (input: CloseFaultInput) => {
+    if (!closingFault || !currentOperator) return;
+    const { sheetSynced, sheetError, closedHelpersCount } =
+      await closeFaultArchiveToSheetsAndDelete(
+        closingFault,
+        currentOperator,
+        operators,
+        input,
+        sheetsWebhookUrl || null,
+        logSettings,
+      );
+    setClosingFault(null);
+    setSecondQrUnlockedFaultId(null);
+    setActiveTab('faults');
+    const helperSuffix =
+      closedHelpersCount > 0 ? ` ve ${closedHelpersCount} yardımcı da kapatıldı.` : '.';
+    if (sheetSynced) {
+      showToast(
+        'success',
+        `Arıza Google Sheets (ariza-giris) sekmesine yazıldı, aktif listeden silindi${helperSuffix}`,
+      );
+    } else if (sheetsWebhookUrl) {
+      showToast(
+        'error',
+        `Arıza kapatılıp arşive alındı fakat Sheets'e yazılamadı: ${sheetError || 'Bağlantı hatası'}. Admin → Mesaj & Sheets'ten tekrar gönderebilirsiniz.`,
+      );
+    } else {
+      showToast(
+        'success',
+        `Arıza kapatıldı ve arşive kaydedildi${helperSuffix} (Google Sheets'e otomatik düşmesi için Admin → Mesaj & Sheets kurulumunu 1 kez tamamlayın)`,
+      );
+    }
+  };
+
+  const handleMarkWaitingArrived = async (
+    fault: FaultRecord,
+    trigger: 'part-arrived' | 'external-arrived',
+  ) => {
+    try {
+      await markWaitingTriggerArrived(fault, trigger);
+      showToast(
+        'success',
+        trigger === 'part-arrived'
+          ? `${fault.machine}: Yedek parça geldi işaretlendi — QR ile devam edilebilir.`
+          : `${fault.machine}: Dış servis geldi işaretlendi — QR ile devam edilebilir.`,
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Durum güncellenemedi.');
+    }
+  };
+
+  const handleSyncVeriSheet = async () => {
+    const lists = await fetchLiveVeriSheet(DEFAULT_SPREADSHEET_ID);
+    setReferenceLists(lists);
+    const { total, updated } = await syncOperatorsFromVeriSheet(lists.sheetOperators, operators);
+    showToast(
+      'success',
+      lists.source === 'sheets'
+        ? `"veri" sekmesi güncellendi (${total} operatör okundu, ${updated} kayıt yenilendi, ${lists.faultReasons.length} arıza ve ${lists.downtimeReasons.length} duruş nedeni).`
+        : `"veri" sekmesine erişilemedi; mevcut ${total} operatör kaydı korundu.`,
+    );
+  };
+
+  const handleSaveSheetsWebhookUrl = async (url: string) => {
+    const cleaned = url.trim();
+    await saveSheetsWebhookUrl(cleaned);
+    if (!cleaned) {
+      showToast('success', 'Otomatik yazma adresi temizlendi.');
+      return;
+    }
+
+    const pendingCount = archivedFaults.filter((a) => !a.sheetSynced && a.row.length > 0).length;
+    if (pendingCount > 0) {
+      try {
+        const sent = await syncPendingArchivesToWebhook(cleaned, archivedFaults);
+        showToast(
+          'success',
+          `Sheets bağlantısı kaydedildi ve bekleyen ${sent} kapanan arıza doğrudan ariza-giris sekmesine yazıldı!`,
+        );
+        return;
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error
+            ? `Adres kaydedildi ancak bekleyen kayıtlar gönderilemedi: ${err.message}`
+            : 'Adres kaydedildi ancak bekleyen kayıtlar gönderilemedi.',
+        );
+        return;
+      }
+    }
+
+    showToast(
+      'success',
+      'Google Sheets otomatik yazma adresi doğrulandı ve tüm cihazlar için kaydedildi.',
+    );
+  };
+
+  const handlePushPendingArchives = async () => {
+    if (!sheetsWebhookUrl) {
+      showToast('error', 'Önce Google Sheets Web App adresini kaydedin.');
+      return;
+    }
+    try {
+      const count = await syncPendingArchivesToWebhook(sheetsWebhookUrl, archivedFaults);
+      showToast(
+        'success',
+        count > 0
+          ? `Bekleyen ${count} kayıt Google Sheets (ariza-giris) sekmesine gönderildi.`
+          : 'Gönderilmeyi bekleyen kayıt bulunmuyor.',
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gönderim başarısız oldu.');
+    }
+  };
+
+  if (!currentOperator) {
+    return (
+      <>
+        <LoginPinScreen operators={operators} onPinSuccess={handlePinSuccess} />
+        <PWAUpdatePrompt />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const navItems: {
+    id: AppTab;
+    label: string;
+    icon: typeof AlertTriangle;
+    badge?: number;
+    alert?: boolean;
+  }[] = [
+    { id: 'faults', label: 'Arızalar', icon: AlertTriangle, badge: faults.length },
+    {
+      id: 'active',
+      label: 'Aktif İş',
+      icon: Wrench,
+      badge: activeFaultForCurrentOp ? 1 : 0,
+    },
+    {
+      id: 'chat',
+      label: 'Sohbet',
+      icon: MessageSquare,
+      badge: unreadMessageCount > 0 ? unreadMessageCount : undefined,
+      alert: unreadMessageCount > 0 && activeTab !== 'chat',
+    },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: ShieldCheck }] : []),
+  ];
+
+  return (
+    <div className="min-h-[100dvh] bg-[#070A0D] text-zinc-100">
+      {/* Compact Sticky Top App Bar with Notch Safe-Area */}
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe">
+        <div className="mx-auto flex h-13 sm:h-14 max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 md:gap-8 md:px-6">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('faults')}
+            className="inline-flex min-h-[40px] items-center gap-2 text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
+            <span>Bakım Takip</span>
+          </button>
+
+          {/* Zone 2: Desktop Single-line Navigation Links */}
+          <nav
+            aria-label="Ana menü"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-400"
+          >
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === item.id
+                    ? 'font-semibold text-[#22D3EE] underline decoration-2 underline-offset-8'
+                    : item.alert
+                      ? 'font-semibold text-red-400 hover:text-red-300'
+                      : 'hover:text-white'
+                }`}
+              >
+                {item.alert && (
+                  <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-500" />
+                  </span>
+                )}
+                <span>{item.label}</span>
+                {item.alert && item.badge ? (
+                  <span className="inline-flex min-w-[20px] items-center justify-center rounded-md bg-red-500 px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none text-white tabular-nums shadow-[0_0_10px_rgba(239,68,68,0.55)]">
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                ) : item.badge ? (
+                  <span className="font-mono text-xs opacity-80">({item.badge})</span>
+                ) : null}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: Operator Identity + Quick Chat Alert + Quick PIN Switch */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {unreadMessageCount > 0 && activeTab !== 'chat' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('chat')}
+                aria-label={`${unreadMessageCount} okunmamış sohbet mesajı`}
+                className="relative inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-500/60 bg-red-500/20 px-2.5 text-xs font-bold text-red-200 shadow-[0_0_14px_rgba(239,68,68,0.35)] transition-colors hover:bg-red-500/30 md:hidden"
+              >
+                <span className="relative flex h-2 w-2" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
+                </span>
+                <MessageSquare className="h-3.5 w-3.5 text-red-300" aria-hidden="true" />
+                <span className="font-mono tabular-nums text-white">
+                  {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                </span>
+              </button>
+            )}
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={handleOperatorSwitch}
+              title="Operatör / Şifre Değiştir"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#14171A] px-2.5 sm:px-3 text-xs font-semibold text-zinc-100 transition-colors hover:border-white/30 hover:bg-[#191E22] whitespace-nowrap shrink-0"
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+              <span className="max-w-[84px] sm:max-w-[130px] truncate">{currentOperator.name}</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Live Top Incoming Message Alert Banner (visible from any tab) */}
+      {incomingMessageBanner && (
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 border-b border-red-500/45 bg-[#190D10]/95 backdrop-blur-md text-white shadow-lg">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 py-2 md:px-6">
+            <button
+              type="button"
+              onClick={() => {
+                setIncomingMessageBanner(null);
+                setActiveTab('chat');
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/20 text-red-400">
+                <MessageSquare className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-red-400">
+                  <span>YENİ MESAJ</span>
+                  <span aria-hidden="true" className="text-zinc-500">·</span>
+                  <span className="truncate font-sans text-white">{incomingMessageBanner.senderName}</span>
+                  {incomingMessageBanner.machine && (
+                    <>
+                      <span aria-hidden="true" className="text-zinc-500">·</span>
+                      <span className="truncate font-mono text-amber-300">
+                        {incomingMessageBanner.machine}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <p className="truncate text-xs font-medium text-zinc-200">
+                  {incomingMessageBanner.text}
+                </p>
+              </div>
+              <span className="hidden shrink-0 rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-bold text-white sm:inline-block">
+                Aç
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingMessageBanner(null)}
+              aria-label="Yeni mesaj bildirimini kapat"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Feedback Banner */}
+      {toast && (
+        <div className="mx-auto max-w-6xl px-3 sm:px-4 pt-2.5 md:px-6">
+          <div
+            role="status"
+            className={`flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              toast.kind === 'success'
+                ? 'border-emerald-400/35 bg-emerald-950/60 text-emerald-100'
+                : 'border-red-500/40 bg-red-950/60 text-red-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {toast.kind === 'success' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+              )}
+              <span className="break-words">{toast.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Bildirimi kapat"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg opacity-75 hover:bg-white/10 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Scrollable Viewport */}
+      <main className="mx-auto max-w-6xl px-3 sm:px-4 py-3.5 sm:py-5 pb-safe-nav md:px-6 md:py-6 md:pb-10">
+        {activeTab === 'faults' && (
+          <LiveFaultBoard
+            faults={faults}
+            currentOperator={currentOperator}
+            canBypassQr={canBypassQr}
+            secondQrUnlockedFaultId={secondQrUnlockedFaultId}
+            onRequestQrStart={handleRequestFaultStart}
+            onOpenActiveFault={handleRequestSecondQr}
+            onMarkWaitingArrived={handleMarkWaitingArrived}
+            onOpenFaultChat={(fault) => {
+              setChatLinkedFault(fault);
+              setActiveTab('chat');
+            }}
+          />
+        )}
+
+        {activeTab === 'active' && (
+          <ActiveJobView
+            currentOperator={currentOperator}
+            activeFault={activeFaultForCurrentOp}
+            isSecondQrUnlocked={isSecondQrUnlocked}
+            onRequestSecondQr={handleRequestSecondQr}
+            onOpenCloseSheet={(fault, mode = 'fault') => {
+              setClosingMode(mode);
+              setClosingFault(fault);
+            }}
+            onApplyVariation={handleApplyVariation}
+            onLeaveAsHelper={handleLeaveAsHelper}
+            onGoToFaults={() => setActiveTab('faults')}
+          />
+        )}
+
+        {activeTab === 'chat' && (
+          <TeamChatView
+            messages={messages}
+            faults={faults}
+            currentOperator={currentOperator}
+            isAdmin={isAdmin}
+            linkedFault={chatLinkedFault}
+            onClearLinkedFault={() => setChatLinkedFault(null)}
+            onSendMessage={async (text, linked) => {
+              await sendTeamMessage({
+                senderName: currentOperator.name,
+                senderDiscipline: currentOperator.discipline,
+                senderUid: currentOperator.id,
+                text,
+                machine: linked?.machine ?? null,
+                faultId: linked?.id ?? null,
+              });
+            }}
+            onDeleteMessage={async (msgId) => {
+              await deleteTeamMessageByAdmin(msgId);
+              showToast('success', 'Mesaj Admin yetkisiyle silindi.');
+            }}
+          />
+        )}
+
+        {activeTab === 'admin' && isAdmin && (
+          <AdminPanelView
+            currentAdmin={currentOperator}
+            faults={faults}
+            operators={operators}
+            messages={messages}
+            performanceLogs={performanceLogs}
+            archivedFaults={archivedFaults}
+            referenceLists={referenceLists}
+            spreadsheetId={DEFAULT_SPREADSHEET_ID}
+            sheetsWebhookUrl={sheetsWebhookUrl}
+            logSettings={logSettings}
+            machineQrMappings={machineQrMappings}
+            onAssignFault={async (faultId, opName) => {
+              await assignFaultByAdmin(faultId, opName, currentOperator.name);
+              showToast(
+                'success',
+                opName ? `Görevli atandı: ${opName}` : 'Arıza serbest kuyruğa alındı.',
+              );
+            }}
+            onCreateOperator={async (input) => {
+              await createOperatorProfile(input);
+              showToast('success', `${input.name} şifresiyle sisteme eklendi.`);
+            }}
+            onDeleteOperator={async (opId) => {
+              await deleteOperatorProfile(opId);
+              showToast('success', 'Operatör kaydı silindi.');
+            }}
+            onForceUnlockOperator={async (opId) => {
+              await forceUnlockOperator(opId);
+              showToast('success', 'Operatör iş kilidi açıldı.');
+            }}
+            onSetOperatorQrBypass={async (op, preset: QrBypassPreset) => {
+              await setOperatorQrBypass(op.id, preset);
+              const labelMap: Record<QrBypassPreset, string> = {
+                required: `${op.name} için QR okutma zorunlu yapıldı.`,
+                '1h': `${op.name} için 1 saat QR’sız doğrudan geçiş açıldı.`,
+                '4h': `${op.name} için 4 saat QR’sız doğrudan geçiş açıldı.`,
+                '8h': `${op.name} için 8 saat QR’sız doğrudan geçiş açıldı.`,
+                '24h': `${op.name} için 1 gün QR’sız doğrudan geçiş açıldı.`,
+                always: `${op.name} için süresiz QR’sız doğrudan geçiş açıldı.`,
+              };
+              showToast('success', labelMap[preset]);
+            }}
+            onSetAllOperatorsQrBypass={async (preset: QrBypassPreset) => {
+              const count = await setAllOperatorsQrBypass(operators, preset);
+              const suffixMap: Record<QrBypassPreset, string> = {
+                required: 'QR okutma zorunlu yapıldı.',
+                '1h': '1 saat QR’sız geçiş açıldı.',
+                '4h': '4 saat QR’sız geçiş açıldı.',
+                '8h': '8 saat QR’sız geçiş açıldı.',
+                '24h': '1 gün QR’sız geçiş açıldı.',
+                always: 'süresiz QR’sız geçiş açıldı.',
+              };
+              showToast('success', `${count} teknisyen için ${suffixMap[preset]}`);
+            }}
+            onSaveLogDurationSettings={async (nextSettings) => {
+              const saved = await saveLogDurationSettings(nextSettings);
+              setLogSettings(saved);
+              showToast(
+                'success',
+                `Log süresi güncellendi: Yardımcı ${
+                  saved.helperMinLogMinutes > 0 ? `≥ ${saved.helperMinLogMinutes} dk` : 'Tümü'
+                }, Ana Op. ${
+                  saved.primaryMinLogMinutes > 0 ? `≥ ${saved.primaryMinLogMinutes} dk` : 'Tümü'
+                }.`,
+              );
+            }}
+            onSaveMachineQrMapping={async (input) => {
+              const saved = await saveMachineQrMapping({
+                ...input,
+                pairedBy: currentOperator.name,
+              });
+              showToast('success', `${saved.machine} QR etiketi kaydedildi (${saved.qrToken}).`);
+            }}
+            onDeleteMachineQrMapping={async (id) => {
+              await deleteMachineQrMapping(id);
+              showToast('success', 'Makine QR eşleştirmesi silindi.');
+            }}
+            onBulkImportMachineQr={async (rawText) => {
+              const count = await bulkImportMachineQrMappings(rawText, currentOperator.name);
+              showToast(
+                count > 0 ? 'success' : 'error',
+                count > 0
+                  ? `${count} makine QR etiketi toplu olarak kaydedildi.`
+                  : 'Geçerli "Makine Adı + QR Kodu" satırı bulunamadı.',
+              );
+              return count;
+            }}
+            onDeleteMessage={async (msgId) => {
+              await deleteTeamMessageByAdmin(msgId);
+              showToast('success', 'Mesaj silindi.');
+            }}
+            onSyncVeriSheet={handleSyncVeriSheet}
+            onSaveSheetsWebhookUrl={handleSaveSheetsWebhookUrl}
+            onPushPendingArchives={handlePushPendingArchives}
+          />
+        )}
+      </main>
+
+      {/* Mobile Fixed Bottom Thumb-Zone Navigation Bar */}
+      <nav
+        aria-label="Mobil gezinme"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#0A0D10]/95 backdrop-blur-md pb-safe md:hidden"
+      >
+        <div
+          className={`grid h-[62px] items-stretch ${
+            navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-3'
+          }`}
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const isAlert = Boolean(item.alert);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex min-h-[52px] flex-col items-center justify-center gap-1 transition-colors active:bg-white/5 ${
+                  isActive
+                    ? 'text-[#22D3EE]'
+                    : isAlert
+                      ? 'text-red-400'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {isActive && (
+                  <span
+                    className="absolute top-0 left-1/2 h-[2.5px] w-10 -translate-x-1/2 rounded-b-full bg-[#22D3EE]"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="relative flex items-center justify-center">
+                  <Icon className="h-[21px] w-[21px]" aria-hidden="true" />
+                  {isAlert && item.badge !== undefined && item.badge > 0 && (
+                    <span className="absolute -top-2 -right-3.5 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-white shadow-[0_0_10px_rgba(239,68,68,0.8)]">
+                      <span
+                        className="absolute inset-0 animate-ping rounded-full bg-red-400 opacity-60"
+                        aria-hidden="true"
+                      />
+                      <span className="relative">{item.badge > 99 ? '99+' : item.badge}</span>
+                    </span>
+                  )}
+                  {!isAlert && item.badge !== undefined && item.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-3 font-mono text-[10px] font-bold leading-none tabular-nums text-[#22D3EE]">
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`text-[11px] tracking-tight leading-none ${
+                    isAlert ? 'font-bold text-red-300' : isActive ? 'font-bold' : 'font-medium'
+                  }`}
+                >
+                  {isAlert ? 'Yeni Mesaj' : item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Real Mobile Camera QR Scanner Modal (1st Scan: Bakıma Başla / 2nd Scan: İşlem Seçenekleri) */}
+      {qrScanIntent && (() => {
+        const target = qrScanIntent.fault;
+        const isJoiningHelper =
+          qrScanIntent.purpose === 'start' &&
+          target.status === 'Müdahalede' &&
+          Boolean(target.assignedTo) &&
+          !sameOperatorName(target.assignedTo, currentOperator.name);
+        const isResuming =
+          qrScanIntent.purpose === 'start' && !isJoiningHelper && target.interventions.length > 0;
+
+        const modeLabel =
+          qrScanIntent.purpose === 'unlock-actions'
+            ? '2. QR Okutma — İşlem Seçeneklerini Aç'
+            : isJoiningHelper
+              ? '1. QR Okutma — Yardımcı Olarak Katıl'
+              : isResuming
+                ? '1. QR Okutma — Bakıma Devam Et'
+                : '1. QR Okutma — Bakıma Başla';
+
+        const confirmButtonLabel =
+          qrScanIntent.purpose === 'unlock-actions'
+            ? undefined
+            : isJoiningHelper
+              ? 'Yardımcı Olarak Başla'
+              : isResuming
+                ? 'Bakıma Devam Et'
+                : 'Bakıma Başla';
+
+        return (
+          <QrScannerModal
+            machine={target.machine}
+            costCenter={target.costCenter}
+            modeLabel={modeLabel}
+            confirmButtonLabel={confirmButtonLabel}
+            machineQrMappings={machineQrMappings}
+            isAdmin={isAdmin}
+            onVerified={handleQrVerified}
+            onPairAndVerify={async (scannedCode) => {
+              await saveMachineQrMapping({
+                machine: target.machine,
+                costCenter: target.costCenter,
+                qrCode: scannedCode,
+                pairedBy: currentOperator.name,
+              });
+              if (qrScanIntent.purpose === 'unlock-actions') {
+                setSecondQrUnlockedFaultId(target.id);
+                setQrScanIntent(null);
+                setActiveTab('active');
+                showToast('success', `${target.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+              } else {
+                await executeStartFault(target);
+              }
+            }}
+            onClose={() => setQrScanIntent(null)}
+          />
+        );
+      })()}
+
+      {/* Mandatory Closing Form + Confirmation Sheet (Zero Google Sign-In) */}
+      {closingFault && (
+        <CloseFaultSheet
+          fault={closingFault}
+          operator={currentOperator}
+          referenceLists={referenceLists}
+          hasSheetsWebhook={!!sheetsWebhookUrl}
+          logSettings={logSettings}
+          closeMode={closingMode}
+          onConfirmClose={handleConfirmCloseFault}
+          onCancel={() => setClosingFault(null)}
+        />
+      )}
+
+      <PWAUpdatePrompt />
+      <OfflineIndicator />
+    </div>
+  );
+}

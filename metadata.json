@@ -1,0 +1,6 @@
+{
+  "name": "Arıza Bildirim — Mimari ve Akış Şeması",
+  "description": "Makine iş istek ve arıza bildirim sistemi için etkileşimli akış şeması, sistem mimarisi ve Firebase veri modeli çalışma alanı.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}

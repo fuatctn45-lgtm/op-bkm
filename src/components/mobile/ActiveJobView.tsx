@@ -1,0 +1,408 @@
+import {
+  AlertCircle,
+  ArrowRightLeft,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  LogOut,
+  Package,
+  QrCode,
+  RefreshCw,
+  Truck,
+  Users,
+  Wrench,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { buildBakimLoguText, formatTrDuration } from '../../lib/googleSheets';
+import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
+import {
+  diffMinutes,
+  sameOperatorName,
+  type PauseVariationKey,
+} from '../../lib/maintenanceService';
+import type { FaultRecord, MaintenanceOperator } from '../../types/app';
+
+interface ActiveJobViewProps {
+  currentOperator: MaintenanceOperator;
+  activeFault: FaultRecord | null;
+  isSecondQrUnlocked: boolean;
+  onRequestSecondQr: (fault: FaultRecord) => void;
+  onOpenCloseSheet: (fault: FaultRecord, mode?: 'fault' | 'planned') => void;
+  onApplyVariation: (
+    fault: FaultRecord,
+    variation: PauseVariationKey,
+    note?: string,
+  ) => Promise<void>;
+  onLeaveAsHelper: (fault: FaultRecord) => Promise<void>;
+  onGoToFaults: () => void;
+}
+
+const PAUSE_OPTIONS: {
+  key: PauseVariationKey;
+  number: string;
+  label: string;
+  description: string;
+  icon: typeof AlertCircle;
+}[] = [
+  {
+    key: 'urgent',
+    number: '2',
+    label: 'Acil Başka Arızaya Gitti',
+    description: 'Çalışılan süre kaydedilir, arıza duraklatılır ve kilidiniz açılır.',
+    icon: AlertCircle,
+  },
+  {
+    key: 'part',
+    number: '3',
+    label: 'Yedek Parça Bekliyor',
+    description: 'Süre kaydedilir, parça bekleme sayacı başlar ve kilidiniz açılır.',
+    icon: Package,
+  },
+  {
+    key: 'external',
+    number: '4',
+    label: 'Dış Servis Bekliyor',
+    description: 'İç müdahale süresi kaydedilir, dış servis bekleme sayacı başlar.',
+    icon: Truck,
+  },
+  {
+    key: 'shift',
+    number: '5',
+    label: 'Vardiya Bitti (Vardiya Devri)',
+    description: 'Süreniz işlenir, devir notu yazılır; sonraki vardiya QR ile devralır.',
+    icon: RefreshCw,
+  },
+  {
+    key: 'handover',
+    number: '6',
+    label: 'Arıza Devri (Başka Bakımcı / Branş)',
+    description: 'Farklı uzmanlık/branş gerektiğinde not yazıp çıkarsınız, kilidiniz açılır.',
+    icon: ArrowRightLeft,
+  },
+];
+
+export function ActiveJobView({
+  currentOperator,
+  activeFault,
+  isSecondQrUnlocked,
+  onRequestSecondQr,
+  onOpenCloseSheet,
+  onApplyVariation,
+  onLeaveAsHelper,
+  onGoToFaults,
+}: ActiveJobViewProps) {
+  const [tick, setTick] = useState(0);
+  const [pendingVariation, setPendingVariation] = useState<PauseVariationKey | null>(null);
+  const [variationNote, setVariationNote] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  if (!activeFault) {
+    return (
+      <div className="mx-auto max-w-xl rounded-xl border border-white/10 bg-[#14171A] p-6 text-center">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 bg-[#0D1013] text-[#22D3EE]">
+          <Wrench className="h-6 w-6" aria-hidden="true" />
+        </div>
+        <h2 className="mt-4 text-base font-bold text-white">
+          Üzerinizde Aktif <span className="text-[#22D3EE]">İş Yok</span>
+        </h2>
+        <p className="mt-1.5 text-sm text-zinc-400">
+          Kilidiniz boşta. Arızalar listesinden bir makine seçerek bakım başlatabilir veya devam eden bir arızaya yardımcı olarak katılabilirsiniz.
+        </p>
+        <button
+          type="button"
+          onClick={onGoToFaults}
+          className="mt-5 flex min-h-[48px] w-full items-center justify-center rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] hover:bg-[#22D3EE]/90"
+        >
+          Canlı Arızaları Gör
+        </button>
+      </div>
+    );
+  }
+
+  const isPrimary = sameOperatorName(activeFault.assignedTo, currentOperator.name);
+  const isHelper =
+    !isPrimary && activeFault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+  const helperJoinedKey = Object.keys(activeFault.helperJoinedAt).find((k) =>
+    sameOperatorName(k, currentOperator.name),
+  );
+  const startRef = isHelper
+    ? helperJoinedKey && activeFault.helperJoinedAt[helperJoinedKey]
+      ? new Date(activeFault.helperJoinedAt[helperJoinedKey])
+      : activeFault.activeStartedAt
+    : activeFault.activeStartedAt ?? activeFault.startedAt;
+  const currentSessionMins = diffMinutes(startRef);
+  void tick;
+
+  const handleConfirmVariation = async () => {
+    if (!pendingVariation) return;
+    setBusy(true);
+    try {
+      await onApplyVariation(activeFault, pendingVariation, variationNote);
+      setPendingVariation(null);
+      setVariationNote('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHelperExit = async () => {
+    setBusy(true);
+    try {
+      await onLeaveAsHelper(activeFault);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pendingMeta = PAUSE_OPTIONS.find((p) => p.key === pendingVariation);
+  const theme = getJobTypeCardTheme(activeFault.jobType);
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-4 sm:space-y-5">
+      {/* Active Fault Summary Card */}
+      <section className={`rounded-2xl border p-4 sm:p-5 ${theme.cardClass}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.06em]">
+            <span className={`inline-block h-2 w-2 rounded-[2px] ${theme.squareClass}`} aria-hidden="true" />
+            <span className={`font-semibold ${theme.accentTextClass}`}>
+              {isPrimary ? 'ANA OPERATÖR MÜDAHALESİ' : 'YARDIMCI DESTEK'}
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1 font-mono text-xs font-bold tabular-nums text-white">
+            <Clock className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
+            <span>Bu oturum: {formatTrDuration(currentSessionMins)}</span>
+          </span>
+        </div>
+
+        <h2 className="mt-2 text-lg sm:text-xl font-bold text-white">{activeFault.machine}</h2>
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
+          <span className="font-mono">{activeFault.costCenter}</span>
+          <span aria-hidden="true" className="text-zinc-600">·</span>
+          <span className={`font-semibold ${theme.accentTextClass}`}>{activeFault.jobType}</span>
+          {activeFault.userName && (
+            <>
+              <span aria-hidden="true" className="text-zinc-600">·</span>
+              <span>Bildiren: {activeFault.userName}</span>
+            </>
+          )}
+        </div>
+
+        {activeFault.description && (
+          <div className={`mt-3 rounded-lg px-3.5 py-2.5 text-sm ${theme.messageBoxClass}`}>
+            <div className="font-mono text-[10px] tracking-[0.08em] uppercase text-zinc-400">
+              Arıza Formu Mesajı
+            </div>
+            <p className="mt-1 text-zinc-100">{activeFault.description}</p>
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 pt-3 text-xs text-zinc-300">
+          <span>
+            Ana Op.: <strong className="text-white">{activeFault.assignedTo ?? '-'}</strong>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Users className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+            <span>
+              Yardımcılar:{' '}
+              <strong className="text-white">
+                {activeFault.helpers.length > 0 ? activeFault.helpers.join(', ') : 'Yok'}
+              </strong>
+            </span>
+          </span>
+        </div>
+      </section>
+
+      {/* 2ND QR GATE: Require 2nd machine QR scan before revealing close / pause / exit options */}
+      {!isSecondQrUnlocked ? (
+        <section className="rounded-xl border border-emerald-400/40 bg-[#09231B] p-5 text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/15 text-emerald-300">
+            <QrCode className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <div>
+            <div className="font-mono text-[11px] font-semibold tracking-[0.06em] text-emerald-300">
+              BAKIM DEVAM EDİYOR · 1. QR OKUTULDU
+            </div>
+            <h3 className="mt-1 text-base font-bold text-white">
+              {isHelper
+                ? 'Yardımcılıktan Çıkmak İçin 2. QR Okutun'
+                : 'İşlem Seçeneklerini Açmak İçin 2. QR Okutun'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-emerald-100/80">
+              {isHelper
+                ? 'Desteğiniz bittiğinde makine üzerindeki QR kodunu tekrar okutarak yardımcılıktan çıkış yapabilirsiniz.'
+                : 'Arızayı kapatmak, devretmek, parça/dış servis beklemeye almak veya planlı bakım kapatmak için makine QR kodunu 2. kez okutun.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequestSecondQr(activeFault)}
+            className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 active:scale-[0.99]"
+          >
+            <QrCode className="h-5 w-5" aria-hidden="true" />
+            <span>
+              {isHelper ? '2. QR Okut · Yardımcılıktan Çık' : '2. QR Okut · İşlem Seçeneklerini Aç'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onGoToFaults}
+            className="min-h-[42px] w-full rounded-xl border border-white/15 bg-black/25 px-4 text-xs font-semibold text-zinc-200 hover:bg-black/40"
+          >
+            Arızalar Listesine Dön
+          </button>
+        </section>
+      ) : isHelper ? (
+        <section className="rounded-xl border border-white/10 bg-[#14171A] p-5">
+          <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
+          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+            Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilirsiniz. Yalnızca sizin çalıştığınız süre kaydedilir ve sadece sizin kilidiniz açılır. (Ana operatör arızayı kapatırsa siz de otomatik kapatılırsınız.)
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleHelperExit()}
+            className="mt-4 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-50"
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+            <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık & Süremi Kaydet'}</span>
+          </button>
+        </section>
+      ) : (
+        /* PRIMARY OPERATOR OPTIONS — "1. ARIZAYI KAPAT" STRICTLY AT THE VERY TOP */
+        <section className="space-y-3">
+          <button
+            type="button"
+            onClick={() => onOpenCloseSheet(activeFault, 'fault')}
+            className="flex min-h-[58px] w-full flex-col items-center justify-center rounded-xl bg-emerald-400 px-5 py-3 text-[#070A0D] transition-colors hover:bg-emerald-300 active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-2 text-base font-bold">
+              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+              <span>1. Arızayı Kapat</span>
+            </div>
+            {activeFault.helpers.length > 0 && (
+              <span className="mt-0.5 text-[11px] font-semibold text-emerald-950">
+                Aktif {activeFault.helpers.length} yardımcı operatör de otomatik kapatılır
+              </span>
+            )}
+          </button>
+
+          <div className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A] divide-y divide-white/10">
+            <div className="px-4 py-3 font-mono text-[11px] tracking-[0.06em] text-zinc-400">
+              DİĞER MÜDAHALE SEÇENEKLERİ · SÜRE KAYDEDİLİR
+            </div>
+            {PAUSE_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setPendingVariation(opt.key);
+                    setVariationNote('');
+                  }}
+                  className="flex min-h-[60px] w-full items-center gap-3.5 px-4 py-3 text-left transition-colors hover:bg-white/5 active:bg-white/10"
+                >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0D1013] text-[#22D3EE]">
+                    <Icon className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold text-white">
+                      {opt.number}. {opt.label}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-400">{opt.description}</div>
+                  </div>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => onOpenCloseSheet(activeFault, 'planned')}
+              className="flex min-h-[60px] w-full items-center gap-3.5 bg-[#1B140C]/80 px-4 py-3 text-left transition-colors hover:bg-[#241B10] active:bg-[#2B2012]"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#FFA500]/35 bg-[#0D1013] text-[#FFA500]">
+                <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-[#FFA500]">
+                  7. Planlı Bakım Kapat
+                </div>
+                <div className="mt-0.5 text-xs text-zinc-300">
+                  Arıza ve duruş nedeni otomatik “PLANLI BAKIM” olarak işlenir, düzenleme yapmadan onaylayıp kapatılır.
+                </div>
+              </div>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Existing BAKIM LOGU History */}
+      {activeFault.interventions.length > 0 && (
+        <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
+          <div className="font-mono text-[11px] font-semibold tracking-[0.06em] text-zinc-400">
+            ÖNCEKİ MÜDAHALE LOGLARI (BAKIM LOGU)
+          </div>
+          <pre className="mt-2 whitespace-pre-wrap font-mono text-xs leading-relaxed text-zinc-200">
+            {buildBakimLoguText(activeFault.interventions)}
+          </pre>
+        </section>
+      )}
+
+      {/* Pause / Handover Confirmation Bottom Sheet */}
+      {pendingMeta && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-white/10 bg-[#14171A] p-5 pb-safe-sheet shadow-2xl sm:rounded-2xl sm:pb-6">
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-zinc-700 sm:hidden" />
+            <h3 className="text-base font-bold text-white">{pendingMeta.label}</h3>
+            <p className="mt-1 text-xs text-zinc-400">{pendingMeta.description}</p>
+
+            <div className="mt-4">
+              <label
+                htmlFor="variation-note"
+                className="block text-xs font-medium text-zinc-300"
+              >
+                Not / Parça veya Devir Açıklaması (Opsiyonel)
+              </label>
+              <textarea
+                id="variation-note"
+                rows={3}
+                value={variationNote}
+                onChange={(e) => setVariationNote(e.target.value)}
+                placeholder="Örn: 24mm conta sipariş edildi veya sonraki vardiyaya bilgi..."
+                className="mt-1.5 w-full rounded-xl border border-white/10 bg-[#0D1013] p-3 text-sm text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none focus:ring-2 focus:ring-[#22D3EE]/20"
+              />
+            </div>
+
+            <div className="mt-4 flex gap-2.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setPendingVariation(null)}
+                className="flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-white/15 bg-[#0D1013] text-sm font-semibold text-zinc-300 hover:bg-white/10 hover:text-white"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmVariation()}
+                className="flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-[#22D3EE] text-sm font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-50"
+              >
+                {busy ? 'Kaydediliyor...' : 'Onayla & Kilidi Aç'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
