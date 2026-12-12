@@ -13,6 +13,8 @@ interface TeamChatViewProps {
   onClearLinkedFault: () => void;
   onSendMessage: (text: string, linkedFault?: FaultRecord | null) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
+  onClearFaultMessage: (faultId: string) => Promise<void>;
+  onClearAllFaultMessages: (faultIds: string[]) => Promise<void>;
 }
 
 export function TeamChatView({
@@ -24,11 +26,16 @@ export function TeamChatView({
   onClearLinkedFault,
   onSendMessage,
   onDeleteMessage,
+  onClearFaultMessage,
+  onClearAllFaultMessages,
 }: TeamChatViewProps) {
   const [subView, setSubView] = useState<'team' | 'form'>('team');
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingFaultMsgId, setDeletingFaultMsgId] = useState<string | null>(null);
+  const [confirmClearAllForm, setConfirmClearAllForm] = useState(false);
+  const [clearingAllForm, setClearingAllForm] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -106,6 +113,51 @@ export function TeamChatView({
 
       {subView === 'form' ? (
         <div className="space-y-3">
+          {isAdmin && faultsWithMessages.length > 0 && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#14171A] px-3.5 py-2 text-xs">
+              <span className="text-zinc-400">
+                Admin yetkisiyle arıza mesajlarını tek tek veya topluca silebilirsiniz.
+              </span>
+              {confirmClearAllForm ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={clearingAllForm}
+                    onClick={async () => {
+                      setClearingAllForm(true);
+                      try {
+                        await onClearAllFaultMessages(faultsWithMessages.map((f) => f.id));
+                        setConfirmClearAllForm(false);
+                      } finally {
+                        setClearingAllForm(false);
+                      }
+                    }}
+                    className="min-h-[32px] rounded-lg bg-red-500 px-2.5 text-[11px] font-bold text-white hover:bg-red-400 disabled:opacity-50"
+                  >
+                    {clearingAllForm ? 'Siliniyor...' : 'Evet, Tümünü Sil'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingAllForm}
+                    onClick={() => setConfirmClearAllForm(false)}
+                    className="min-h-[32px] rounded-lg border border-white/15 px-2.5 text-[11px] font-semibold text-zinc-300 hover:bg-white/10"
+                  >
+                    Vazgeç
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAllForm(true)}
+                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 text-[11px] font-bold text-red-300 hover:bg-red-500/25"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Tümünü Sil</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {faultsWithMessages.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/15 bg-[#14171A] p-8 text-center text-sm text-zinc-400">
               Açık arızalarda form mesajı bulunmuyor.
@@ -116,11 +168,32 @@ export function TeamChatView({
                 key={fault.id}
                 className="rounded-2xl border border-white/10 bg-[#14171A] p-3.5 sm:p-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-                  <span className="font-semibold text-white">{fault.machine}</span>
-                  <span>
-                    {fault.userName || 'Kullanıcı'} · <span className="text-[#22D3EE]">{fault.jobType}</span>
-                  </span>
+                <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                    <span className="font-semibold text-white">{fault.machine}</span>
+                    <span>
+                      {fault.userName || 'Kullanıcı'} · <span className="text-[#22D3EE]">{fault.jobType}</span>
+                    </span>
+                  </div>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={deletingFaultMsgId === fault.id}
+                      onClick={async () => {
+                        setDeletingFaultMsgId(fault.id);
+                        try {
+                          await onClearFaultMessage(fault.id);
+                        } finally {
+                          setDeletingFaultMsgId(null);
+                        }
+                      }}
+                      aria-label={`${fault.machine} arıza mesajını sil`}
+                      title="Admin olarak arıza mesajını sil"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-red-400 transition-colors hover:bg-red-500/20 hover:text-red-300 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
                 <p className="mt-2 rounded-xl border border-white/10 bg-black/35 px-3.5 py-2.5 text-sm leading-relaxed text-zinc-200 break-words">
                   {fault.description}

@@ -38,6 +38,7 @@ import {
   mergeMachineQrMappings,
   normalizeOperatorName,
   sameOperatorName,
+  type DailyCleanupStatus,
 } from '../../lib/maintenanceService';
 import type {
   ArchivedFaultRecord,
@@ -98,6 +99,8 @@ interface AdminPanelViewProps {
   ) => Promise<void>;
   onRejectMachineChange: (faultId: string) => Promise<void>;
   onOpenMachineChangeModal: (fault: FaultRecord) => void;
+  dailyCleanupStatus: DailyCleanupStatus;
+  onRunDailyCleanupNow: () => Promise<void>;
 }
 
 const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
@@ -141,9 +144,12 @@ export function AdminPanelView({
   onApproveMachineChange,
   onRejectMachineChange,
   onOpenMachineChangeModal,
+  dailyCleanupStatus,
+  onRunDailyCleanupNow,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [machineReqBusyId, setMachineReqBusyId] = useState<string | null>(null);
+  const [runningCleanup, setRunningCleanup] = useState(false);
 
   const pendingMachineRequests = useMemo(
     () => faults.filter((f) => Boolean(f.machineChangeRequest)),
@@ -1544,6 +1550,57 @@ export function AdminPanelView({
                   </div>
                 </div>
               )}
+
+              {/* Automatic Daily Firestore Cleanup Card */}
+              <div className="border-t border-white/10 pt-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">
+                      Otomatik Günlük Firestore Temizliği
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Kapanan arıza logları (Sheets’e aktarıldıktan sonra), önceki günün performans logları ve eski sohbet mesajları ertesi gün otomatik silinir.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                    AKTİF
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0D1013] px-3 py-2.5 text-[11px]">
+                  <span className="text-zinc-300">
+                    Son otomatik temizlik:{' '}
+                    <strong className="font-mono text-white">
+                      {dailyCleanupStatus.lastRunDate || 'Henüz çalışmadı'}
+                    </strong>
+                    {dailyCleanupStatus.lastRunDate && (
+                      <span className="text-zinc-400">
+                        {' '}
+                        ({dailyCleanupStatus.lastDeletedCount} eski kayıt temizlendi)
+                      </span>
+                    )}
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={runningCleanup}
+                    onClick={async () => {
+                      setRunningCleanup(true);
+                      try {
+                        await onRunDailyCleanupNow();
+                      } finally {
+                        setRunningCleanup(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {runningCleanup ? 'Temizleniyor...' : 'Dünden Kalanları Şimdi Temizle'}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
         </div>

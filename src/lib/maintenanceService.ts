@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -2382,4 +2383,244 @@ export async function rejectFaultMachineChangeByAdmin(faultId: string): Promise<
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `arizalar/${faultId}`);
   }
+}
+
+export async function clearFaultDescriptionByAdmin(faultId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'arizalar', faultId), {
+      description: '',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `arizalar/${faultId}`);
+  }
+}
+
+export async function clearAllFaultDescriptionsByAdmin(faultIds: string[]): Promise<number> {
+  let cleared = 0;
+  for (const id of faultIds) {
+    try {
+      await updateDoc(doc(db, 'arizalar', id), { description: '' });
+      cleared += 1;
+    } catch {
+      // Continue clearing remaining fault messages
+    }
+  }
+  return cleared;
+}
+
+// ==================== AUTOMATIC DAILY FIRESTORE CLEANUP ====================
+
+export interface DailyCleanupStatus {
+  lastRunDate: string | null;
+  lastDeletedCount: number;
+}
+
+export interface DailyCleanupResult {
+  skipped: boolean;
+  deletedArchives: number;
+  deletedPerformanceLogs: number;
+  deletedMessages: number;
+  deletedClosedFaults: number;
+  totalDeleted: number;
+}
+
+function getLocalDateKey(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getStartOfTodayMs(now: Date = new Date()): number {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+}
+
+export function subscribeDailyCleanupStatus(
+  onData: (status: DailyCleanupStatus) => void,
+) {
+  return onSnapshot(
+    doc(db, 'ayarlar', 'dailyCleanup'),
+    (snap) => {
+      const data = snap.data() as
+        | { lastRunDate?: unknown; lastDeletedCount?: unknown }
+        | undefined;
+      onData({
+        lastRunDate: typeof data?.lastRunDate === 'string' ? data.lastRunDate : null,
+        lastDeletedCount:
+          typeof data?.lastDeletedCount === 'number' && !Number.isNaN(data.lastDeletedCount)
+            ? data.lastDeletedCount
+            : 0,
+      });
+    },
+    () => {
+      onData({ lastRunDate: null, lastDeletedCount: 0 });
+    },
+  );
+}
+
+/**
+ * Automatically purges previous-day closed archives (already synced to Sheets),
+ * previous-day performance logs, previous-day chat messages, and any stray closed faults
+ * so Firestore stays lightweight without keeping old history.
+ */
+export async function runDailyFirestoreCleanup(options?: {
+  force?: boolean;
+  sheetsWebhookUrl?: string;
+}): Promise<DailyCleanupResult> {
+  const now = new Date();
+  const todayKey = getLocalDateKey(now);
+  const startOfTodayMs = getStartOfTodayMs(now);
+  const force = Boolean(options?.force);
+  const webhookUrl = (options?.sheetsWebhookUrl ?? '').trim();
+
+  const stateRef = doc(db, 'ayarlar', 'dailyCleanup');
+
+  if (!force) {
+    try {
+      const stateSnap = await getDoc(stateRef);
+      const stateData = stateSnap.data() as { lastRunDate?: unknown } | undefined;
+      if (stateData?.lastRunDate === todayKey) {
+        return {
+          skipped: true,
+          deletedArchives: 0,
+          deletedPerformanceLogs: 0,
+          deletedMessages: 0,
+          deletedClosedFaults: 0,
+          totalDeleted: 0,
+        };
+      }
+    } catch {
+      // Proceed cautiously if state doc cannot be read
+    }
+  }
+
+  let deletedArchives = 0;
+  let deletedPerformanceLogs = 0;
+  let deletedMessages = 0;
+  let deletedClosedFaults = 0;
+
+  // 1. Clean previous-day closed fault archives (kapananArizalar)
+  try {
+    const archiveSnap = await getDocs(query(collection(db, 'kapananArizalar'), limit(300)));
+    const unsyncedOlder: { id: string; row: string[] }[] = [];
+    const safeToDeleteIds: string[] = [];
+
+    for (const d of archiveSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const closedAt = toDateOrNull(data.closedAt);
+      if (!closedAt || closedAt.getTime() >= startOfTodayMs) continue;
+
+      const sheetSynced = Boolean(data.sheetSynced);
+      const row = Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [];
+
+      if (sheetSynced || !webhookUrl || row.length === 0) {
+        safeToDeleteIds.push(d.id);
+      } else {
+        unsyncedOlder.push({ id: d.id, row });
+      }
+    }
+
+    // If a Sheets webhook is configured and older closed records are still unsynced, push them first before deleting
+    if (webhookUrl && unsyncedOlder.length > 0) {
+      try {
+        const res = await sendRowsToSheetsWebhook(
+          webhookUrl,
+          unsyncedOlder.map((item) => item.row),
+        );
+        if (res.ok) {
+          for (const item of unsyncedOlder) {
+            safeToDeleteIds.push(item.id);
+          }
+        }
+      } catch {
+        // Keep unsynced records safe until Sheets push succeeds
+      }
+    }
+
+    for (const id of safeToDeleteIds) {
+      try {
+        await deleteDoc(doc(db, 'kapananArizalar', id));
+        deletedArchives += 1;
+      } catch {
+        // Non-blocking per-doc delete
+      }
+    }
+  } catch {
+    // Non-blocking cleanup step
+  }
+
+  // 2. Clean previous-day performance logs (performansLoglari)
+  try {
+    const perfSnap = await getDocs(query(collection(db, 'performansLoglari'), limit(400)));
+    for (const d of perfSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const createdAt = toDateOrNull(data.createdAt);
+      if (!createdAt || createdAt.getTime() >= startOfTodayMs) continue;
+      try {
+        await deleteDoc(doc(db, 'performansLoglari', d.id));
+        deletedPerformanceLogs += 1;
+      } catch {
+        // Non-blocking per-doc delete
+      }
+    }
+  } catch {
+    // Non-blocking cleanup step
+  }
+
+  // 3. Clean previous-day team chat messages (mesajlar)
+  try {
+    const msgSnap = await getDocs(query(collection(db, 'mesajlar'), limit(300)));
+    for (const d of msgSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const createdAt = toDateOrNull(data.createdAt);
+      if (!createdAt || createdAt.getTime() >= startOfTodayMs) continue;
+      try {
+        await deleteDoc(doc(db, 'mesajlar', d.id));
+        deletedMessages += 1;
+      } catch {
+        // Non-blocking per-doc delete
+      }
+    }
+  } catch {
+    // Non-blocking cleanup step
+  }
+
+  // 4. Clean any stray closed faults left in arizalar collection
+  try {
+    const closedFaultsSnap = await getDocs(
+      query(collection(db, 'arizalar'), where('status', '==', 'Kapandı'), limit(150)),
+    );
+    for (const d of closedFaultsSnap.docs) {
+      try {
+        await deleteDoc(doc(db, 'arizalar', d.id));
+        deletedClosedFaults += 1;
+      } catch {
+        // Non-blocking per-doc delete
+      }
+    }
+  } catch {
+    // Non-blocking cleanup step
+  }
+
+  const totalDeleted =
+    deletedArchives + deletedPerformanceLogs + deletedMessages + deletedClosedFaults;
+
+  try {
+    await setDoc(stateRef, {
+      lastRunDate: todayKey,
+      lastRunAt: serverTimestamp(),
+      lastDeletedCount: totalDeleted,
+    });
+  } catch {
+    // Non-blocking state update
+  }
+
+  return {
+    skipped: false,
+    deletedArchives,
+    deletedPerformanceLogs,
+    deletedMessages,
+    deletedClosedFaults,
+    totalDeleted,
+  };
 }

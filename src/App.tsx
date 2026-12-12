@@ -40,6 +40,8 @@ import {
   assignFaultByAdmin,
   bulkImportMachineQrMappings,
   changeFaultMachineByAdmin,
+  clearAllFaultDescriptionsByAdmin,
+  clearFaultDescriptionByAdmin,
   closeFaultArchiveToSheetsAndDelete,
   createOperatorProfile,
   DEFAULT_LOG_DURATION_SETTINGS,
@@ -55,6 +57,7 @@ import {
   mergeMachineQrMappings,
   rejectFaultMachineChangeByAdmin,
   requestFaultMachineChange,
+  runDailyFirestoreCleanup,
   sameOperatorName,
   saveLogDurationSettings,
   saveMachineQrMapping,
@@ -65,6 +68,7 @@ import {
   setOperatorQrBypass,
   startOrJoinFaultWithQr,
   subscribeArchivedFaults,
+  subscribeDailyCleanupStatus,
   subscribeFactoryMachines,
   subscribeFaults,
   subscribeLogDurationSettings,
@@ -76,6 +80,7 @@ import {
   syncOperatorsFromVeriSheet,
   syncPendingArchivesToWebhook,
   type CloseFaultInput,
+  type DailyCleanupStatus,
   type PauseVariationKey,
 } from './lib/maintenanceService';
 import type {
@@ -207,6 +212,11 @@ export default function App() {
   const [closingMode, setClosingMode] = useState<'fault' | 'planned'>('fault');
   const [machineChangeTargetFault, setMachineChangeTargetFault] = useState<FaultRecord | null>(null);
   const [factoryMachines, setFactoryMachines] = useState<MachineOption[]>([]);
+  const [dailyCleanupStatus, setDailyCleanupStatus] = useState<DailyCleanupStatus>({
+    lastRunDate: null,
+    lastDeletedCount: 0,
+  });
+  const [webhookLoaded, setWebhookLoaded] = useState(false);
   const [chatLinkedFault, setChatLinkedFault] = useState<FaultRecord | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [incomingMessageBanner, setIncomingMessageBanner] = useState<TeamMessage | null>(null);
@@ -369,11 +379,15 @@ export default function App() {
       },
     );
 
-    const unsubWebhook = subscribeSheetsWebhookUrl((url) => setSheetsWebhookUrl(url));
+    const unsubWebhook = subscribeSheetsWebhookUrl((url) => {
+      setSheetsWebhookUrl(url);
+      setWebhookLoaded(true);
+    });
     const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
     const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubArchives = subscribeArchivedFaults((records) => setArchivedFaults(records));
+    const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
 
     return () => {
       unsubOps();
@@ -385,8 +399,34 @@ export default function App() {
       unsubFactoryMachines();
       unsubMachineQrs();
       unsubArchives();
+      unsubCleanup();
     };
   }, []);
+
+  // Automatic daily Firestore cleanup (runs once per new calendar day to purge yesterday's closed logs)
+  useEffect(() => {
+    if (!webhookLoaded) return;
+
+    const triggerDailyCleanup = () => {
+      void runDailyFirestoreCleanup({ sheetsWebhookUrl }).catch(() => {
+        // Non-fatal if temporarily offline
+      });
+    };
+
+    triggerDailyCleanup();
+
+    const intervalId = window.setInterval(triggerDailyCleanup, 30 * 60 * 1000);
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        triggerDailyCleanup();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVis);
+    };
+  }, [webhookLoaded, sheetsWebhookUrl]);
 
   const currentOperator = useMemo(() => {
     if (!sessionOperator) return null;
@@ -1107,6 +1147,14 @@ export default function App() {
               await deleteTeamMessageByAdmin(msgId);
               showToast('success', 'Mesaj Admin yetkisiyle silindi.');
             }}
+            onClearFaultMessage={async (faultId) => {
+              await clearFaultDescriptionByAdmin(faultId);
+              showToast('success', 'Arıza mesajı Admin yetkisiyle silindi.');
+            }}
+            onClearAllFaultMessages={async (faultIds) => {
+              const count = await clearAllFaultDescriptionsByAdmin(faultIds);
+              showToast('success', `${count} arıza mesajı temizlendi.`);
+            }}
           />
         )}
 
@@ -1228,6 +1276,19 @@ export default function App() {
               showToast('success', 'Yanlış makine talebi reddedildi.');
             }}
             onOpenMachineChangeModal={(fault) => setMachineChangeTargetFault(fault)}
+            dailyCleanupStatus={dailyCleanupStatus}
+            onRunDailyCleanupNow={async () => {
+              const res = await runDailyFirestoreCleanup({
+                force: true,
+                sheetsWebhookUrl,
+              });
+              showToast(
+                'success',
+                res.totalDeleted > 0
+                  ? `Temizlik tamamlandı: ${res.totalDeleted} eski kayıt Firestore’dan silindi.`
+                  : 'Temizlenecek önceki günden kalma kapalı kayıt bulunmadı.',
+              );
+            }}
           />
         )}
       </main>

@@ -525,15 +525,15 @@ export function LiveFaultBoard({
             role="dialog"
             aria-modal="true"
             aria-labelledby="fault-detail-modal-title"
-            className="fixed inset-0 z-50 flex items-start justify-center bg-black/85 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-sm sm:items-center sm:p-4"
+            className="fixed left-0 right-0 bottom-0 top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-[25] flex items-start justify-center bg-black/55 px-3 pt-2.5 pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] backdrop-blur-[2px] sm:px-4 sm:pt-4 md:pb-6"
             onClick={() => setSelectedFaultId(null)}
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-none border shadow-2xl ${
+              className={`flex min-h-[60dvh] max-h-full w-full max-w-lg flex-col overflow-y-auto rounded-none border shadow-2xl backdrop-blur-md ${
                 isUnderIntervention
-                  ? 'border-emerald-400/50 bg-[#09231B] text-white'
-                  : `${theme.cardClass} bg-[#111518] text-zinc-100`
+                  ? 'border-emerald-400/50 bg-[#09231B]/92 text-white'
+                  : `${theme.cardClass} bg-[#111518]/92 text-zinc-100`
               }`}
             >
               {/* Top Solid Job-Type Strip */}
@@ -614,7 +614,7 @@ export function LiveFaultBoard({
               </button>
 
               {/* Fault Details Body */}
-              <div className="space-y-3 p-4 text-xs">
+              <div className="flex flex-1 flex-col gap-3 p-4 text-xs">
                 <div
                   className={`rounded-lg border px-3 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap ${
                     isUnderIntervention
@@ -798,7 +798,7 @@ export function LiveFaultBoard({
                 </div>
 
                 {/* Compact Secondary Footer: Small Wrong Machine button + Return to List */}
-                <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                <div className="mt-auto flex items-center justify-between gap-2 border-t border-white/10 pt-3">
                   <button
                     type="button"
                     onClick={() => {
