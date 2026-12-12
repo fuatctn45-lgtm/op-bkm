@@ -519,64 +519,163 @@ export function LiveFaultBoard({
           <div className="rounded-xl border border-dashed border-white/15 bg-[#14171A] p-6 text-center text-sm text-zinc-400">
             {currentMeta.emptyText}
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            {groupedByJobType.map(([jobTypeKey, groupFaults]) => {
-              const isOpen = openGroupByTab[filterMode] === jobTypeKey;
-              const groupTheme = getJobTypeCardTheme(jobTypeKey);
-              const activeInGroupCount = groupFaults.filter(
-                (f) => f.status === 'Müdahalede',
-              ).length;
-              return (
-                <div
-                  key={`${filterMode}::${jobTypeKey}`}
-                  className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A]"
-                >
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => toggleGroup(jobTypeKey)}
-                    className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${groupTheme.headerBgClass}`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {isOpen ? (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-zinc-300" aria-hidden="true" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                      )}
-                      <span
-                        className={`inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
-                        aria-hidden="true"
-                      />
-                      <span
-                        className={`truncate font-mono text-xs sm:text-sm font-bold tracking-[0.06em] ${groupTheme.accentTextClass}`}
-                      >
-                        {jobTypeKey}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      {activeInGroupCount > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                          <span>{activeInGroupCount} aktif</span>
-                        </span>
-                      )}
-                      <span className="font-mono text-xs font-semibold tabular-nums text-zinc-300">
-                        {groupFaults.length} arıza
-                      </span>
-                    </div>
-                  </button>
+        ) : (() => {
+          const activeOpenKey = openGroupByTab[filterMode];
+          const focusedEntry = activeOpenKey
+            ? groupedByJobType.find(([key]) => key === activeOpenKey) ?? null
+            : null;
+          const remainingEntries = focusedEntry
+            ? groupedByJobType.filter(([key]) => key !== focusedEntry[0])
+            : groupedByJobType;
 
-                  {isOpen && (
-                    <div className="divide-y divide-white/10 border-t border-white/10">
+          return (
+            <div className="space-y-4">
+              {/* FOCAL OPENED JOB-TYPE GROUP (Always promoted to top) */}
+              {focusedEntry && (() => {
+                const [jobTypeKey, groupFaults] = focusedEntry;
+                const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                const activeInGroupCount = groupFaults.filter(
+                  (f) => f.status === 'Müdahalede',
+                ).length;
+                return (
+                  <div
+                    key={`${filterMode}::focus::${jobTypeKey}`}
+                    className={`overflow-hidden rounded-2xl border shadow-lg ${groupTheme.cardClass}`}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded="true"
+                      onClick={() => toggleGroup(jobTypeKey)}
+                      className={`flex min-h-[58px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ChevronDown className="h-5 w-5 shrink-0 text-white" aria-hidden="true" />
+                        <span
+                          className={`inline-block h-3 w-3 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className={`truncate font-mono text-sm sm:text-base font-extrabold tracking-[0.05em] ${groupTheme.accentTextClass}`}
+                        >
+                          {jobTypeKey}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {activeInGroupCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/45 bg-emerald-950/80 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                            <span>{activeInGroupCount} aktif</span>
+                          </span>
+                        )}
+                        <span className="font-mono text-xs sm:text-sm font-bold tabular-nums text-white">
+                          {groupFaults.length} arıza
+                        </span>
+                      </div>
+                    </button>
+
+                    <div className="divide-y divide-white/10 border-t border-white/15">
                       {groupFaults.map((fault) => renderFaultRow(fault))}
                     </div>
+                  </div>
+                );
+              })()}
+
+              {/* OTHER JOB-TYPE ROWS: Compact/shrunk below when focused, normal full rows when none open */}
+              {remainingEntries.length > 0 && (
+                <div className={focusedEntry ? 'border-t border-white/10 pt-3 space-y-1.5' : 'space-y-2.5'}>
+                  {focusedEntry && (
+                    <div className="px-1 pb-1 font-mono text-[10px] font-semibold tracking-[0.08em] text-zinc-500">
+                      DİĞER İŞ TÜRLERİ
+                    </div>
                   )}
+                  {remainingEntries.map(([jobTypeKey, groupFaults]) => {
+                    const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                    const activeInGroupCount = groupFaults.filter(
+                      (f) => f.status === 'Müdahalede',
+                    ).length;
+
+                    if (focusedEntry) {
+                      return (
+                        <button
+                          key={`${filterMode}::compact::${jobTypeKey}`}
+                          type="button"
+                          aria-expanded="false"
+                          onClick={() => {
+                            toggleGroup(jobTypeKey);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg border border-white/10 px-3 py-1.5 text-left opacity-75 transition-all hover:border-white/20 hover:opacity-100 active:opacity-100 ${groupTheme.headerBgClass}`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+                            <span
+                              className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`truncate font-mono text-[11px] font-semibold tracking-[0.05em] ${groupTheme.accentTextClass}`}
+                            >
+                              {jobTypeKey}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {activeInGroupCount > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-950/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                                <span>{activeInGroupCount}</span>
+                              </span>
+                            )}
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-zinc-400">
+                              {groupFaults.length}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={`${filterMode}::${jobTypeKey}`}
+                        className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A]"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded="false"
+                          onClick={() => toggleGroup(jobTypeKey)}
+                          className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${groupTheme.headerBgClass}`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                            <span
+                              className={`inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`truncate font-mono text-xs sm:text-sm font-bold tracking-[0.06em] ${groupTheme.accentTextClass}`}
+                            >
+                              {jobTypeKey}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {activeInGroupCount > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                                <span>{activeInGroupCount} aktif</span>
+                              </span>
+                            )}
+                            <span className="font-mono text-xs font-semibold tabular-nums text-zinc-300">
+                              {groupFaults.length} arıza
+                            </span>
+                          </div>
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* Photo Preview Modal */}
