@@ -6,7 +6,8 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  const base = process.env.VITE_BASE_PATH || '/';
+  const isCapacitor = process.env.VITE_CAPACITOR === 'true';
+  const base = isCapacitor ? './' : process.env.VITE_BASE_PATH || '/';
 
   return {
     base,
@@ -14,6 +15,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        disable: isCapacitor,
         registerType: 'prompt',
         includeAssets: [
           'icon.svg',

@@ -1,0 +1,20 @@
+{
+  "appId": "com.bakimtakip.app",
+  "appName": "Bakım Takip",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#070A0D",
+    "allowMixedContent": false,
+    "captureInput": true
+  },
+  "ios": {
+    "backgroundColor": "#070A0D",
+    "contentInset": "automatic",
+    "allowsLinkPreview": false
+  }
+}

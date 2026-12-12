@@ -2,6 +2,7 @@ import { Delete, KeyRound, Lock } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { resolveOperatorByPin } from '../../lib/maintenanceService';
 import type { MaintenanceOperator, ReferenceLists } from '../../types/app';
+import { PWAInstallButton } from '../PWAInstallButton';
 
 interface LoginPinScreenProps {
   operators: MaintenanceOperator[];
@@ -150,6 +151,9 @@ export function LoginPinScreen({ operators, onPinSuccess }: LoginPinScreenProps)
             {submitting ? 'Kontrol ediliyor...' : 'Giriş Yap'}
           </button>
         </form>
+      </div>
+      <div className="w-full max-w-sm sm:max-w-md">
+        <PWAInstallButton variant="banner" />
       </div>
     </div>
   );

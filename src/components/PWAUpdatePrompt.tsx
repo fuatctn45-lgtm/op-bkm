@@ -8,6 +8,17 @@ export function PWAUpdatePrompt() {
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
+    const isNativeCapacitor = Boolean(
+      (
+        window as unknown as {
+          Capacitor?: { isNativePlatform?: () => boolean };
+        }
+      ).Capacitor?.isNativePlatform?.()
+    );
+    if (isNativeCapacitor) {
+      return;
+    }
+
     let intervalId: number | undefined;
     let registrationRef: ServiceWorkerRegistration | undefined;
 
