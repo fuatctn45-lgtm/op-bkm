@@ -40,8 +40,6 @@ import {
   assignFaultByAdmin,
   bulkImportMachineQrMappings,
   changeFaultMachineByAdmin,
-  clearAllFaultDescriptionsByAdmin,
-  clearFaultDescriptionByAdmin,
   closeFaultArchiveToSheetsAndDelete,
   createOperatorProfile,
   DEFAULT_LOG_DURATION_SETTINGS,
@@ -1128,7 +1126,6 @@ export default function App() {
         {activeTab === 'chat' && (
           <TeamChatView
             messages={messages}
-            faults={faults}
             currentOperator={currentOperator}
             isAdmin={isAdmin}
             linkedFault={chatLinkedFault}
@@ -1146,14 +1143,6 @@ export default function App() {
             onDeleteMessage={async (msgId) => {
               await deleteTeamMessageByAdmin(msgId);
               showToast('success', 'Mesaj Admin yetkisiyle silindi.');
-            }}
-            onClearFaultMessage={async (faultId) => {
-              await clearFaultDescriptionByAdmin(faultId);
-              showToast('success', 'Arıza mesajı Admin yetkisiyle silindi.');
-            }}
-            onClearAllFaultMessages={async (faultIds) => {
-              const count = await clearAllFaultDescriptionsByAdmin(faultIds);
-              showToast('success', `${count} arıza mesajı temizlendi.`);
             }}
           />
         )}

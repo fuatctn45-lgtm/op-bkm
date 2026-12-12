@@ -368,7 +368,7 @@ export function LiveFaultBoard({
                           aria-hidden="true"
                         />
                         <span
-                          className={`truncate font-sans text-base sm:text-lg font-black tracking-tight ${groupTheme.headerTextClass}`}
+                          className={`truncate font-sans text-xl sm:text-[22px] font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                         >
                           {jobTypeKey}
                         </span>
@@ -381,7 +381,7 @@ export function LiveFaultBoard({
                           </span>
                         )}
                         <div className={`flex items-baseline gap-1 ${groupTheme.headerTextClass}`}>
-                          <span className="font-mono text-2xl font-black leading-none tabular-nums">
+                          <span className="font-mono text-[26px] font-black leading-none tabular-nums">
                             {groupFaults.length}
                           </span>
                           <span className="text-[11px] font-extrabold uppercase tracking-tight">
@@ -430,7 +430,7 @@ export function LiveFaultBoard({
                               aria-hidden="true"
                             />
                             <span
-                              className={`truncate font-sans text-xs sm:text-[13px] font-extrabold tracking-tight ${groupTheme.headerTextClass}`}
+                              className={`truncate font-sans text-sm sm:text-[15px] font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                             >
                               {jobTypeKey}
                             </span>
@@ -443,7 +443,7 @@ export function LiveFaultBoard({
                               </span>
                             )}
                             <span
-                              className={`font-mono text-base font-black leading-none tabular-nums ${groupTheme.headerTextClass}`}
+                              className={`font-mono text-lg font-black leading-none tabular-nums ${groupTheme.headerTextClass}`}
                             >
                               {groupFaults.length}
                             </span>
@@ -461,15 +461,15 @@ export function LiveFaultBoard({
                           type="button"
                           aria-expanded="false"
                           onClick={() => toggleGroup(jobTypeKey)}
-                          className={`flex min-h-[42px] w-full items-center justify-between gap-2.5 px-3 py-1.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                          className={`flex min-h-[44px] w-full items-center justify-between gap-2.5 px-3 py-1.5 text-left transition-colors ${groupTheme.headerBgClass}`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <ChevronRight
-                              className={`h-4 w-4 shrink-0 ${groupTheme.headerMutedClass}`}
+                              className={`h-5 w-5 shrink-0 ${groupTheme.headerMutedClass}`}
                               aria-hidden="true"
                             />
                             <span
-                              className={`truncate font-sans text-[15px] sm:text-base font-black tracking-tight ${groupTheme.headerTextClass}`}
+                              className={`truncate font-sans text-[19px] sm:text-xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                             >
                               {jobTypeKey}
                             </span>
@@ -482,7 +482,7 @@ export function LiveFaultBoard({
                               </span>
                             )}
                             <div className={`flex items-baseline gap-1 ${groupTheme.headerTextClass}`}>
-                              <span className="font-mono text-xl sm:text-2xl font-black leading-none tabular-nums">
+                              <span className="font-mono text-2xl sm:text-[26px] font-black leading-none tabular-nums">
                                 {groupFaults.length}
                               </span>
                               <span className="text-[11px] font-extrabold uppercase tracking-tight">
