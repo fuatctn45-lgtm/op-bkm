@@ -110,6 +110,56 @@ export function isFaultFromToday(createdAt: Date | null): boolean {
   );
 }
 
+export function isJobTypeVisibleForDiscipline(
+  jobType: string | null | undefined,
+  discipline: Discipline,
+): boolean {
+  if (discipline !== 'Elektrik' && discipline !== 'Mekanik') {
+    return true;
+  }
+  const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
+  const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
+  const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
+
+  if (discipline === 'Elektrik' && isMekanik && !isElektrik) {
+    return false;
+  }
+  if (discipline === 'Mekanik' && isElektrik && !isMekanik) {
+    return false;
+  }
+  return true;
+}
+
+export function getJobTypeSortRank(jobTypeKey: string, discipline: Discipline): number {
+  const norm = jobTypeKey.trim().toLocaleUpperCase('tr-TR');
+  const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
+  const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
+  const isIsg =
+    norm.includes('GÜVENL') ||
+    norm.includes('GUVENL') ||
+    norm.includes('İSG') ||
+    norm.includes('ISG');
+  const isTekrar = norm.includes('TEKRAR') || norm.includes('EKRAR');
+  const isPlanli = norm.includes('PLANLI');
+
+  if (discipline === 'Elektrik') {
+    if (isElektrik) return 0;
+    if (isMekanik) return 1;
+    if (isIsg) return 2;
+    if (isTekrar) return 3;
+    if (isPlanli) return 4;
+    return 5;
+  }
+
+  // Mekanik & default order: Mekanik -> Elektrik -> İSG -> Tekrar Eden Arıza -> Planlı Bakım
+  if (isMekanik) return 0;
+  if (isElektrik) return 1;
+  if (isIsg) return 2;
+  if (isTekrar) return 3;
+  if (isPlanli) return 4;
+  return 5;
+}
+
 export function normalizeQrToken(value: string): string {
   return value
     .trim()

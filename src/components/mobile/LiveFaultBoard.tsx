@@ -17,40 +17,12 @@ import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   diffMinutes,
   findOperatorActiveFault,
+  getJobTypeSortRank,
   isFaultFromToday,
+  isJobTypeVisibleForDiscipline,
   sameOperatorName,
 } from '../../lib/maintenanceService';
-import type { Discipline, FaultRecord, MaintenanceOperator } from '../../types/app';
-
-function getJobTypeSortRank(jobTypeKey: string, discipline: Discipline): number {
-  const norm = jobTypeKey.trim().toLocaleUpperCase('tr-TR');
-  const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
-  const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
-  const isIsg =
-    norm.includes('GÜVENL') ||
-    norm.includes('GUVENL') ||
-    norm.includes('İSG') ||
-    norm.includes('ISG');
-  const isTekrar = norm.includes('TEKRAR') || norm.includes('EKRAR');
-  const isPlanli = norm.includes('PLANLI');
-
-  if (discipline === 'Elektrik') {
-    if (isElektrik) return 0;
-    if (isMekanik) return 1;
-    if (isIsg) return 2;
-    if (isTekrar) return 3;
-    if (isPlanli) return 4;
-    return 5;
-  }
-
-  // Mekanik & default order: Mekanik -> Elektrik -> İSG -> Tekrar Eden Arıza -> Planlı Bakım
-  if (isMekanik) return 0;
-  if (isElektrik) return 1;
-  if (isIsg) return 2;
-  if (isTekrar) return 3;
-  if (isPlanli) return 4;
-  return 5;
-}
+import type { FaultRecord, MaintenanceOperator } from '../../types/app';
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
@@ -97,14 +69,24 @@ export function LiveFaultBoard({
     sameOperatorName(f.assignedTo, currentOperator.name) ||
     f.helpers.some((h) => sameOperatorName(h, currentOperator.name));
 
+  const visibleFaults = useMemo(
+    () =>
+      faults.filter(
+        (f) =>
+          isJobTypeVisibleForDiscipline(f.jobType, currentOperator.discipline) ||
+          isAssignedToMe(f),
+      ),
+    [faults, currentOperator.discipline, currentOperator.name],
+  );
+
   const todayFaults = useMemo(
-    () => faults.filter((f) => isFaultFromToday(f.createdAt)),
-    [faults],
+    () => visibleFaults.filter((f) => isFaultFromToday(f.createdAt)),
+    [visibleFaults],
   );
 
   const overdueFaults = useMemo(
-    () => faults.filter((f) => !isFaultFromToday(f.createdAt)),
-    [faults],
+    () => visibleFaults.filter((f) => !isFaultFromToday(f.createdAt)),
+    [visibleFaults],
   );
 
   const assignedFaults = useMemo(

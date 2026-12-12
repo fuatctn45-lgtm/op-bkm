@@ -174,4 +174,4 @@ export interface MachineQrMapping {
   pairedBy?: string;
 }
 
-export type AppTab = 'faults' | 'active' | 'chat' | 'admin';
+export type AppTab = 'faults' | 'active' | 'logs' | 'chat' | 'admin';

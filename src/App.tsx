@@ -6,6 +6,8 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ClipboardList,
+  Home,
   KeyRound,
   MessageSquare,
   ShieldCheck,
@@ -19,6 +21,7 @@ import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { ActiveJobView } from './components/mobile/ActiveJobView';
 import { AdminPanelView } from './components/mobile/AdminPanelView';
 import { CloseFaultSheet } from './components/mobile/CloseFaultSheet';
+import { DailyLogsView } from './components/mobile/DailyLogsView';
 import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
 import { QrScannerModal } from './components/mobile/QrScannerModal';
@@ -42,6 +45,7 @@ import {
   deleteTeamMessageByAdmin,
   findOperatorActiveFault,
   forceUnlockOperator,
+  isJobTypeVisibleForDiscipline,
   isOperatorQrBypassActive,
   leaveFaultAsHelper,
   markWaitingTriggerArrived,
@@ -753,6 +757,14 @@ export default function App() {
     );
   }
 
+  const visibleFaultCount = faults.filter(
+    (f) =>
+      isJobTypeVisibleForDiscipline(f.jobType, currentOperator.discipline) ||
+      sameOperatorName(f.preAssignedTo, currentOperator.name) ||
+      sameOperatorName(f.assignedTo, currentOperator.name) ||
+      f.helpers.some((h) => sameOperatorName(h, currentOperator.name)),
+  ).length;
+
   const navItems: {
     id: AppTab;
     label: string;
@@ -760,13 +772,14 @@ export default function App() {
     badge?: number;
     alert?: boolean;
   }[] = [
-    { id: 'faults', label: 'Arızalar', icon: AlertTriangle, badge: faults.length },
+    { id: 'faults', label: 'Arızalar', icon: AlertTriangle, badge: visibleFaultCount },
     {
       id: 'active',
       label: 'Aktif İş',
       icon: Wrench,
       badge: myActiveFaults.length > 0 ? myActiveFaults.length : activeFaultForCurrentOp ? 1 : 0,
     },
+    { id: 'logs', label: 'Loglar', icon: ClipboardList },
     {
       id: 'chat',
       label: 'Sohbet',
@@ -782,14 +795,19 @@ export default function App() {
       {/* Compact Sticky Top App Bar with Notch Safe-Area */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe">
         <div className="mx-auto flex h-13 sm:h-14 max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 md:gap-8 md:px-6">
-          {/* Zone 1: Single-line Brand Wordmark */}
+          {/* Zone 1: Home Icon Button */}
           <button
             type="button"
             onClick={() => setActiveTab('faults')}
-            className="inline-flex min-h-[40px] items-center gap-2 text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            aria-label="Ana Sayfa"
+            title="Ana Sayfa"
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+              activeTab === 'faults'
+                ? 'border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE]'
+                : 'border-white/15 bg-[#14171A] text-zinc-200 hover:border-white/30 hover:text-white'
+            }`}
           >
-            <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
-            <span>Bakım Takip</span>
+            <Home className="h-5 w-5" aria-hidden="true" />
           </button>
 
           {/* Zone 2: Desktop Single-line Navigation Links */}
@@ -975,6 +993,14 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'logs' && (
+          <DailyLogsView
+            currentOperator={currentOperator}
+            archivedFaults={archivedFaults}
+            performanceLogs={performanceLogs}
+          />
+        )}
+
         {activeTab === 'chat' && (
           <TeamChatView
             messages={messages}
@@ -1111,7 +1137,11 @@ export default function App() {
       >
         <div
           className={`grid h-[62px] items-stretch ${
-            navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-3'
+            navItems.length === 5
+              ? 'grid-cols-5'
+              : navItems.length === 4
+                ? 'grid-cols-4'
+                : 'grid-cols-3'
           }`}
         >
           {navItems.map((item) => {
