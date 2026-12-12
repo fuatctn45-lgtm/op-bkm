@@ -117,6 +117,13 @@ export function formatTrTime(date: Date): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
+export function formatTrDateAndTime(date: Date | null): string {
+  if (!date || Number.isNaN(date.getTime())) {
+    return '-';
+  }
+  return `${formatTrDate(date)} ${formatTrTime(date)}`;
+}
+
 export function formatTrDuration(totalMinutes: number): string {
   const mins = Math.max(0, Math.round(totalMinutes));
   if (mins < 60) {

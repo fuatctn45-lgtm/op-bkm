@@ -1329,6 +1329,19 @@ export async function createOperatorProfile(input: {
   };
 }
 
+function resolvePreservedDiscipline(
+  existingDiscipline: Discipline | undefined,
+  sheetDiscipline: Discipline,
+): Discipline {
+  if (sheetDiscipline === 'Mekanik' || sheetDiscipline === 'Elektrik') {
+    return sheetDiscipline;
+  }
+  if (existingDiscipline === 'Mekanik' || existingDiscipline === 'Elektrik') {
+    return existingDiscipline;
+  }
+  return sheetDiscipline;
+}
+
 export async function resolveOperatorByPin(
   pin: string,
   firestoreOperators: MaintenanceOperator[],
@@ -1348,11 +1361,15 @@ export async function resolveOperatorByPin(
     if (matchedSeed) {
       const opId = makeOperatorSlugId(matchedSeed.name);
       const existing = firestoreOperators.find((o) => o.id === opId);
+      const effectiveDiscipline = resolvePreservedDiscipline(
+        existing?.discipline,
+        matchedSeed.discipline,
+      );
       const updatedOp: MaintenanceOperator = {
         id: opId,
         name: matchedSeed.name.trim(),
         pinHash: hashed,
-        discipline: matchedSeed.discipline,
+        discipline: effectiveDiscipline,
         role: matchedSeed.role,
         photoUrl: matchedSeed.photoUrl?.trim() || existing?.photoUrl || null,
         activeFaultId: existing?.activeFaultId ?? null,
@@ -1458,12 +1475,13 @@ export async function syncOperatorsFromVeriSheet(
     const pinHash = await hashPin(seed.pin.trim());
     const nextPhoto = seed.photoUrl?.trim() || existing?.photoUrl || null;
     const nextName = seed.name.trim();
+    const nextDiscipline = resolvePreservedDiscipline(existing?.discipline, seed.discipline);
 
     const unchanged =
       existing &&
       existing.name === nextName &&
       existing.pinHash === pinHash &&
-      existing.discipline === seed.discipline &&
+      existing.discipline === nextDiscipline &&
       existing.role === seed.role &&
       (existing.photoUrl ?? null) === nextPhoto;
 
@@ -1476,7 +1494,7 @@ export async function syncOperatorsFromVeriSheet(
         {
           name: nextName,
           pinHash,
-          discipline: seed.discipline,
+          discipline: nextDiscipline,
           role: seed.role,
           photoUrl: nextPhoto,
           updatedAt: serverTimestamp(),
@@ -1499,6 +1517,21 @@ export async function syncOperatorsFromVeriSheet(
     }
   }
   return { total: seeds.length, updated };
+}
+
+export async function setOperatorDiscipline(
+  opId: string,
+  discipline: Discipline,
+): Promise<void> {
+  const path = `bakimOplari/${opId}`;
+  try {
+    await updateDoc(doc(db, 'bakimOplari', opId), {
+      discipline,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function deleteOperatorProfile(opId: string): Promise<void> {

@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react';
 import {
   ARCHIVE_SHEET_NAME,
   buildBakimLoguText,
+  formatTrDateAndTime,
   formatTrDuration,
 } from '../../lib/googleSheets';
 import {
@@ -115,6 +116,11 @@ export function CloseFaultSheet({
               <h2 id="close-fault-title" className="mt-0.5 text-base font-bold text-white">
                 {fault.machine}
               </h2>
+              {fault.createdAt && (
+                <div className="mt-0.5 font-mono text-[11px] font-medium text-zinc-400 tabular-nums">
+                  Açılış: {formatTrDateAndTime(fault.createdAt)}
+                </div>
+              )}
             </div>
             <button
               type="button"

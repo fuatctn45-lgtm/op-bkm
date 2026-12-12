@@ -12,7 +12,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { formatTrDuration } from '../../lib/googleSheets';
+import { formatTrDateAndTime, formatTrDuration } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   diffMinutes,
@@ -20,7 +20,37 @@ import {
   isFaultFromToday,
   sameOperatorName,
 } from '../../lib/maintenanceService';
-import type { FaultRecord, MaintenanceOperator } from '../../types/app';
+import type { Discipline, FaultRecord, MaintenanceOperator } from '../../types/app';
+
+function getJobTypeSortRank(jobTypeKey: string, discipline: Discipline): number {
+  const norm = jobTypeKey.trim().toLocaleUpperCase('tr-TR');
+  const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
+  const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
+  const isIsg =
+    norm.includes('GÜVENL') ||
+    norm.includes('GUVENL') ||
+    norm.includes('İSG') ||
+    norm.includes('ISG');
+  const isTekrar = norm.includes('TEKRAR') || norm.includes('EKRAR');
+  const isPlanli = norm.includes('PLANLI');
+
+  if (discipline === 'Elektrik') {
+    if (isElektrik) return 0;
+    if (isMekanik) return 1;
+    if (isIsg) return 2;
+    if (isTekrar) return 3;
+    if (isPlanli) return 4;
+    return 5;
+  }
+
+  // Mekanik & default order: Mekanik -> Elektrik -> İSG -> Tekrar Eden Arıza -> Planlı Bakım
+  if (isMekanik) return 0;
+  if (isElektrik) return 1;
+  if (isIsg) return 2;
+  if (isTekrar) return 3;
+  if (isPlanli) return 4;
+  return 5;
+}
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
@@ -49,7 +79,11 @@ export function LiveFaultBoard({
   onOpenFaultChat,
 }: LiveFaultBoardProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('today');
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [openGroupByTab, setOpenGroupByTab] = useState<Record<FilterMode, string | null>>({
+    today: null,
+    overdue: null,
+    assigned: null,
+  });
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -104,15 +138,19 @@ export function LiveFaultBoard({
         return [jobTypeKey, sortedList] as [string, FaultRecord[]];
       })
       .sort((a, b) => {
-        const aHasActive = a[1].some((f) => f.status === 'Müdahalede') ? 0 : 1;
-        const bHasActive = b[1].some((f) => f.status === 'Müdahalede') ? 0 : 1;
-        if (aHasActive !== bHasActive) return aHasActive - bHasActive;
-        return b[1].length - a[1].length;
+        const rankA = getJobTypeSortRank(a[0], currentOperator.discipline);
+        const rankB = getJobTypeSortRank(b[0], currentOperator.discipline);
+        if (rankA !== rankB) return rankA - rankB;
+        if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+        return a[0].localeCompare(b[0], 'tr');
       });
-  }, [activeList]);
+  }, [activeList, currentOperator.discipline]);
 
-  const toggleGroup = (groupKey: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  const toggleGroup = (jobTypeKey: string) => {
+    setOpenGroupByTab((prev) => ({
+      ...prev,
+      [filterMode]: prev[filterMode] === jobTypeKey ? null : jobTypeKey,
+    }));
   };
 
   const handleArrived = async (
@@ -237,8 +275,19 @@ export function LiveFaultBoard({
               </p>
             )}
 
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-400">
-              {fault.costCenter && <span className="font-mono">{fault.costCenter}</span>}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-400">
+              {fault.createdAt && (
+                <span className="inline-flex items-center gap-1 font-mono font-semibold text-zinc-200 tabular-nums">
+                  <Clock className="h-3 w-3 text-[#22D3EE]" aria-hidden="true" />
+                  <span>Açılış: {formatTrDateAndTime(fault.createdAt)}</span>
+                </span>
+              )}
+              {fault.costCenter && (
+                <span className="font-mono">
+                  {fault.createdAt ? '· ' : ''}
+                  {fault.costCenter}
+                </span>
+              )}
               {fault.shift && <span>· {fault.shift}</span>}
               {fault.userName && <span>· Açan: {fault.userName}</span>}
               {fault.preAssignedTo && (
@@ -471,43 +520,54 @@ export function LiveFaultBoard({
             {currentMeta.emptyText}
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {groupedByJobType.map(([jobTypeKey, groupFaults]) => {
-              const collapseKey = `${filterMode}::${jobTypeKey}`;
-              const isCollapsed = !!collapsedGroups[collapseKey];
+              const isOpen = openGroupByTab[filterMode] === jobTypeKey;
               const groupTheme = getJobTypeCardTheme(jobTypeKey);
+              const activeInGroupCount = groupFaults.filter(
+                (f) => f.status === 'Müdahalede',
+              ).length;
               return (
                 <div
-                  key={collapseKey}
+                  key={`${filterMode}::${jobTypeKey}`}
                   className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A]"
                 >
                   <button
                     type="button"
-                    onClick={() => toggleGroup(collapseKey)}
-                    className={`flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                    aria-expanded={isOpen}
+                    onClick={() => toggleGroup(jobTypeKey)}
+                    className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${groupTheme.headerBgClass}`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {isCollapsed ? (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                      {isOpen ? (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-zinc-300" aria-hidden="true" />
                       ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+                        <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
                       )}
                       <span
                         className={`inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
                         aria-hidden="true"
                       />
                       <span
-                        className={`truncate font-mono text-xs font-bold tracking-[0.06em] ${groupTheme.accentTextClass}`}
+                        className={`truncate font-mono text-xs sm:text-sm font-bold tracking-[0.06em] ${groupTheme.accentTextClass}`}
                       >
                         {jobTypeKey}
                       </span>
                     </div>
-                    <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-zinc-400">
-                      {groupFaults.length} arıza
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {activeInGroupCount > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                          <span>{activeInGroupCount} aktif</span>
+                        </span>
+                      )}
+                      <span className="font-mono text-xs font-semibold tabular-nums text-zinc-300">
+                        {groupFaults.length} arıza
+                      </span>
+                    </div>
                   </button>
 
-                  {!isCollapsed && (
+                  {isOpen && (
                     <div className="divide-y divide-white/10 border-t border-white/10">
                       {groupFaults.map((fault) => renderFaultRow(fault))}
                     </div>

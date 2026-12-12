@@ -13,7 +13,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { buildBakimLoguText, formatTrDuration } from '../../lib/googleSheets';
+import { buildBakimLoguText, formatTrDateAndTime, formatTrDuration } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   diffMinutes,
@@ -192,7 +192,15 @@ export function ActiveJobView({
         </div>
 
         <h2 className="mt-2 text-lg sm:text-xl font-bold text-white">{activeFault.machine}</h2>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400">
+          {activeFault.createdAt && (
+            <>
+              <span className="font-mono font-semibold text-zinc-200 tabular-nums">
+                Açılış: {formatTrDateAndTime(activeFault.createdAt)}
+              </span>
+              <span aria-hidden="true" className="text-zinc-600">·</span>
+            </>
+          )}
           <span className="font-mono">{activeFault.costCenter}</span>
           <span aria-hidden="true" className="text-zinc-600">·</span>
           <span className={`font-semibold ${theme.accentTextClass}`}>{activeFault.jobType}</span>

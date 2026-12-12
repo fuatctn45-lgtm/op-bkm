@@ -23,6 +23,7 @@ import {
   APPS_SCRIPT_BRIDGE_CODE,
   ARCHIVE_SHEET_NAME,
   exportArchivedRowsToCsv,
+  formatTrDateAndTime,
   formatTrDuration,
   formatTrTime,
   REFERENCE_SHEET_NAME,
@@ -73,6 +74,7 @@ interface AdminPanelViewProps {
   }) => Promise<void>;
   onDeleteOperator: (opId: string) => Promise<void>;
   onForceUnlockOperator: (opId: string) => Promise<void>;
+  onSetOperatorDiscipline: (op: MaintenanceOperator, discipline: Discipline) => Promise<void>;
   onSetOperatorQrBypass: (op: MaintenanceOperator, preset: QrBypassPreset) => Promise<void>;
   onSetAllOperatorsQrBypass: (preset: QrBypassPreset) => Promise<void>;
   onSaveLogDurationSettings: (settings: LogDurationSettings) => Promise<void>;
@@ -116,6 +118,7 @@ export function AdminPanelView({
   onCreateOperator,
   onDeleteOperator,
   onForceUnlockOperator,
+  onSetOperatorDiscipline,
   onSetOperatorQrBypass,
   onSetAllOperatorsQrBypass,
   onSaveLogDurationSettings,
@@ -174,6 +177,7 @@ export function AdminPanelView({
   const [opPhotoUrl, setOpPhotoUrl] = useState('');
   const [opBusy, setOpBusy] = useState(false);
   const [qrBusyId, setQrBusyId] = useState<string | null>(null);
+  const [disciplineBusyId, setDisciplineBusyId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [helperMinInput, setHelperMinInput] = useState(String(logSettings.helperMinLogMinutes));
@@ -401,6 +405,11 @@ export function AdminPanelView({
                         <div className="mt-0.5 text-sm font-bold truncate text-white">
                           {fault.machine}
                         </div>
+                        {fault.createdAt && (
+                          <div className="font-mono text-[11px] font-medium text-emerald-200/85 tabular-nums">
+                            Açılış: {formatTrDateAndTime(fault.createdAt)}
+                          </div>
+                        )}
                         <div className="text-xs font-medium text-emerald-200 truncate">
                           Müdahale Eden: <strong className="text-white">{fault.assignedTo || 'Operatör'}</strong>
                           {fault.helpers.length > 0 ? ` · +${fault.helpers.join(', ')}` : ''}
@@ -427,11 +436,19 @@ export function AdminPanelView({
                         <div className="mt-1 text-sm font-bold truncate text-white">
                           {fault.machine}
                         </div>
-                        {fault.userName && (
-                          <div className="text-[11px] text-zinc-400">
-                            Açan: {fault.userName}
-                          </div>
-                        )}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-zinc-400">
+                          {fault.createdAt && (
+                            <span className="font-mono font-semibold text-zinc-200 tabular-nums">
+                              Açılış: {formatTrDateAndTime(fault.createdAt)}
+                            </span>
+                          )}
+                          {fault.userName && (
+                            <span>
+                              {fault.createdAt ? '· ' : ''}
+                              Açan: {fault.userName}
+                            </span>
+                          )}
+                        </div>
                         {fault.description && (
                           <p className={`mt-1.5 rounded-lg px-2.5 py-1.5 text-xs line-clamp-2 ${theme.messageBoxClass}`}>
                             {fault.description}
@@ -634,6 +651,67 @@ export function AdminPanelView({
                             <Trash2 className="h-4 w-4" />
                           </button>
                         )}
+                      </div>
+                    </div>
+
+                    {/* Per-Operator Specialty / Discipline Control (Mekanik / Elektrik) */}
+                    <div className="rounded-lg border border-white/10 bg-[#0D1013] px-3 py-2 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono text-zinc-400">Branş (İş Türü Önceliği):</span>
+                        <span
+                          className={`font-mono font-semibold ${
+                            op.discipline === 'Elektrik'
+                              ? 'text-[#FFFF00]'
+                              : op.discipline === 'Mekanik'
+                                ? 'text-[#00FFFF]'
+                                : 'text-zinc-300'
+                          }`}
+                        >
+                          {op.discipline}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'Mekanik' as const, label: 'Mekanik' },
+                            { id: 'Elektrik' as const, label: 'Elektrik' },
+                            {
+                              id: (isOpAdmin ? 'Admin' : 'Teknisyen') as Discipline,
+                              label: isOpAdmin ? 'Genel (Admin)' : 'Genel',
+                            },
+                          ] as const
+                        ).map((branch) => {
+                          const isSelected = op.discipline === branch.id;
+                          const activeClass =
+                            branch.id === 'Mekanik'
+                              ? 'border-[#00FFFF] bg-[#00FFFF] text-[#070A0D] font-bold'
+                              : branch.id === 'Elektrik'
+                                ? 'border-[#FFFF00] bg-[#FFFF00] text-[#070A0D] font-bold'
+                                : 'border-white/40 bg-white/15 text-white font-bold';
+                          return (
+                            <button
+                              key={branch.id}
+                              type="button"
+                              disabled={disciplineBusyId === op.id}
+                              onClick={async () => {
+                                if (isSelected) return;
+                                setDisciplineBusyId(op.id);
+                                try {
+                                  await onSetOperatorDiscipline(op, branch.id);
+                                } finally {
+                                  setDisciplineBusyId(null);
+                                }
+                              }}
+                              className={`min-h-[38px] rounded-lg border px-2 text-xs font-semibold transition-colors disabled:opacity-45 ${
+                                isSelected
+                                  ? activeClass
+                                  : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25 hover:text-white'
+                              }`}
+                            >
+                              {branch.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 

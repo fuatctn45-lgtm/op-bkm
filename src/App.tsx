@@ -51,6 +51,7 @@ import {
   saveSheetsWebhookUrl,
   sendTeamMessage,
   setAllOperatorsQrBypass,
+  setOperatorDiscipline,
   setOperatorQrBypass,
   startOrJoinFaultWithQr,
   subscribeArchivedFaults,
@@ -242,21 +243,27 @@ export default function App() {
             }
             setSessionOperator(null);
             showToast('error', 'Şifreniz veri sayfasında değiştirildi. Lütfen yeni şifrenizle giriş yapın.');
-          } else if (
-            sessionOperator.role !== matchedSeed.role ||
-            sessionOperator.discipline !== matchedSeed.discipline
-          ) {
-            const refreshed: MaintenanceOperator = {
-              ...sessionOperator,
-              role: matchedSeed.role,
-              discipline: matchedSeed.discipline,
-              photoUrl: matchedSeed.photoUrl ?? sessionOperator.photoUrl ?? null,
-            };
-            setSessionOperator(refreshed);
-            try {
-              localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(refreshed));
-            } catch {
-              // Ignore storage errors
+          } else {
+            const preservedDiscipline =
+              sessionOperator.discipline === 'Mekanik' || sessionOperator.discipline === 'Elektrik'
+                ? sessionOperator.discipline
+                : matchedSeed.discipline;
+            if (
+              sessionOperator.role !== matchedSeed.role ||
+              sessionOperator.discipline !== preservedDiscipline
+            ) {
+              const refreshed: MaintenanceOperator = {
+                ...sessionOperator,
+                role: matchedSeed.role,
+                discipline: preservedDiscipline,
+                photoUrl: matchedSeed.photoUrl ?? sessionOperator.photoUrl ?? null,
+              };
+              setSessionOperator(refreshed);
+              try {
+                localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(refreshed));
+              } catch {
+                // Ignore storage errors
+              }
             }
           }
         }
@@ -1024,6 +1031,10 @@ export default function App() {
             onForceUnlockOperator={async (opId) => {
               await forceUnlockOperator(opId);
               showToast('success', 'Operatör iş kilidi açıldı.');
+            }}
+            onSetOperatorDiscipline={async (op, discipline) => {
+              await setOperatorDiscipline(op.id, discipline);
+              showToast('success', `${op.name} branşı "${discipline}" olarak ayarlandı.`);
             }}
             onSetOperatorQrBypass={async (op, preset: QrBypassPreset) => {
               await setOperatorQrBypass(op.id, preset);
