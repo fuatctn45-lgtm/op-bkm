@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
   BarChart3,
   Camera,
   CheckCircle2,
@@ -17,6 +18,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
@@ -89,6 +91,13 @@ interface AdminPanelViewProps {
   onSyncVeriSheet: () => Promise<void>;
   onSaveSheetsWebhookUrl: (url: string) => Promise<void>;
   onPushPendingArchives: () => Promise<void>;
+  onApproveMachineChange: (
+    fault: FaultRecord,
+    newMachine: string,
+    newCostCenter: string,
+  ) => Promise<void>;
+  onRejectMachineChange: (faultId: string) => Promise<void>;
+  onOpenMachineChangeModal: (fault: FaultRecord) => void;
 }
 
 const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
@@ -129,8 +138,17 @@ export function AdminPanelView({
   onSyncVeriSheet,
   onSaveSheetsWebhookUrl,
   onPushPendingArchives,
+  onApproveMachineChange,
+  onRejectMachineChange,
+  onOpenMachineChangeModal,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
+  const [machineReqBusyId, setMachineReqBusyId] = useState<string | null>(null);
+
+  const pendingMachineRequests = useMemo(
+    () => faults.filter((f) => Boolean(f.machineChangeRequest)),
+    [faults],
+  );
 
   // Machine QR Management
   const [qrMachineInput, setQrMachineInput] = useState('');
@@ -341,11 +359,19 @@ export function AdminPanelView({
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-5 sm:gap-1">
         {(
           [
-            { id: 'assign', label: 'Görev Ata', icon: UserCheck },
-            { id: 'operators', label: `Operatör (${operators.length})`, icon: Users },
-            { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, icon: QrCode },
-            { id: 'performance', label: 'Performans', icon: BarChart3 },
-            { id: 'messages', label: `Mesaj & Sheets`, icon: MessageSquare },
+            {
+              id: 'assign',
+              label:
+                pendingMachineRequests.length > 0
+                  ? `Görev & Talep (${pendingMachineRequests.length})`
+                  : 'Görev Ata',
+              icon: UserCheck,
+              alert: pendingMachineRequests.length > 0,
+            },
+            { id: 'operators', label: `Operatör (${operators.length})`, icon: Users, alert: false },
+            { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, icon: QrCode, alert: false },
+            { id: 'performance', label: 'Performans', icon: BarChart3, alert: false },
+            { id: 'messages', label: `Mesaj & Sheets`, icon: MessageSquare, alert: false },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -357,7 +383,9 @@ export function AdminPanelView({
               className={`flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 subTab === tab.id
                   ? 'bg-[#22D3EE] text-[#070A0D]'
-                  : 'text-zinc-400 hover:text-white'
+                  : tab.alert
+                    ? 'animate-pulse border border-amber-400/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                    : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -367,9 +395,139 @@ export function AdminPanelView({
         })}
       </div>
 
-      {/* TAB 1: ASSIGN OPERATORS TO INCOMING FAULTS */}
+      {/* TAB 1: ASSIGN OPERATORS & MACHINE CHANGE REQUESTS */}
       {subTab === 'assign' && (
-        <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
+        <div className="space-y-4">
+          {/* PENDING WRONG-MACHINE CHANGE REQUESTS FROM OPERATORS */}
+          {pendingMachineRequests.length > 0 && (
+            <section className="rounded-xl border border-amber-400/60 bg-amber-950/35 p-4 space-y-3 shadow-[0_0_24px_rgba(251,191,36,0.12)]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="h-4 w-4 text-amber-300 shrink-0" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-amber-200">
+                      Yanlış Makine Talepleri ({pendingMachineRequests.length})
+                    </h3>
+                    <p className="text-[11px] text-amber-100/80">
+                      Operatörlerin bildirdiği yanlış makine kayıtlarını tek tıkla OK’leyip değiştirebilirsiniz.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {pendingMachineRequests.map((fault) => {
+                  const req = fault.machineChangeRequest!;
+                  const isBusy = machineReqBusyId === fault.id;
+                  return (
+                    <div
+                      key={`mreq-${fault.id}`}
+                      className="rounded-xl border border-amber-400/40 bg-[#111417] p-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold text-amber-300">
+                          Bildiren: {req.requestedBy}
+                        </span>
+                        <span className="font-mono text-zinc-400 tabular-nums">
+                          {formatTrDateAndTime(new Date(req.requestedAt))}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-white/10 bg-[#0A0D10] p-2.5 text-xs sm:grid-cols-2">
+                        <div>
+                          <div className="font-mono text-[10px] font-bold text-rose-400">
+                            YANLIŞ MAKİNE
+                          </div>
+                          <div className="mt-0.5 font-bold text-zinc-200 line-through decoration-rose-400/80">
+                            {req.currentMachine || fault.machine}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-mono text-[10px] font-bold text-emerald-400">
+                            OLMASI GEREKEN MAKİNE
+                          </div>
+                          <div className="mt-0.5 font-extrabold text-emerald-200">
+                            {req.requestedMachine}
+                          </div>
+                          {req.requestedCostCenter && (
+                            <div className="font-mono text-[10px] text-zinc-400">
+                              {req.requestedCostCenter}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {req.note && (
+                        <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-zinc-200">
+                          <span className="text-zinc-400">Not: </span>
+                          {req.note}
+                        </div>
+                      )}
+
+                      {fault.description && (
+                        <p className="text-[11px] text-zinc-400 line-clamp-2">
+                          Arıza: {fault.description}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setMachineReqBusyId(fault.id);
+                            try {
+                              await onApproveMachineChange(
+                                fault,
+                                req.requestedMachine,
+                                req.requestedCostCenter,
+                              );
+                            } finally {
+                              setMachineReqBusyId(null);
+                            }
+                          }}
+                          className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-3 text-xs font-extrabold text-[#070A0D] transition-colors hover:bg-emerald-300 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{isBusy ? 'Değiştiriliyor...' : 'OK · Makineyi Değiştir'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onOpenMachineChangeModal(fault)}
+                          className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg border border-[#22D3EE]/45 bg-[#22D3EE]/10 px-3 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/20 disabled:opacity-50"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Listeden Seç</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setMachineReqBusyId(fault.id);
+                            try {
+                              await onRejectMachineChange(fault.id);
+                            } finally {
+                              setMachineReqBusyId(null);
+                            }
+                          }}
+                          aria-label="Talebi reddet"
+                          className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg border border-white/15 bg-[#14171A] px-2.5 text-xs font-semibold text-zinc-300 hover:bg-red-500/20 hover:text-red-300 disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Reddet</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-white">
@@ -395,25 +553,35 @@ export function AdminPanelView({
                   return (
                     <div
                       key={fault.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-emerald-400/55 bg-[#09231B] px-3.5 py-2.5 text-white"
+                      className="flex flex-col gap-2 rounded-xl border border-emerald-400/55 bg-[#09231B] px-3.5 py-2.5 text-white"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-[0.06em] text-emerald-300">
-                          <span className="inline-block h-2 w-2 rounded-[2px] bg-emerald-400" aria-hidden="true" />
-                          <span>MÜDAHALEDE</span>
-                        </div>
-                        <div className="mt-0.5 text-sm font-bold truncate text-white">
-                          {fault.machine}
-                        </div>
-                        {fault.createdAt && (
-                          <div className="font-mono text-[11px] font-medium text-emerald-200/85 tabular-nums">
-                            Açılış: {formatTrDateAndTime(fault.createdAt)}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-[0.06em] text-emerald-300">
+                            <span className="inline-block h-2 w-2 rounded-[2px] bg-emerald-400" aria-hidden="true" />
+                            <span>MÜDAHALEDE</span>
                           </div>
-                        )}
-                        <div className="text-xs font-medium text-emerald-200 truncate">
-                          Müdahale Eden: <strong className="text-white">{fault.assignedTo || 'Operatör'}</strong>
-                          {fault.helpers.length > 0 ? ` · +${fault.helpers.join(', ')}` : ''}
+                          <div className="mt-0.5 text-sm font-bold truncate text-white">
+                            {fault.machine}
+                          </div>
+                          {fault.createdAt && (
+                            <div className="font-mono text-[11px] font-medium text-emerald-200/85 tabular-nums">
+                              Açılış: {formatTrDateAndTime(fault.createdAt)}
+                            </div>
+                          )}
+                          <div className="text-xs font-medium text-emerald-200 truncate">
+                            Müdahale Eden: <strong className="text-white">{fault.assignedTo || 'Operatör'}</strong>
+                            {fault.helpers.length > 0 ? ` · +${fault.helpers.join(', ')}` : ''}
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenMachineChangeModal(fault)}
+                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
+                        >
+                          <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>Makine Değiştir</span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -455,6 +623,14 @@ export function AdminPanelView({
                           </p>
                         )}
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenMachineChangeModal(fault)}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
+                      >
+                        <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Makine Değiştir</span>
+                      </button>
                     </div>
                     <select
                       aria-label={`${fault.machine} için görevli seç`}
@@ -480,7 +656,8 @@ export function AdminPanelView({
               })}
             </div>
           )}
-        </section>
+          </section>
+        </div>
       )}
 
       {/* TAB 2: OPERATORS & PIN MANAGEMENT */}

@@ -40,6 +40,16 @@ export interface ResolvedData {
   closedAt: string;
 }
 
+export interface MachineChangeRequest {
+  currentMachine: string;
+  currentCostCenter: string;
+  requestedMachine: string;
+  requestedCostCenter: string;
+  requestedBy: string;
+  requestedAt: string;
+  note?: string;
+}
+
 export interface FaultRecord {
   id: string;
   machine: string;
@@ -66,6 +76,7 @@ export interface FaultRecord {
   responseMinutes: number | null;
   totalDowntimeMinutes: number;
   resolvedData: ResolvedData | null;
+  machineChangeRequest?: MachineChangeRequest | null;
 }
 
 export type QrBypassPreset = 'required' | '1h' | '4h' | '8h' | '24h' | 'always';

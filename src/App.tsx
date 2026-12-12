@@ -5,6 +5,7 @@
 
 import {
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
   ClipboardList,
   Home,
@@ -24,6 +25,7 @@ import { CloseFaultSheet } from './components/mobile/CloseFaultSheet';
 import { DailyLogsView } from './components/mobile/DailyLogsView';
 import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
+import { MachineChangeModal, type MachineOption } from './components/mobile/MachineChangeModal';
 import { QrScannerModal } from './components/mobile/QrScannerModal';
 import { TeamChatView } from './components/mobile/TeamChatView';
 import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
@@ -37,6 +39,7 @@ import {
   applyFaultPauseVariation,
   assignFaultByAdmin,
   bulkImportMachineQrMappings,
+  changeFaultMachineByAdmin,
   closeFaultArchiveToSheetsAndDelete,
   createOperatorProfile,
   DEFAULT_LOG_DURATION_SETTINGS,
@@ -49,6 +52,9 @@ import {
   isOperatorQrBypassActive,
   leaveFaultAsHelper,
   markWaitingTriggerArrived,
+  mergeMachineQrMappings,
+  rejectFaultMachineChangeByAdmin,
+  requestFaultMachineChange,
   sameOperatorName,
   saveLogDurationSettings,
   saveMachineQrMapping,
@@ -59,6 +65,7 @@ import {
   setOperatorQrBypass,
   startOrJoinFaultWithQr,
   subscribeArchivedFaults,
+  subscribeFactoryMachines,
   subscribeFaults,
   subscribeLogDurationSettings,
   subscribeMachineQrMappings,
@@ -198,12 +205,40 @@ export default function App() {
   const [secondQrUnlockedFaultId, setSecondQrUnlockedFaultId] = useState<string | null>(null);
   const [closingFault, setClosingFault] = useState<FaultRecord | null>(null);
   const [closingMode, setClosingMode] = useState<'fault' | 'planned'>('fault');
+  const [machineChangeTargetFault, setMachineChangeTargetFault] = useState<FaultRecord | null>(null);
+  const [factoryMachines, setFactoryMachines] = useState<MachineOption[]>([]);
   const [chatLinkedFault, setChatLinkedFault] = useState<FaultRecord | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [incomingMessageBanner, setIncomingMessageBanner] = useState<TeamMessage | null>(null);
   const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const messagesBootstrappedRef = useRef(false);
+
+  const knownMachines = useMemo<MachineOption[]>(() => {
+    const map = new Map<string, MachineOption>();
+    const addMachine = (machine: string, costCenter: string) => {
+      const cleanM = machine.trim();
+      const cleanC = costCenter.trim();
+      if (!cleanM) return;
+      const key = cleanM.toLocaleUpperCase('tr-TR');
+      const existing = map.get(key);
+      if (!existing || (!existing.costCenter && cleanC)) {
+        map.set(key, { machine: cleanM, costCenter: cleanC });
+      }
+    };
+    for (const m of factoryMachines) addMachine(m.machine, m.costCenter);
+    for (const m of referenceLists.machines) addMachine(m.machine, m.costCenter);
+    for (const m of mergeMachineQrMappings(machineQrMappings)) addMachine(m.machine, m.costCenter);
+    for (const f of faults) addMachine(f.machine, f.costCenter);
+    for (const a of archivedFaults) addMachine(a.machine, a.costCenter);
+    for (const p of performanceLogs) addMachine(p.machine, p.costCenter);
+    return Array.from(map.values()).sort((a, b) => a.machine.localeCompare(b.machine, 'tr'));
+  }, [factoryMachines, referenceLists.machines, machineQrMappings, faults, archivedFaults, performanceLogs]);
+
+  const pendingMachineRequests = useMemo(
+    () => faults.filter((f) => Boolean(f.machineChangeRequest)),
+    [faults],
+  );
 
   const showToast = (kind: ToastMessage['kind'], text: string) => {
     setToast({ kind, text });
@@ -336,6 +371,7 @@ export default function App() {
 
     const unsubWebhook = subscribeSheetsWebhookUrl((url) => setSheetsWebhookUrl(url));
     const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
+    const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubArchives = subscribeArchivedFaults((records) => setArchivedFaults(records));
 
@@ -346,6 +382,7 @@ export default function App() {
       unsubPerf();
       unsubWebhook();
       unsubLogSettings();
+      unsubFactoryMachines();
       unsubMachineQrs();
       unsubArchives();
     };
@@ -787,7 +824,17 @@ export default function App() {
       badge: unreadMessageCount > 0 ? unreadMessageCount : undefined,
       alert: unreadMessageCount > 0 && activeTab !== 'chat',
     },
-    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: ShieldCheck }] : []),
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin' as const,
+            label: 'Admin',
+            icon: ShieldCheck,
+            badge: pendingMachineRequests.length > 0 ? pendingMachineRequests.length : undefined,
+            alert: pendingMachineRequests.length > 0 && activeTab !== 'admin',
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -928,6 +975,41 @@ export default function App() {
         </div>
       )}
 
+      {/* Live Top Admin Alert Banner for Pending Wrong-Machine Requests */}
+      {isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin' && (() => {
+        const firstFault = pendingMachineRequests[0];
+        const req = firstFault.machineChangeRequest!;
+        return (
+          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg">
+            <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 py-2 md:px-6">
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/20 text-amber-300">
+                  <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-amber-300">
+                    <span>YANLIŞ MAKİNE TALEBİ ({pendingMachineRequests.length})</span>
+                    <span aria-hidden="true" className="text-zinc-500">·</span>
+                    <span className="truncate font-sans text-white">{req.requestedBy}</span>
+                  </div>
+                  <p className="truncate text-xs font-medium text-amber-100">
+                    {req.currentMachine || firstFault.machine} →{' '}
+                    <strong className="text-emerald-300">{req.requestedMachine}</strong>
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D]">
+                  OK’le
+                </span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Toast Feedback Banner */}
       {toast && (
         <div className="mx-auto max-w-6xl px-3 sm:px-4 pt-2.5 md:px-6">
@@ -965,6 +1047,7 @@ export default function App() {
           <LiveFaultBoard
             faults={faults}
             currentOperator={currentOperator}
+            isAdmin={isAdmin}
             canBypassQr={canBypassQr}
             secondQrUnlockedFaultId={secondQrUnlockedFaultId}
             onRequestQrStart={handleRequestFaultStart}
@@ -974,6 +1057,7 @@ export default function App() {
               setChatLinkedFault(fault);
               setActiveTab('chat');
             }}
+            onOpenMachineChange={(fault) => setMachineChangeTargetFault(fault)}
           />
         )}
 
@@ -1034,7 +1118,10 @@ export default function App() {
             messages={messages}
             performanceLogs={performanceLogs}
             archivedFaults={archivedFaults}
-            referenceLists={referenceLists}
+            referenceLists={{
+              ...referenceLists,
+              machines: knownMachines,
+            }}
             spreadsheetId={DEFAULT_SPREADSHEET_ID}
             sheetsWebhookUrl={sheetsWebhookUrl}
             logSettings={logSettings}
@@ -1126,6 +1213,21 @@ export default function App() {
             onSyncVeriSheet={handleSyncVeriSheet}
             onSaveSheetsWebhookUrl={handleSaveSheetsWebhookUrl}
             onPushPendingArchives={handlePushPendingArchives}
+            onApproveMachineChange={async (fault, newMachine, newCostCenter) => {
+              await changeFaultMachineByAdmin({
+                fault,
+                newMachine,
+                newCostCenter,
+                admin: currentOperator,
+                operators,
+              });
+              showToast('success', `Makine adı güncellendi: ${fault.machine} → ${newMachine}`);
+            }}
+            onRejectMachineChange={async (faultId) => {
+              await rejectFaultMachineChangeByAdmin(faultId);
+              showToast('success', 'Yanlış makine talebi reddedildi.');
+            }}
+            onOpenMachineChangeModal={(fault) => setMachineChangeTargetFault(fault)}
           />
         )}
       </main>
@@ -1189,7 +1291,7 @@ export default function App() {
                     isAlert ? 'font-bold text-red-300' : isActive ? 'font-bold' : 'font-medium'
                   }`}
                 >
-                  {isAlert ? 'Yeni Mesaj' : item.label}
+                  {isAlert ? (item.id === 'admin' ? 'Yeni Talep' : 'Yeni Mesaj') : item.label}
                 </span>
               </button>
             );
@@ -1267,6 +1369,43 @@ export default function App() {
           closeMode={closingMode}
           onConfirmClose={handleConfirmCloseFault}
           onCancel={() => setClosingFault(null)}
+        />
+      )}
+
+      {/* Wrong Machine Report (Operator) / Direct Machine Rename (Admin) Modal */}
+      {machineChangeTargetFault && (
+        <MachineChangeModal
+          fault={machineChangeTargetFault}
+          machines={knownMachines}
+          isAdmin={isAdmin}
+          onSubmit={async ({ requestedMachine, requestedCostCenter, note }) => {
+            if (isAdmin) {
+              await changeFaultMachineByAdmin({
+                fault: machineChangeTargetFault,
+                newMachine: requestedMachine,
+                newCostCenter: requestedCostCenter,
+                admin: currentOperator,
+                operators,
+              });
+              showToast(
+                'success',
+                `Makine adı değiştirildi: ${machineChangeTargetFault.machine} → ${requestedMachine}`,
+              );
+            } else {
+              await requestFaultMachineChange({
+                fault: machineChangeTargetFault,
+                requestedMachine,
+                requestedCostCenter,
+                operator: currentOperator,
+                note,
+              });
+              showToast(
+                'success',
+                `Yanlış makine talebi Admine gönderildi: ${machineChangeTargetFault.machine} → ${requestedMachine}`,
+              );
+            }
+          }}
+          onClose={() => setMachineChangeTargetFault(null)}
         />
       )}
 

@@ -21,6 +21,7 @@ import type {
   FaultRecord,
   InterventionEntry,
   LogDurationSettings,
+  MachineChangeRequest,
   MachineQrMapping,
   MaintenanceOperator,
   OperatorRole,
@@ -522,6 +523,29 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
       typeof data.resolvedData === 'object' && data.resolvedData !== null
         ? (data.resolvedData as FaultRecord['resolvedData'])
         : null,
+    machineChangeRequest: (() => {
+      if (typeof data.machineChangeRequest !== 'object' || data.machineChangeRequest === null) {
+        return null;
+      }
+      const req = data.machineChangeRequest as Record<string, unknown>;
+      const requestedMachine = String(req.requestedMachine ?? '').trim();
+      if (!requestedMachine) return null;
+      const parsed: MachineChangeRequest = {
+        currentMachine: String(req.currentMachine ?? data.machine ?? '').trim(),
+        currentCostCenter: String(req.currentCostCenter ?? data.costCenter ?? '').trim(),
+        requestedMachine,
+        requestedCostCenter: String(req.requestedCostCenter ?? '').trim(),
+        requestedBy: String(req.requestedBy ?? 'Operatör').trim(),
+        requestedAt:
+          typeof req.requestedAt === 'string' && req.requestedAt
+            ? req.requestedAt
+            : new Date().toISOString(),
+      };
+      if (typeof req.note === 'string' && req.note.trim()) {
+        parsed.note = req.note.trim();
+      }
+      return parsed;
+    })(),
   };
 }
 
@@ -1994,6 +2018,87 @@ export async function saveLogDurationSettings(
   return normalized;
 }
 
+// ==================== FULL FACTORY MACHINE CATALOG (ayarlar/machineMap + ayarlar/machines) ====================
+
+export function subscribeFactoryMachines(
+  onData: (machines: { machine: string; costCenter: string }[]) => void,
+) {
+  let mapEntries: { machine: string; costCenter: string }[] = [];
+  let listEntries: string[] = [];
+
+  const emitMerged = () => {
+    const byKey = new Map<string, { machine: string; costCenter: string }>();
+
+    for (const item of mapEntries) {
+      const m = item.machine.trim();
+      const c = item.costCenter.trim();
+      if (!m) continue;
+      const key = m.toLocaleUpperCase('tr-TR');
+      if (!byKey.has(key) || (!byKey.get(key)!.costCenter && c)) {
+        byKey.set(key, { machine: m, costCenter: c });
+      }
+    }
+
+    for (const rawName of listEntries) {
+      const m = rawName.trim();
+      if (!m) continue;
+      const key = m.toLocaleUpperCase('tr-TR');
+      if (!byKey.has(key)) {
+        byKey.set(key, { machine: m, costCenter: '' });
+      }
+    }
+
+    const sorted = Array.from(byKey.values()).sort((a, b) =>
+      a.machine.localeCompare(b.machine, 'tr'),
+    );
+    onData(sorted);
+  };
+
+  const unsubMap = onSnapshot(
+    doc(db, 'ayarlar', 'machineMap'),
+    (snap) => {
+      const next: { machine: string; costCenter: string }[] = [];
+      const data = snap.data() as Record<string, unknown> | undefined;
+      if (data) {
+        for (const [costCenter, rawVal] of Object.entries(data)) {
+          if (!Array.isArray(rawVal)) continue;
+          for (const entry of rawVal) {
+            if (typeof entry === 'string' && entry.trim()) {
+              next.push({ machine: entry.trim(), costCenter: costCenter.trim() });
+            }
+          }
+        }
+      }
+      mapEntries = next;
+      emitMerged();
+    },
+    () => {
+      mapEntries = [];
+      emitMerged();
+    },
+  );
+
+  const unsubList = onSnapshot(
+    doc(db, 'ayarlar', 'machines'),
+    (snap) => {
+      const data = snap.data() as { list?: unknown } | undefined;
+      listEntries = Array.isArray(data?.list)
+        ? data.list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        : [];
+      emitMerged();
+    },
+    () => {
+      listEntries = [];
+      emitMerged();
+    },
+  );
+
+  return () => {
+    unsubMap();
+    unsubList();
+  };
+}
+
 // ==================== MACHINE PHYSICAL QR STICKER REGISTRY ====================
 
 export function subscribeMachineQrMappings(
@@ -2160,4 +2265,121 @@ export async function syncPendingArchivesToWebhook(
     await updateDoc(doc(db, 'kapananArizalar', item.id), { sheetSynced: true });
   }
   return pending.length;
+}
+
+export async function requestFaultMachineChange(input: {
+  fault: FaultRecord;
+  requestedMachine: string;
+  requestedCostCenter?: string;
+  operator: MaintenanceOperator;
+  note?: string;
+}): Promise<void> {
+  const nextMachine = input.requestedMachine.trim();
+  const nextCostCenter = (input.requestedCostCenter ?? '').trim();
+  const trimmedNote = (input.note ?? '').trim();
+
+  if (!nextMachine) {
+    throw new Error('Olması gereken makineyi seçin.');
+  }
+
+  const requestPayload: MachineChangeRequest = {
+    currentMachine: input.fault.machine,
+    currentCostCenter: input.fault.costCenter,
+    requestedMachine: nextMachine,
+    requestedCostCenter: nextCostCenter,
+    requestedBy: input.operator.name,
+    requestedAt: new Date().toISOString(),
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+  };
+
+  try {
+    await updateDoc(doc(db, 'arizalar', input.fault.id), {
+      machineChangeRequest: requestPayload,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `arizalar/${input.fault.id}`);
+  }
+
+  // Notify admin & team immediately via team messages
+  try {
+    const notePart = trimmedNote ? ` · Not: ${trimmedNote}` : '';
+    await sendTeamMessage({
+      senderName: input.operator.name,
+      senderDiscipline: input.operator.discipline,
+      senderUid: input.operator.id,
+      text: `YANLIŞ MAKİNE TALEBİ: "${input.fault.machine}" yerine "${nextMachine}" olmalı.${notePart}`,
+      machine: input.fault.machine,
+      faultId: input.fault.id,
+    });
+  } catch {
+    // Request is already persisted on the fault document
+  }
+}
+
+export async function changeFaultMachineByAdmin(input: {
+  fault: FaultRecord;
+  newMachine: string;
+  newCostCenter?: string;
+  admin: MaintenanceOperator;
+  operators?: MaintenanceOperator[];
+}): Promise<void> {
+  const nextMachine = input.newMachine.trim();
+  const nextCostCenter = (input.newCostCenter ?? '').trim();
+
+  if (!nextMachine) {
+    throw new Error('Yeni makine adı boş olamaz.');
+  }
+
+  const oldMachine = input.fault.machine;
+  const updatePayload: Record<string, unknown> = {
+    machine: nextMachine,
+    machineChangeRequest: null,
+  };
+  if (nextCostCenter) {
+    updatePayload.costCenter = nextCostCenter;
+  }
+
+  try {
+    await updateDoc(doc(db, 'arizalar', input.fault.id), updatePayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `arizalar/${input.fault.id}`);
+  }
+
+  // Keep any operator lock banner synced if someone is currently working on this fault
+  if (input.operators && input.operators.length > 0) {
+    const lockedOps = input.operators.filter((op) => op.activeFaultId === input.fault.id);
+    for (const op of lockedOps) {
+      try {
+        await updateDoc(doc(db, 'bakimOplari', op.id), {
+          activeFaultMachine: nextMachine,
+        });
+      } catch {
+        // Non-blocking lock label sync
+      }
+    }
+  }
+
+  // Send confirmation message so the reporting operator sees the update
+  try {
+    await sendTeamMessage({
+      senderName: input.admin.name,
+      senderDiscipline: input.admin.discipline,
+      senderUid: input.admin.id,
+      text: `MAKİNE GÜNCELLENDİ (OK): "${oldMachine}" → "${nextMachine}" olarak değiştirildi.`,
+      machine: nextMachine,
+      faultId: input.fault.id,
+    });
+  } catch {
+    // Non-blocking confirmation message
+  }
+}
+
+export async function rejectFaultMachineChangeByAdmin(faultId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'arizalar', faultId), {
+      machineChangeRequest: null,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `arizalar/${faultId}`);
+  }
 }

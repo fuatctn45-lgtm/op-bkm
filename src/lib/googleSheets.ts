@@ -456,7 +456,7 @@ function parseVeriMatrix(rows: string[][], fallback: ReferenceLists): ReferenceL
   const opPhotoCol = findCol(['FOTO']);
   const faultCol = findCol(['ARIZA NEDEN', 'YAPILAN BAKIM']);
   const downtimeCol = findCol(['DURUŞ NEDEN', 'DURUS NEDEN']);
-  const machineCol = findCol(['MAKİNE', 'MAKINE']);
+  const machineCol = findCol(['MAKİNE', 'MAKINE', 'TEZGAH', 'EKİPMAN', 'EKIPMAN']);
   const costCol = findCol(['MALİYET', 'MALIYET']);
 
   const dedupe = (colIdx: number) => {

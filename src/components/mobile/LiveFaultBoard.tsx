@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -27,6 +28,7 @@ import type { FaultRecord, MaintenanceOperator } from '../../types/app';
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
   currentOperator: MaintenanceOperator;
+  isAdmin: boolean;
   canBypassQr: boolean;
   secondQrUnlockedFaultId?: string | null;
   onRequestQrStart: (fault: FaultRecord) => void;
@@ -36,6 +38,7 @@ interface LiveFaultBoardProps {
     trigger: 'part-arrived' | 'external-arrived',
   ) => Promise<void>;
   onOpenFaultChat: (fault: FaultRecord) => void;
+  onOpenMachineChange: (fault: FaultRecord) => void;
 }
 
 type FilterMode = 'today' | 'overdue' | 'assigned';
@@ -43,12 +46,14 @@ type FilterMode = 'today' | 'overdue' | 'assigned';
 export function LiveFaultBoard({
   faults,
   currentOperator,
+  isAdmin,
   canBypassQr,
   secondQrUnlockedFaultId = null,
   onRequestQrStart,
   onOpenActiveFault,
   onMarkWaitingArrived,
   onOpenFaultChat,
+  onOpenMachineChange,
 }: LiveFaultBoardProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('today');
   const [openGroupByTab, setOpenGroupByTab] = useState<Record<FilterMode, string | null>>({
@@ -208,6 +213,12 @@ export function LiveFaultBoard({
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
                   <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{fault.preAssignedTo}</span>
+                </span>
+              )}
+              {fault.machineChangeRequest && (
+                <span className="inline-flex items-center gap-1 rounded-sm border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                  <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>Makine Talebi → {fault.machineChangeRequest.requestedMachine}</span>
                 </span>
               )}
             </div>
@@ -402,6 +413,36 @@ export function LiveFaultBoard({
                 </button>
               )}
             </div>
+
+            {fault.machineChangeRequest && (
+              <div className="rounded-lg border border-amber-400/45 bg-amber-950/45 px-3 py-2 text-xs text-amber-100">
+                <div className="font-bold text-amber-300">
+                  Yanlış Makine Talebi Admin Onayı Bekliyor
+                </div>
+                <div className="mt-0.5 text-[11px] text-amber-100/90">
+                  <span className="line-through opacity-75">{fault.machineChangeRequest.currentMachine}</span>{' '}
+                  → <strong className="text-white">{fault.machineChangeRequest.requestedMachine}</strong>{' '}
+                  ({fault.machineChangeRequest.requestedBy})
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onOpenMachineChange(fault)}
+              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {isAdmin
+                  ? fault.machineChangeRequest
+                    ? 'Makine Talebini Onayla / Değiştir'
+                    : 'Yanlış Makine · İsmi Değiştir'
+                  : fault.machineChangeRequest
+                    ? 'Yanlış Makine Talebini Güncelle'
+                    : 'Yanlış Makine'}
+              </span>
+            </button>
           </div>
         )}
       </div>
