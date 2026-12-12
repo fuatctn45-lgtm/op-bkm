@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ArrowLeftRight,
   ChevronDown,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   UserCheck,
   Users,
   Wrench,
+  X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatTrDateAndTime, formatTrDuration } from '../../lib/googleSheets';
@@ -61,13 +63,14 @@ export function LiveFaultBoard({
     overdue: null,
     assigned: null,
   });
-  const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
+  const [selectedFaultId, setSelectedFaultId] = useState<string | null>(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const toggleRowExpanded = (faultId: string) => {
-    setExpandedRowIds((prev) => ({ ...prev, [faultId]: !prev[faultId] }));
-  };
+  const selectedFault = useMemo(
+    () => (selectedFaultId ? faults.find((f) => f.id === selectedFaultId) ?? null : null),
+    [faults, selectedFaultId],
+  );
 
   const isAssignedToMe = (f: FaultRecord) =>
     sameOperatorName(f.preAssignedTo, currentOperator.name) ||
@@ -153,18 +156,7 @@ export function LiveFaultBoard({
   };
 
   const renderFaultRow = (fault: FaultRecord) => {
-    const isMyActiveJob =
-      fault.status === 'Müdahalede' &&
-      (sameOperatorName(fault.assignedTo, currentOperator.name) ||
-        fault.helpers.some((h) => sameOperatorName(h, currentOperator.name)));
-    const isLockedElsewhere =
-      !isMyActiveJob && Boolean(findOperatorActiveFault(faults, currentOperator, fault.id));
-    const isSomeoneElseWorking =
-      fault.status === 'Müdahalede' &&
-      fault.assignedTo !== null &&
-      !sameOperatorName(fault.assignedTo, currentOperator.name);
     const isUnderIntervention = fault.status === 'Müdahalede';
-    const isExpanded = !!expandedRowIds[fault.id];
     const theme = getJobTypeCardTheme(fault.jobType);
     const durationMins = isUnderIntervention
       ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
@@ -173,14 +165,13 @@ export function LiveFaultBoard({
     return (
       <div
         key={fault.id}
-        className={`px-3.5 py-3 sm:px-4 transition-colors ${
+        className={`px-3.5 py-2.5 sm:px-4 transition-colors ${
           isUnderIntervention ? 'bg-[#09231B] text-white' : theme.rowBgClass
         }`}
       >
         <button
           type="button"
-          onClick={() => toggleRowExpanded(fault.id)}
-          aria-expanded={isExpanded}
+          onClick={() => setSelectedFaultId(fault.id)}
           className="flex w-full items-center justify-between gap-2.5 text-left"
         >
           <div className="min-w-0 flex-1">
@@ -224,11 +215,7 @@ export function LiveFaultBoard({
             </div>
 
             {!isUnderIntervention && (
-              <p
-                className={`mt-1 pl-4 text-xs leading-snug text-zinc-400 ${
-                  isExpanded ? 'whitespace-pre-wrap break-words text-zinc-200' : 'line-clamp-1'
-                }`}
-              >
+              <p className="mt-1 pl-4 text-xs leading-snug text-zinc-400 line-clamp-1">
                 {fault.description || 'Açıklama girilmemiş'}
               </p>
             )}
@@ -243,208 +230,12 @@ export function LiveFaultBoard({
               <Clock className="h-3 w-3 opacity-75" aria-hidden="true" />
               <span>{formatTrDuration(durationMins)}</span>
             </span>
-            <span className={isUnderIntervention ? 'text-emerald-300' : 'text-zinc-400'}>
-              {isExpanded ? (
-                <ChevronDown className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              )}
-            </span>
+            <ChevronRight
+              className={`h-4 w-4 ${isUnderIntervention ? 'text-emerald-300' : 'text-zinc-400'}`}
+              aria-hidden="true"
+            />
           </div>
         </button>
-
-        {/* Actions & Details appear when the row is tapped */}
-        {isExpanded && (
-          <div
-            className={`mt-3 space-y-2.5 border-t pt-3 text-xs ${
-              isUnderIntervention
-                ? 'border-emerald-400/20 text-emerald-100'
-                : 'border-white/10 text-zinc-300'
-            }`}
-          >
-            {isUnderIntervention && fault.description && (
-              <p className="rounded-lg border border-emerald-400/20 bg-black/35 px-3 py-2 text-zinc-100 break-words">
-                {fault.description}
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-400">
-              {fault.createdAt && (
-                <span className="inline-flex items-center gap-1 font-mono font-semibold text-zinc-200 tabular-nums">
-                  <Clock className="h-3 w-3 text-[#22D3EE]" aria-hidden="true" />
-                  <span>Açılış: {formatTrDateAndTime(fault.createdAt)}</span>
-                </span>
-              )}
-              {fault.costCenter && (
-                <span className="font-mono">
-                  {fault.createdAt ? '· ' : ''}
-                  {fault.costCenter}
-                </span>
-              )}
-              {fault.shift && <span>· {fault.shift}</span>}
-              {fault.userName && <span>· Açan: {fault.userName}</span>}
-              {fault.preAssignedTo && (
-                <span className="text-[#22D3EE]">· Atanan: {fault.preAssignedTo}</span>
-              )}
-            </div>
-
-            {fault.handoverNote && (
-              <div className="rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-xs text-zinc-200">
-                <span className="text-zinc-400">Devir Notu: </span>
-                <span className="font-medium text-white">{fault.handoverNote}</span>
-              </div>
-            )}
-
-            {fault.status === 'Parça Bekliyor' && (
-              <button
-                type="button"
-                disabled={busyId === fault.id}
-                onClick={() => void handleArrived(fault, 'part-arrived')}
-                className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-teal-400/35 bg-teal-950/60 px-3 text-xs font-semibold text-teal-200 hover:bg-teal-900/60 disabled:opacity-50"
-              >
-                <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {busyId === fault.id ? 'İşleniyor...' : 'Yedek Parça Geldi (Beklemeyi Bitir)'}
-                </span>
-              </button>
-            )}
-
-            {fault.status === 'Dış Servis Bekliyor' && (
-              <button
-                type="button"
-                disabled={busyId === fault.id}
-                onClick={() => void handleArrived(fault, 'external-arrived')}
-                className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#0D1E24] px-3 text-xs font-semibold text-[#22D3EE] hover:bg-[#122931] disabled:opacity-50"
-              >
-                <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {busyId === fault.id ? 'İşleniyor...' : 'Dış Servis Geldi (Beklemeyi Bitir)'}
-                </span>
-              </button>
-            )}
-
-            <div className="flex items-center gap-2">
-              {isMyActiveJob ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenActiveFault(fault)}
-                  className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-3 text-xs font-bold text-[#070A0D] hover:bg-emerald-300"
-                >
-                  {!canBypassQr && secondQrUnlockedFaultId !== fault.id ? (
-                    <>
-                      <QrCode className="h-4 w-4" aria-hidden="true" />
-                      <span>2. QR Okut · İşlemleri Aç</span>
-                    </>
-                  ) : (
-                    <>
-                      <Wrench className="h-4 w-4" aria-hidden="true" />
-                      <span>Aktif Müdahaleyi Yönet</span>
-                    </>
-                  )}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isLockedElsewhere}
-                  onClick={() => onRequestQrStart(fault)}
-                  className={`flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold disabled:opacity-40 ${
-                    isUnderIntervention
-                      ? 'border border-emerald-400/40 bg-emerald-950/70 text-emerald-100 hover:bg-emerald-900/70'
-                      : isSomeoneElseWorking
-                        ? theme.helperButtonClass
-                        : theme.primaryButtonClass
-                  }`}
-                >
-                  {isLockedElsewhere ? (
-                    <>
-                      <Lock className="h-4 w-4" aria-hidden="true" />
-                      <span>Başka İşte Kilitlisiniz</span>
-                    </>
-                  ) : isSomeoneElseWorking ? (
-                    <>
-                      <Users className="h-4 w-4" aria-hidden="true" />
-                      <span>{canBypassQr ? 'Yardımcı Gir (QR’sız)' : 'QR ile Yardımcı Gir'}</span>
-                    </>
-                  ) : canBypassQr ? (
-                    <>
-                      <Wrench className="h-4 w-4" aria-hidden="true" />
-                      <span>
-                        {fault.interventions.length > 0
-                          ? 'Müdahaleye Devam Et (QR’sız)'
-                          : 'Bakımı Başlat (QR’sız)'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <QrCode className="h-4 w-4" aria-hidden="true" />
-                      <span>
-                        {fault.interventions.length > 0 ? 'QR Okut & Devam Et' : 'QR Okut & Başlat'}
-                      </span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onOpenFaultChat(fault)}
-                aria-label="Bu arıza hakkında ekip sohbetine yaz"
-                className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg ${
-                  isUnderIntervention
-                    ? 'border border-emerald-400/25 bg-black/30 text-emerald-200 hover:bg-black/50'
-                    : theme.iconButtonClass
-                }`}
-              >
-                <MessageSquare className="h-4 w-4" aria-hidden="true" />
-              </button>
-
-              {fault.photoUrl && fault.photoUrl.startsWith('http') && (
-                <button
-                  type="button"
-                  onClick={() => setPhotoPreviewUrl(fault.photoUrl)}
-                  aria-label="Arıza fotoğrafını gör"
-                  className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg ${
-                    isUnderIntervention
-                      ? 'border border-emerald-400/25 bg-black/30 text-emerald-200 hover:bg-black/50'
-                      : theme.iconButtonClass
-                  }`}
-                >
-                  <ImageIcon className="h-4 w-4" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            {fault.machineChangeRequest && (
-              <div className="rounded-lg border border-amber-400/45 bg-amber-950/45 px-3 py-2 text-xs text-amber-100">
-                <div className="font-bold text-amber-300">
-                  Yanlış Makine Talebi Admin Onayı Bekliyor
-                </div>
-                <div className="mt-0.5 text-[11px] text-amber-100/90">
-                  <span className="line-through opacity-75">{fault.machineChangeRequest.currentMachine}</span>{' '}
-                  → <strong className="text-white">{fault.machineChangeRequest.requestedMachine}</strong>{' '}
-                  ({fault.machineChangeRequest.requestedBy})
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onOpenMachineChange(fault)}
-              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {isAdmin
-                  ? fault.machineChangeRequest
-                    ? 'Makine Talebini Onayla / Değiştir'
-                    : 'Yanlış Makine · İsmi Değiştir'
-                  : fault.machineChangeRequest
-                    ? 'Yanlış Makine Talebini Güncelle'
-                    : 'Yanlış Makine'}
-              </span>
-            </button>
-          </div>
-        )}
       </div>
     );
   };
@@ -710,12 +501,337 @@ export function LiveFaultBoard({
         })()}
       </section>
 
+      {/* Focused Machine Fault Detail Modal (Hides other faults; tap machine or backdrop to return to list) */}
+      {selectedFault && (() => {
+        const fault = selectedFault;
+        const isMyActiveJob =
+          fault.status === 'Müdahalede' &&
+          (sameOperatorName(fault.assignedTo, currentOperator.name) ||
+            fault.helpers.some((h) => sameOperatorName(h, currentOperator.name)));
+        const isLockedElsewhere =
+          !isMyActiveJob && Boolean(findOperatorActiveFault(faults, currentOperator, fault.id));
+        const isSomeoneElseWorking =
+          fault.status === 'Müdahalede' &&
+          fault.assignedTo !== null &&
+          !sameOperatorName(fault.assignedTo, currentOperator.name);
+        const isUnderIntervention = fault.status === 'Müdahalede';
+        const theme = getJobTypeCardTheme(fault.jobType);
+        const durationMins = isUnderIntervention
+          ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
+          : diffMinutes(fault.createdAt);
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fault-detail-modal-title"
+            className="fixed inset-0 z-50 flex items-start justify-center bg-black/85 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-sm sm:items-center sm:p-4"
+            onClick={() => setSelectedFaultId(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-none border shadow-2xl ${
+                isUnderIntervention
+                  ? 'border-emerald-400/50 bg-[#09231B] text-white'
+                  : `${theme.cardClass} bg-[#111518] text-zinc-100`
+              }`}
+            >
+              {/* Top Solid Job-Type Strip */}
+              <div
+                className={`flex items-center justify-between gap-2 px-3.5 py-2 ${
+                  isUnderIntervention ? 'bg-emerald-400 text-[#070A0D]' : theme.headerBgClass
+                }`}
+              >
+                <span
+                  className={`truncate font-sans text-xs font-black tracking-tight uppercase ${
+                    isUnderIntervention ? 'text-[#070A0D]' : theme.headerTextClass
+                  }`}
+                >
+                  {isUnderIntervention ? 'MÜDAHALEDE · ' : ''}
+                  {fault.jobType || 'ARIZA DETAYI'}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1 font-mono text-xs font-extrabold tabular-nums ${
+                      isUnderIntervention ? 'text-[#070A0D]' : theme.headerTextClass
+                    }`}
+                  >
+                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{formatTrDuration(durationMins)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFaultId(null)}
+                    aria-label="Listeye dön"
+                    className={`flex h-7 w-7 items-center justify-center rounded-sm transition-colors ${
+                      isUnderIntervention
+                        ? 'bg-black/15 text-[#070A0D] hover:bg-black/25'
+                        : `bg-black/15 ${theme.headerTextClass} hover:bg-black/25`
+                    }`}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Clickable Machine Header — Tapping again returns straight to list */}
+              <button
+                type="button"
+                onClick={() => setSelectedFaultId(null)}
+                className={`flex w-full items-start justify-between gap-2 border-b px-4 py-3 text-left transition-colors ${
+                  isUnderIntervention
+                    ? 'border-emerald-400/20 hover:bg-black/15'
+                    : 'border-white/10 hover:bg-white/5'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.06em] text-zinc-400">
+                    <ArrowLeft className="h-3 w-3 text-[#22D3EE]" aria-hidden="true" />
+                    <span>Listeye dönmek için dokunun</span>
+                  </div>
+                  <h2
+                    id="fault-detail-modal-title"
+                    className="mt-1 text-base sm:text-lg font-extrabold leading-snug text-white break-words"
+                  >
+                    {fault.machine}
+                  </h2>
+                  {isUnderIntervention ? (
+                    <div className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-300">
+                      <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {fault.assignedTo || 'Operatör'}
+                        {fault.helpers.length > 0 ? ` (+${fault.helpers.join(', ')})` : ''}
+                      </span>
+                    </div>
+                  ) : (
+                    fault.status !== 'Açık' && (
+                      <div className={`mt-1 font-mono text-xs font-bold ${theme.accentTextClass}`}>
+                        {fault.status}
+                      </div>
+                    )
+                  )}
+                </div>
+              </button>
+
+              {/* Fault Details Body */}
+              <div className="space-y-3 p-4 text-xs">
+                <div
+                  className={`rounded-lg border px-3 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap ${
+                    isUnderIntervention
+                      ? 'border-emerald-400/25 bg-black/35 text-zinc-100'
+                      : 'border-white/10 bg-[#0A0D10] text-zinc-100'
+                  }`}
+                >
+                  {fault.description || 'Açıklama girilmemiş'}
+                </div>
+
+                <div className="space-y-1 rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-[11px] text-zinc-300">
+                  {fault.createdAt && (
+                    <div className="flex items-center gap-1.5 font-mono font-semibold text-zinc-100 tabular-nums">
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+                      <span>Açılış: {formatTrDateAndTime(fault.createdAt)}</span>
+                    </div>
+                  )}
+                  {fault.costCenter && (
+                    <div className="font-mono text-zinc-400">{fault.costCenter}</div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-zinc-400">
+                    {fault.shift && <span>{fault.shift}</span>}
+                    {fault.userName && <span>· Açan: {fault.userName}</span>}
+                    {fault.preAssignedTo && (
+                      <span className="font-semibold text-amber-300">
+                        · Atanan: {fault.preAssignedTo}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {fault.handoverNote && (
+                  <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-200">
+                    <span className="text-zinc-400">Devir Notu: </span>
+                    <span className="font-medium text-white">{fault.handoverNote}</span>
+                  </div>
+                )}
+
+                {fault.machineChangeRequest && (
+                  <div className="rounded-lg border border-amber-400/45 bg-amber-950/45 px-3 py-2 text-xs text-amber-100">
+                    <div className="font-bold text-amber-300">
+                      Yanlış Makine Talebi Admin Onayı Bekliyor
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-amber-100/90">
+                      <span className="line-through opacity-75">
+                        {fault.machineChangeRequest.currentMachine}
+                      </span>{' '}
+                      → <strong className="text-white">{fault.machineChangeRequest.requestedMachine}</strong>{' '}
+                      ({fault.machineChangeRequest.requestedBy})
+                    </div>
+                  </div>
+                )}
+
+                {fault.status === 'Parça Bekliyor' && (
+                  <button
+                    type="button"
+                    disabled={busyId === fault.id}
+                    onClick={() => void handleArrived(fault, 'part-arrived')}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-teal-400/35 bg-teal-950/60 px-3 text-xs font-semibold text-teal-200 hover:bg-teal-900/60 disabled:opacity-50"
+                  >
+                    <PackageCheck className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {busyId === fault.id ? 'İşleniyor...' : 'Yedek Parça Geldi (Beklemeyi Bitir)'}
+                    </span>
+                  </button>
+                )}
+
+                {fault.status === 'Dış Servis Bekliyor' && (
+                  <button
+                    type="button"
+                    disabled={busyId === fault.id}
+                    onClick={() => void handleArrived(fault, 'external-arrived')}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#0D1E24] px-3 text-xs font-semibold text-[#22D3EE] hover:bg-[#122931] disabled:opacity-50"
+                  >
+                    <PackageCheck className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {busyId === fault.id ? 'İşleniyor...' : 'Dış Servis Geldi (Beklemeyi Bitir)'}
+                    </span>
+                  </button>
+                )}
+
+                {/* Primary Action Buttons */}
+                <div className="flex items-center gap-2 pt-1">
+                  {isMyActiveJob ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFaultId(null);
+                        onOpenActiveFault(fault);
+                      }}
+                      className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-400 px-3 text-sm font-bold text-[#070A0D] hover:bg-emerald-300"
+                    >
+                      {!canBypassQr && secondQrUnlockedFaultId !== fault.id ? (
+                        <>
+                          <QrCode className="h-4 w-4" aria-hidden="true" />
+                          <span>2. QR Okut · İşlemleri Aç</span>
+                        </>
+                      ) : (
+                        <>
+                          <Wrench className="h-4 w-4" aria-hidden="true" />
+                          <span>Aktif Müdahaleyi Yönet</span>
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isLockedElsewhere}
+                      onClick={() => {
+                        setSelectedFaultId(null);
+                        onRequestQrStart(fault);
+                      }}
+                      className={`flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-bold disabled:opacity-40 ${
+                        isUnderIntervention
+                          ? 'border border-emerald-400/40 bg-emerald-950/70 text-emerald-100 hover:bg-emerald-900/70'
+                          : isSomeoneElseWorking
+                            ? theme.helperButtonClass
+                            : theme.primaryButtonClass
+                      }`}
+                    >
+                      {isLockedElsewhere ? (
+                        <>
+                          <Lock className="h-4 w-4" aria-hidden="true" />
+                          <span>Başka İşte Kilitlisiniz</span>
+                        </>
+                      ) : isSomeoneElseWorking ? (
+                        <>
+                          <Users className="h-4 w-4" aria-hidden="true" />
+                          <span>{canBypassQr ? 'Yardımcı Gir (QR’sız)' : 'QR ile Yardımcı Gir'}</span>
+                        </>
+                      ) : canBypassQr ? (
+                        <>
+                          <Wrench className="h-4 w-4" aria-hidden="true" />
+                          <span>
+                            {fault.interventions.length > 0
+                              ? 'Müdahaleye Devam Et (QR’sız)'
+                              : 'Bakımı Başlat (QR’sız)'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <QrCode className="h-4 w-4" aria-hidden="true" />
+                          <span>
+                            {fault.interventions.length > 0 ? 'QR Okut & Devam Et' : 'QR Okut & Başlat'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedFaultId(null);
+                      onOpenFaultChat(fault);
+                    }}
+                    aria-label="Bu arıza hakkında ekip sohbetine yaz"
+                    className={`flex min-h-[46px] min-w-[46px] shrink-0 items-center justify-center rounded-lg ${
+                      isUnderIntervention
+                        ? 'border border-emerald-400/25 bg-black/30 text-emerald-200 hover:bg-black/50'
+                        : theme.iconButtonClass
+                    }`}
+                  >
+                    <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  {fault.photoUrl && fault.photoUrl.startsWith('http') && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoPreviewUrl(fault.photoUrl)}
+                      aria-label="Arıza fotoğrafını gör"
+                      className={`flex min-h-[46px] min-w-[46px] shrink-0 items-center justify-center rounded-lg ${
+                        isUnderIntervention
+                          ? 'border border-emerald-400/25 bg-black/30 text-emerald-200 hover:bg-black/50'
+                          : theme.iconButtonClass
+                      }`}
+                    >
+                      <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Compact Secondary Footer: Small Wrong Machine button + Return to List */}
+                <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedFaultId(null);
+                      onOpenMachineChange(fault);
+                    }}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/20"
+                  >
+                    <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{isAdmin ? 'Makine Değiştir' : 'Yanlış Makine'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFaultId(null)}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold text-zinc-400 hover:bg-white/10 hover:text-white"
+                  >
+                    <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                    <span>Listeye Dön</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Photo Preview Modal */}
       {photoPreviewUrl && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/85 backdrop-blur-sm sm:items-center sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/85 backdrop-blur-sm sm:items-center sm:p-4"
           onClick={() => setPhotoPreviewUrl(null)}
         >
           <div
