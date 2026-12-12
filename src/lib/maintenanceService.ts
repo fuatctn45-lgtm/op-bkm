@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -726,14 +727,78 @@ async function setOperatorLock(
   }
 }
 
+export function findOperatorActiveFault(
+  faults: FaultRecord[],
+  operator: MaintenanceOperator | null | undefined,
+  excludeFaultId?: string,
+): FaultRecord | null {
+  if (!operator) return null;
+
+  const byAssignment = faults.find(
+    (f) =>
+      f.id !== excludeFaultId &&
+      f.status === 'Müdahalede' &&
+      (sameOperatorName(f.assignedTo, operator.name) ||
+        f.helpers.some((h) => sameOperatorName(h, operator.name))),
+  );
+  if (byAssignment) return byAssignment;
+
+  if (operator.activeFaultId && operator.activeFaultId !== excludeFaultId) {
+    const byLock = faults.find(
+      (f) => f.id === operator.activeFaultId && f.status === 'Müdahalede',
+    );
+    if (byLock) return byLock;
+  }
+
+  return null;
+}
+
 export async function startOrJoinFaultWithQr(
   fault: FaultRecord,
   operator: MaintenanceOperator,
+  liveFaults?: FaultRecord[],
 ): Promise<'started' | 'resumed' | 'joined-helper'> {
-  if (operator.activeFaultId && operator.activeFaultId !== fault.id) {
+  // 1. Immediate client-state check against live faults (applies equally to operators AND admins)
+  if (liveFaults) {
+    const otherActive = findOperatorActiveFault(liveFaults, operator, fault.id);
+    if (otherActive) {
+      throw new Error(
+        `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni bir arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
+      );
+    }
+  } else if (operator.activeFaultId && operator.activeFaultId !== fault.id) {
     throw new Error(
       `Tek Aktif İş Kilidi: Şu an "${operator.activeFaultMachine ?? 'başka bir iş'}" üzerinde aktif göreviniz var. Yeni iş başlatmadan önce mevcut işi kapatın veya duraklatın.`,
     );
+  }
+
+  // 2. Authoritative live Firestore check: guarantee neither operator nor admin can hold 2 active interventions
+  try {
+    const activeSnap = await getDocs(
+      query(collection(db, 'arizalar'), where('status', '==', 'Müdahalede')),
+    );
+    for (const d of activeSnap.docs) {
+      if (d.id === fault.id) continue;
+      const data = d.data() as Record<string, unknown>;
+      const assignedTo = typeof data.assignedTo === 'string' ? data.assignedTo : null;
+      const helpers = Array.isArray(data.helpers)
+        ? data.helpers.filter((h): h is string => typeof h === 'string')
+        : [];
+      if (
+        sameOperatorName(assignedTo, operator.name) ||
+        helpers.some((h) => sameOperatorName(h, operator.name))
+      ) {
+        const machineName = String(data.machine ?? 'başka bir makine');
+        throw new Error(
+          `Tek Aktif İş Kilidi: Şu an "${machineName}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Tek Aktif İş Kilidi:')) {
+      throw err;
+    }
+    // If offline/network query fails, fall back to the local checks above
   }
 
   const now = new Date();
@@ -1333,20 +1398,28 @@ export async function resolveOperatorByPin(
 
       if (needsWrite) {
         try {
-          await setDoc(doc(db, 'bakimOplari', opId), {
-            name: updatedOp.name,
-            pinHash: hashed,
-            discipline: updatedOp.discipline,
-            role: updatedOp.role,
-            photoUrl: updatedOp.photoUrl ?? null,
-            activeFaultId: updatedOp.activeFaultId,
-            activeFaultMachine: updatedOp.activeFaultMachine,
-            activeRole: updatedOp.activeRole,
-            activeJobKind: updatedOp.activeJobKind,
-            qrBypassUntil: updatedOp.qrBypassUntil ?? null,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(
+            doc(db, 'bakimOplari', opId),
+            {
+              name: updatedOp.name,
+              pinHash: hashed,
+              discipline: updatedOp.discipline,
+              role: updatedOp.role,
+              photoUrl: updatedOp.photoUrl ?? null,
+              updatedAt: serverTimestamp(),
+              ...(!existing
+                ? {
+                    activeFaultId: null,
+                    activeFaultMachine: null,
+                    activeRole: null,
+                    activeJobKind: null,
+                    qrBypassUntil: null,
+                    createdAt: serverTimestamp(),
+                  }
+                : {}),
+            },
+            { merge: true },
+          );
         } catch {
           // Non-fatal if offline; operator can still work locally
         }
@@ -1424,20 +1497,28 @@ export async function syncOperatorsFromVeriSheet(
 
     const path = `bakimOplari/${opId}`;
     try {
-      await setDoc(doc(db, 'bakimOplari', opId), {
-        name: nextName,
-        pinHash,
-        discipline: seed.discipline,
-        role: seed.role,
-        photoUrl: nextPhoto,
-        activeFaultId: existing?.activeFaultId ?? null,
-        activeFaultMachine: existing?.activeFaultMachine ?? null,
-        activeRole: existing?.activeRole ?? null,
-        activeJobKind: existing?.activeJobKind ?? null,
-        qrBypassUntil: existing?.qrBypassUntil ?? null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'bakimOplari', opId),
+        {
+          name: nextName,
+          pinHash,
+          discipline: seed.discipline,
+          role: seed.role,
+          photoUrl: nextPhoto,
+          updatedAt: serverTimestamp(),
+          ...(!existing
+            ? {
+                activeFaultId: null,
+                activeFaultMachine: null,
+                activeRole: null,
+                activeJobKind: null,
+                qrBypassUntil: null,
+                createdAt: serverTimestamp(),
+              }
+            : {}),
+        },
+        { merge: true },
+      );
       updated += 1;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);

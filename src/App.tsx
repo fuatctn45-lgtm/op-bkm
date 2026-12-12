@@ -40,6 +40,7 @@ import {
   deleteMachineQrMapping,
   deleteOperatorProfile,
   deleteTeamMessageByAdmin,
+  findOperatorActiveFault,
   forceUnlockOperator,
   isOperatorQrBypassActive,
   leaveFaultAsHelper,
@@ -158,6 +159,9 @@ export default function App() {
   const [archivedFaults, setArchivedFaults] = useState<ArchivedFaultRecord[]>([]);
 
   const [operators, setOperators] = useState<MaintenanceOperator[]>([]);
+  const [operatorsLoaded, setOperatorsLoaded] = useState(false);
+  const [selectedActiveFaultId, setSelectedActiveFaultId] = useState<string | null>(null);
+  const startInFlightRef = useRef(false);
   const [sessionOperator, setSessionOperator] = useState<MaintenanceOperator | null>(() => {
     try {
       const raw = localStorage.getItem(SAVED_OPERATOR_KEY);
@@ -275,17 +279,23 @@ export default function App() {
 
   // Keep Firestore bakimOplari automatically synced with any changed rows in live "veri" sheet (0 writes when unchanged)
   useEffect(() => {
-    if (referenceLists.source !== 'sheets' || referenceLists.sheetOperators.length === 0) return;
+    if (!operatorsLoaded || referenceLists.source !== 'sheets' || referenceLists.sheetOperators.length === 0) return;
     void syncOperatorsFromVeriSheet(referenceLists.sheetOperators, operators).catch(() => {
       // Non-fatal if temporarily offline
     });
-  }, [referenceLists, operators.length]);
+  }, [referenceLists, operators.length, operatorsLoaded]);
 
   // Live Firestore subscriptions start immediately for PIN-only shop-floor access
   useEffect(() => {
     const unsubOps = subscribeOperators(
-      (list) => setOperators(list),
-      (err) => showToast('error', `Operatör listesi alınamadı: ${err.message}`),
+      (list) => {
+        setOperators(list);
+        setOperatorsLoaded(true);
+      },
+      (err) => {
+        setOperatorsLoaded(true);
+        showToast('error', `Operatör listesi alınamadı: ${err.message}`);
+      },
     );
 
     const unsubFaults = subscribeFaults(
@@ -426,20 +436,24 @@ export default function App() {
     return isAdmin || isOperatorQrBypassActive(currentOperator, nowMs);
   }, [currentOperator, isAdmin, nowMs]);
 
-  const activeFaultForCurrentOp = useMemo(() => {
-    if (!currentOperator) return null;
-    if (currentOperator.activeFaultId) {
-      const byLock = faults.find((f) => f.id === currentOperator.activeFaultId);
-      if (byLock) return byLock;
-    }
-    return (
-      faults.find(
-        (f) =>
-          sameOperatorName(f.assignedTo, currentOperator.name) ||
-          f.helpers.some((h) => sameOperatorName(h, currentOperator.name)),
-      ) ?? null
+  const myActiveFaults = useMemo(() => {
+    if (!currentOperator) return [];
+    return faults.filter(
+      (f) =>
+        f.status === 'Müdahalede' &&
+        (sameOperatorName(f.assignedTo, currentOperator.name) ||
+          f.helpers.some((h) => sameOperatorName(h, currentOperator.name))),
     );
   }, [faults, currentOperator]);
+
+  const activeFaultForCurrentOp = useMemo(() => {
+    if (!currentOperator) return null;
+    if (selectedActiveFaultId) {
+      const selected = myActiveFaults.find((f) => f.id === selectedActiveFaultId);
+      if (selected) return selected;
+    }
+    return findOperatorActiveFault(faults, currentOperator);
+  }, [faults, currentOperator, myActiveFaults, selectedActiveFaultId]);
 
   const isSecondQrUnlocked = Boolean(
     activeFaultForCurrentOp &&
@@ -462,6 +476,7 @@ export default function App() {
       // Ignore storage errors
     }
     setSecondQrUnlockedFaultId(null);
+    setSelectedActiveFaultId(null);
     setQrScanIntent(null);
     setSessionOperator(null);
   };
@@ -474,6 +489,7 @@ export default function App() {
       setReferenceLists(liveVeri);
     }
     setSecondQrUnlockedFaultId(null);
+    setSelectedActiveFaultId(null);
     setQrScanIntent(null);
     setSessionOperator(operator);
     try {
@@ -492,11 +508,22 @@ export default function App() {
   };
 
   const executeStartFault = async (fault: FaultRecord) => {
-    if (!currentOperator) return;
+    if (!currentOperator || startInFlightRef.current) return;
+    const otherActive = findOperatorActiveFault(faults, currentOperator, fault.id);
+    if (otherActive) {
+      setQrScanIntent(null);
+      showToast(
+        'error',
+        `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
+      );
+      return;
+    }
+    startInFlightRef.current = true;
     try {
-      const outcome = await startOrJoinFaultWithQr(fault, currentOperator);
+      const outcome = await startOrJoinFaultWithQr(fault, currentOperator, faults);
       setQrScanIntent(null);
       setSecondQrUnlockedFaultId(null);
+      setSelectedActiveFaultId(fault.id);
       setActiveTab('active');
       if (outcome === 'joined-helper') {
         showToast('success', `${fault.machine} arızasına Yardımcı olarak katıldınız.`);
@@ -507,10 +534,21 @@ export default function App() {
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Müdahale başlatılamadı.');
+    } finally {
+      startInFlightRef.current = false;
     }
   };
 
   const handleRequestFaultStart = (fault: FaultRecord) => {
+    if (!currentOperator || startInFlightRef.current) return;
+    const otherActive = findOperatorActiveFault(faults, currentOperator, fault.id);
+    if (otherActive) {
+      showToast(
+        'error',
+        `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
+      );
+      return;
+    }
     if (canBypassQr) {
       void executeStartFault(fault);
       return;
@@ -519,6 +557,7 @@ export default function App() {
   };
 
   const handleRequestSecondQr = (fault: FaultRecord) => {
+    setSelectedActiveFaultId(fault.id);
     if (canBypassQr || secondQrUnlockedFaultId === fault.id) {
       setSecondQrUnlockedFaultId(fault.id);
       setActiveTab('active');
@@ -555,6 +594,7 @@ export default function App() {
         logSettings,
       );
       setSecondQrUnlockedFaultId(null);
+      setSelectedActiveFaultId(null);
       setActiveTab('faults');
       showToast('success', 'Süre kaydedildi ve iş kilidiniz açıldı.');
     } catch (err) {
@@ -567,6 +607,7 @@ export default function App() {
     try {
       const { mins, logged } = await leaveFaultAsHelper(fault, currentOperator, logSettings);
       setSecondQrUnlockedFaultId(null);
+      setSelectedActiveFaultId(null);
       setActiveTab('faults');
       showToast(
         'success',
@@ -592,6 +633,7 @@ export default function App() {
       );
     setClosingFault(null);
     setSecondQrUnlockedFaultId(null);
+    setSelectedActiveFaultId(null);
     setActiveTab('faults');
     const helperSuffix =
       closedHelpersCount > 0 ? ` ve ${closedHelpersCount} yardımcı da kapatıldı.` : '.';
@@ -716,7 +758,7 @@ export default function App() {
       id: 'active',
       label: 'Aktif İş',
       icon: Wrench,
-      badge: activeFaultForCurrentOp ? 1 : 0,
+      badge: myActiveFaults.length > 0 ? myActiveFaults.length : activeFaultForCurrentOp ? 1 : 0,
     },
     {
       id: 'chat',

@@ -41,43 +41,55 @@ const PAUSE_OPTIONS: {
   key: PauseVariationKey;
   number: string;
   label: string;
-  description: string;
   icon: typeof AlertCircle;
+  textClass: string;
+  iconBoxClass: string;
+  rowClass: string;
 }[] = [
   {
     key: 'urgent',
     number: '2',
     label: 'Acil Başka Arızaya Gitti',
-    description: 'Çalışılan süre kaydedilir, arıza duraklatılır ve kilidiniz açılır.',
     icon: AlertCircle,
+    textClass: 'text-rose-400',
+    iconBoxClass: 'border-rose-500/40 bg-rose-500/15 text-rose-400',
+    rowClass: 'bg-rose-950/20 hover:bg-rose-950/35 active:bg-rose-950/45',
   },
   {
     key: 'part',
     number: '3',
     label: 'Yedek Parça Bekliyor',
-    description: 'Süre kaydedilir, parça bekleme sayacı başlar ve kilidiniz açılır.',
     icon: Package,
+    textClass: 'text-cyan-300',
+    iconBoxClass: 'border-cyan-400/40 bg-cyan-500/15 text-cyan-300',
+    rowClass: 'bg-cyan-950/20 hover:bg-cyan-950/35 active:bg-cyan-950/45',
   },
   {
     key: 'external',
     number: '4',
     label: 'Dış Servis Bekliyor',
-    description: 'İç müdahale süresi kaydedilir, dış servis bekleme sayacı başlar.',
     icon: Truck,
+    textClass: 'text-sky-400',
+    iconBoxClass: 'border-sky-400/40 bg-sky-500/15 text-sky-400',
+    rowClass: 'bg-sky-950/20 hover:bg-sky-950/35 active:bg-sky-950/45',
   },
   {
     key: 'shift',
     number: '5',
     label: 'Vardiya Bitti (Vardiya Devri)',
-    description: 'Süreniz işlenir, devir notu yazılır; sonraki vardiya QR ile devralır.',
     icon: RefreshCw,
+    textClass: 'text-violet-300',
+    iconBoxClass: 'border-violet-400/40 bg-violet-500/15 text-violet-300',
+    rowClass: 'bg-violet-950/20 hover:bg-violet-950/35 active:bg-violet-950/45',
   },
   {
     key: 'handover',
     number: '6',
     label: 'Arıza Devri (Başka Bakımcı / Branş)',
-    description: 'Farklı uzmanlık/branş gerektiğinde not yazıp çıkarsınız, kilidiniz açılır.',
     icon: ArrowRightLeft,
+    textClass: 'text-yellow-300',
+    iconBoxClass: 'border-yellow-400/40 bg-yellow-500/15 text-yellow-300',
+    rowClass: 'bg-yellow-950/20 hover:bg-yellow-950/35 active:bg-yellow-950/45',
   },
 ];
 
@@ -278,21 +290,16 @@ export function ActiveJobView({
           <button
             type="button"
             onClick={() => onOpenCloseSheet(activeFault, 'fault')}
-            className="flex min-h-[58px] w-full flex-col items-center justify-center rounded-xl bg-emerald-400 px-5 py-3 text-[#070A0D] transition-colors hover:bg-emerald-300 active:scale-[0.99]"
+            className="flex min-h-[64px] w-full items-center justify-center gap-2.5 rounded-xl bg-emerald-400 px-5 py-3.5 text-[#070A0D] transition-colors hover:bg-emerald-300 active:scale-[0.99]"
           >
-            <div className="flex items-center gap-2 text-base font-bold">
-              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-              <span>1. Arızayı Kapat</span>
-            </div>
-            {activeFault.helpers.length > 0 && (
-              <span className="mt-0.5 text-[11px] font-semibold text-emerald-950">
-                Aktif {activeFault.helpers.length} yardımcı operatör de otomatik kapatılır
-              </span>
-            )}
+            <CheckCircle2 className="h-6 w-6 shrink-0" aria-hidden="true" />
+            <span className="text-lg sm:text-xl font-extrabold tracking-tight">
+              1. Arızayı Kapat
+            </span>
           </button>
 
           <div className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A] divide-y divide-white/10">
-            <div className="px-4 py-3 font-mono text-[11px] tracking-[0.06em] text-zinc-400">
+            <div className="px-4 py-3 font-mono text-[11px] font-semibold tracking-[0.06em] text-zinc-400">
               DİĞER MÜDAHALE SEÇENEKLERİ · SÜRE KAYDEDİLİR
             </div>
             {PAUSE_OPTIONS.map((opt) => {
@@ -305,16 +312,15 @@ export function ActiveJobView({
                     setPendingVariation(opt.key);
                     setVariationNote('');
                   }}
-                  className="flex min-h-[60px] w-full items-center gap-3.5 px-4 py-3 text-left transition-colors hover:bg-white/5 active:bg-white/10"
+                  className={`flex min-h-[62px] w-full items-center gap-3.5 px-4 py-3.5 text-left transition-colors ${opt.rowClass}`}
                 >
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0D1013] text-[#22D3EE]">
+                  <div
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${opt.iconBoxClass}`}
+                  >
                     <Icon className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-semibold text-white">
-                      {opt.number}. {opt.label}
-                    </div>
-                    <div className="mt-0.5 text-xs text-zinc-400">{opt.description}</div>
+                  <div className={`min-w-0 flex-1 text-base sm:text-[17px] font-bold leading-snug ${opt.textClass}`}>
+                    {opt.number}. {opt.label}
                   </div>
                 </button>
               );
@@ -323,18 +329,13 @@ export function ActiveJobView({
             <button
               type="button"
               onClick={() => onOpenCloseSheet(activeFault, 'planned')}
-              className="flex min-h-[60px] w-full items-center gap-3.5 bg-[#1B140C]/80 px-4 py-3 text-left transition-colors hover:bg-[#241B10] active:bg-[#2B2012]"
+              className="flex min-h-[62px] w-full items-center gap-3.5 bg-[#1B140C]/90 px-4 py-3.5 text-left transition-colors hover:bg-[#261C10] active:bg-[#302313]"
             >
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#FFA500]/35 bg-[#0D1013] text-[#FFA500]">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#FFA500]/45 bg-[#FFA500]/15 text-[#FFA500]">
                 <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
               </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-[#FFA500]">
-                  7. Planlı Bakım Kapat
-                </div>
-                <div className="mt-0.5 text-xs text-zinc-300">
-                  Arıza ve duruş nedeni otomatik “PLANLI BAKIM” olarak işlenir, düzenleme yapmadan onaylayıp kapatılır.
-                </div>
+              <div className="min-w-0 flex-1 text-base sm:text-[17px] font-bold leading-snug text-[#FFA500]">
+                7. Planlı Bakım Kapat
               </div>
             </button>
           </div>
@@ -362,8 +363,9 @@ export function ActiveJobView({
         >
           <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-white/10 bg-[#14171A] p-5 pb-safe-sheet shadow-2xl sm:rounded-2xl sm:pb-6">
             <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-zinc-700 sm:hidden" />
-            <h3 className="text-base font-bold text-white">{pendingMeta.label}</h3>
-            <p className="mt-1 text-xs text-zinc-400">{pendingMeta.description}</p>
+            <h3 className={`text-lg font-bold ${pendingMeta.textClass}`}>
+              {pendingMeta.number}. {pendingMeta.label}
+            </h3>
 
             <div className="mt-4">
               <label

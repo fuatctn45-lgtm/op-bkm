@@ -14,7 +14,12 @@ import {
 import { useMemo, useState } from 'react';
 import { formatTrDuration } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
-import { diffMinutes, isFaultFromToday, sameOperatorName } from '../../lib/maintenanceService';
+import {
+  diffMinutes,
+  findOperatorActiveFault,
+  isFaultFromToday,
+  sameOperatorName,
+} from '../../lib/maintenanceService';
 import type { FaultRecord, MaintenanceOperator } from '../../types/app';
 
 interface LiveFaultBoardProps {
@@ -126,11 +131,11 @@ export function LiveFaultBoard({
 
   const renderFaultCard = (fault: FaultRecord) => {
     const isMyActiveJob =
-      currentOperator.activeFaultId === fault.id ||
-      sameOperatorName(fault.assignedTo, currentOperator.name) ||
-      fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+      fault.status === 'Müdahalede' &&
+      (sameOperatorName(fault.assignedTo, currentOperator.name) ||
+        fault.helpers.some((h) => sameOperatorName(h, currentOperator.name)));
     const isLockedElsewhere =
-      currentOperator.activeFaultId !== null && currentOperator.activeFaultId !== fault.id;
+      !isMyActiveJob && Boolean(findOperatorActiveFault(faults, currentOperator, fault.id));
     const isSomeoneElseWorking =
       fault.status === 'Müdahalede' &&
       fault.assignedTo !== null &&
@@ -496,11 +501,11 @@ export function LiveFaultBoard({
 
   const renderOlderFaultRow = (fault: FaultRecord) => {
     const isMyActiveJob =
-      currentOperator.activeFaultId === fault.id ||
-      sameOperatorName(fault.assignedTo, currentOperator.name) ||
-      fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+      fault.status === 'Müdahalede' &&
+      (sameOperatorName(fault.assignedTo, currentOperator.name) ||
+        fault.helpers.some((h) => sameOperatorName(h, currentOperator.name)));
     const isLockedElsewhere =
-      currentOperator.activeFaultId !== null && currentOperator.activeFaultId !== fault.id;
+      !isMyActiveJob && Boolean(findOperatorActiveFault(faults, currentOperator, fault.id));
     const isSomeoneElseWorking =
       fault.status === 'Müdahalede' &&
       fault.assignedTo !== null &&
@@ -712,23 +717,43 @@ export function LiveFaultBoard({
           {(
             [
               { id: 'all', label: `Tümü (${faults.length})` },
-              { id: 'assigned', label: `Bana (${assignedCount})` },
+              { id: 'assigned', label: `Görevlerim (${assignedCount})` },
               { id: 'waiting', label: `Bekleyen (${waitingCount})` },
             ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setFilterMode(item.id)}
-              className={`min-h-[42px] rounded-lg px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold transition-colors truncate ${
-                filterMode === item.id
-                  ? 'bg-[#22D3EE] text-[#070A0D]'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+          ).map((item) => {
+            const isActive = filterMode === item.id;
+            const hasAssignedAlert = item.id === 'assigned' && assignedCount > 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setFilterMode(item.id)}
+                className={`relative flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-1.5 sm:px-3 text-[11px] sm:text-xs font-semibold transition-colors ${
+                  isActive
+                    ? 'bg-[#22D3EE] text-[#070A0D]'
+                    : hasAssignedAlert
+                      ? 'animate-pulse border border-amber-400/80 bg-amber-500/25 font-bold text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.45)] hover:bg-amber-500/35'
+                      : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {hasAssignedAlert && (
+                  <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                    <span
+                      className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${
+                        isActive ? 'bg-[#070A0D]' : 'bg-amber-300'
+                      }`}
+                    />
+                    <span
+                      className={`relative inline-flex h-2 w-2 rounded-full ${
+                        isActive ? 'bg-[#070A0D]' : 'bg-amber-400'
+                      }`}
+                    />
+                  </span>
+                )}
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
