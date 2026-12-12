@@ -818,22 +818,11 @@ export async function startOrJoinFaultWithQr(
       ...fault.helperJoinedAt,
       [operator.name]: now.toISOString(),
     };
-    const nextInterventions: InterventionEntry[] = [
-      ...fault.interventions,
-      {
-        operator: operator.name,
-        role: 'Yardımcı',
-        action: 'YARDIMCI OLDU',
-        minutes: 0,
-        startedAt: now.toISOString(),
-      },
-    ];
 
     try {
       await updateDoc(doc(db, 'arizalar', fault.id), {
         helpers: nextHelpers,
         helperJoinedAt: nextHelperJoinedAt,
-        interventions: nextInterventions,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -863,22 +852,6 @@ export async function startOrJoinFaultWithQr(
     return w;
   });
 
-  const nextInterventions = isResuming
-    ? [
-        ...fault.interventions,
-        {
-          operator: operator.name,
-          role: 'Ana Operatör' as const,
-          action:
-            fault.interventions.some((i) => i.operator === operator.name)
-              ? 'ARIZAYA GERİ DÖNDÜ'
-              : 'ANA BAKIMCI OLARAK DEVRALDI',
-          minutes: 0,
-          startedAt: now.toISOString(),
-        },
-      ]
-    : fault.interventions;
-
   const responseMinutes =
     fault.responseMinutes !== null
       ? fault.responseMinutes
@@ -893,7 +866,6 @@ export async function startOrJoinFaultWithQr(
       startedAt: fault.startedAt ?? serverTimestamp(),
       activeStartedAt: serverTimestamp(),
       waitingLogs: closedWaitingLogs,
-      interventions: nextInterventions,
       responseMinutes,
       updatedAt: serverTimestamp(),
     });
@@ -920,12 +892,13 @@ export async function leaveFaultAsHelper(
   const joinedStr = fault.helperJoinedAt[operator.name];
   const joinedAt = toDateOrNull(joinedStr) ?? fault.activeStartedAt ?? now;
   const mins = diffMinutes(joinedAt, now);
-  const shouldLog = meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes);
+  const shouldLog =
+    mins > 0 && meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes);
 
   const entry: InterventionEntry = {
     operator: operator.name,
     role: 'Yardımcı',
-    action: 'YARDIMDAN AYRILDI',
+    action: 'YARDIMCI OLDU',
     minutes: mins,
     startedAt: joinedAt.toISOString(),
     endedAt: now.toISOString(),
@@ -1019,8 +992,9 @@ export async function applyFaultPauseVariation(
   const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? now;
   const primaryMins = diffMinutes(primaryStart, now);
 
-  const newEntries: InterventionEntry[] = [
-    {
+  const newEntries: InterventionEntry[] = [];
+  if (primaryMins > 0) {
+    newEntries.push({
       operator: operator.name,
       role: 'Ana Operatör',
       action: meta.actionText,
@@ -1028,22 +1002,22 @@ export async function applyFaultPauseVariation(
       startedAt: primaryStart.toISOString(),
       endedAt: now.toISOString(),
       ...(note?.trim() ? { note: note.trim() } : {}),
-    },
-  ];
+    });
+  }
 
-  // Also cleanly close & unlock any active helpers; skip logging helpers under helperMinLogMinutes
+  // Also cleanly close & unlock any active helpers; skip logging helpers under helperMinLogMinutes or 0 dk
   let baseInterventions = [...fault.interventions];
   for (const helperName of fault.helpers) {
     const joinedAt = toDateOrNull(fault.helperJoinedAt[helperName]) ?? primaryStart;
-    if (!meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
+    const helperMins = diffMinutes(joinedAt, now);
+    if (helperMins <= 0 || !meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
       baseInterventions = stripLastHelperJoinMarker(baseInterventions, helperName);
       continue;
     }
-    const helperMins = diffMinutes(joinedAt, now);
     newEntries.push({
       operator: helperName,
       role: 'Yardımcı',
-      action: 'YARDIMDAN AYRILDI',
+      action: 'YARDIMCI OLDU',
       minutes: helperMins,
       startedAt: joinedAt.toISOString(),
       endedAt: now.toISOString(),
@@ -1168,21 +1142,21 @@ export function buildClosingEntriesPreview(
     },
   ];
 
-  // Auto-close every active helper when primary operator closes; skip logging helpers under helperMinLogMinutes
+  // Auto-close every active helper when primary operator closes; skip logging helpers under helperMinLogMinutes or 0 dk
   let baseInterventions = [...fault.interventions];
   const skippedHelpers: string[] = [];
   for (const helperName of fault.helpers) {
     const joinedAt = toDateOrNull(fault.helperJoinedAt[helperName]) ?? primaryStart;
-    if (!meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
+    const helperMins = diffMinutes(joinedAt, now);
+    if (helperMins <= 0 || !meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
       baseInterventions = stripLastHelperJoinMarker(baseInterventions, helperName);
       skippedHelpers.push(helperName);
       continue;
     }
-    const helperMins = diffMinutes(joinedAt, now);
     closingEntries.push({
       operator: helperName,
       role: 'Yardımcı',
-      action: 'YARDIMI TAMAMLADI',
+      action: 'YARDIMCI OLDU',
       minutes: helperMins,
       startedAt: joinedAt.toISOString(),
       endedAt: now.toISOString(),

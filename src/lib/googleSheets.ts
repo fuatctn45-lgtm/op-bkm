@@ -127,13 +127,74 @@ export function formatTrDuration(totalMinutes: number): string {
   return rem === 0 ? `${hours} saat` : `${hours} saat ${rem} dk`;
 }
 
+const ENTRY_ONLY_LOG_ACTIONS = new Set([
+  'ARIZAYA GERİ DÖNDÜ',
+  'ANA BAKIMCI OLARAK DEVRALDI',
+]);
+
 export function buildBakimLoguText(interventions: InterventionEntry[]): string {
-  return interventions
-    .map((entry) => {
-      const upperName = entry.operator.toLocaleUpperCase('tr-TR');
-      const upperAction = entry.action.toLocaleUpperCase('tr-TR');
-      const mins = Math.max(0, Math.round(entry.minutes));
-      return `${upperName} - ${upperAction} (${mins} dk)`;
+  const byOperator = new Map<
+    string,
+    {
+      name: string;
+      totalMinutes: number;
+      closedFault: boolean;
+      wasPrimary: boolean;
+      lastPrimaryAction: string;
+    }
+  >();
+
+  for (const entry of interventions) {
+    const upperName = entry.operator
+      .trim()
+      .toLocaleUpperCase('tr-TR')
+      .replace(/\s+/g, ' ');
+    if (!upperName) continue;
+
+    const upperAction = entry.action.trim().toLocaleUpperCase('tr-TR');
+    const mins = Math.max(0, Math.round(entry.minutes));
+
+    // Skip pure entry/join markers that do not represent completed work duration
+    if (ENTRY_ONLY_LOG_ACTIONS.has(upperAction)) continue;
+    if (upperAction === 'YARDIMCI OLDU' && mins === 0 && !entry.endedAt) continue;
+
+    const existing = byOperator.get(upperName) ?? {
+      name: upperName,
+      totalMinutes: 0,
+      closedFault: false,
+      wasPrimary: false,
+      lastPrimaryAction: 'MÜDAHALE ETTİ',
+    };
+
+    existing.totalMinutes += mins;
+
+    if (upperAction === 'ARIZAYI KAPATTI') {
+      existing.closedFault = true;
+      existing.wasPrimary = true;
+    } else if (entry.role === 'Ana Operatör') {
+      existing.wasPrimary = true;
+      if (upperAction) {
+        existing.lastPrimaryAction = upperAction;
+      }
+    }
+
+    byOperator.set(upperName, existing);
+  }
+
+  return Array.from(byOperator.values())
+    .filter((item) => item.closedFault || item.totalMinutes > 0)
+    .sort((a, b) => {
+      if (a.closedFault !== b.closedFault) return a.closedFault ? -1 : 1;
+      if (a.wasPrimary !== b.wasPrimary) return a.wasPrimary ? -1 : 1;
+      return b.totalMinutes - a.totalMinutes;
+    })
+    .map((item) => {
+      const actionLabel = item.closedFault
+        ? 'ARIZAYI KAPATTI'
+        : item.wasPrimary
+          ? item.lastPrimaryAction
+          : 'YARDIMCI OLDU';
+      return `${item.name} - ${actionLabel} (${item.totalMinutes} dk)`;
     })
     .join('\n');
 }

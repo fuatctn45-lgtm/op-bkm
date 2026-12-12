@@ -342,17 +342,21 @@ export function ActiveJobView({
         </section>
       )}
 
-      {/* Existing BAKIM LOGU History */}
-      {activeFault.interventions.length > 0 && (
-        <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
-          <div className="font-mono text-[11px] font-semibold tracking-[0.06em] text-zinc-400">
-            ÖNCEKİ MÜDAHALE LOGLARI (BAKIM LOGU)
-          </div>
-          <pre className="mt-2 whitespace-pre-wrap font-mono text-xs leading-relaxed text-zinc-200">
-            {buildBakimLoguText(activeFault.interventions)}
-          </pre>
-        </section>
-      )}
+      {/* Existing BAKIM LOGU History (only duration-based summary entries) */}
+      {(() => {
+        const previousLogText = buildBakimLoguText(activeFault.interventions);
+        if (!previousLogText) return null;
+        return (
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
+            <div className="font-mono text-[11px] font-semibold tracking-[0.06em] text-zinc-400">
+              ÖNCEKİ MÜDAHALE LOGLARI (BAKIM LOGU)
+            </div>
+            <pre className="mt-2 whitespace-pre-wrap font-mono text-xs leading-relaxed text-zinc-200">
+              {previousLogText}
+            </pre>
+          </section>
+        );
+      })()}
 
       {/* Pause / Handover Confirmation Bottom Sheet */}
       {pendingMeta && (
