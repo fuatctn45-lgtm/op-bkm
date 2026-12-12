@@ -383,29 +383,33 @@ export function DailyLogsView({
                   return (
                     <div
                       key={fullKey}
-                      className={`overflow-hidden rounded-2xl border shadow-lg ${groupTheme.cardClass}`}
+                      className={`overflow-hidden rounded-none border shadow-lg ${groupTheme.cardClass}`}
                     >
                       <button
                         type="button"
                         aria-expanded="true"
                         onClick={() => setOpenGroupKey(null)}
-                        className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left ${groupTheme.headerBgClass}`}
+                        className={`flex min-h-[46px] w-full items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <ChevronDown className="h-5 w-5 shrink-0 text-white" aria-hidden="true" />
-                          <span
-                            className={`inline-block h-3 w-3 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ChevronDown
+                            className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
                             aria-hidden="true"
                           />
                           <span
-                            className={`truncate font-mono text-sm font-extrabold tracking-[0.05em] ${groupTheme.accentTextClass}`}
+                            className={`truncate font-sans text-base sm:text-lg font-black tracking-tight ${groupTheme.headerTextClass}`}
                           >
                             {jobTypeKey}
                           </span>
                         </div>
-                        <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-white">
-                          {list.length} kayıt
-                        </span>
+                        <div className={`flex shrink-0 items-baseline gap-1 ${groupTheme.headerTextClass}`}>
+                          <span className="font-mono text-2xl font-black leading-none tabular-nums">
+                            {list.length}
+                          </span>
+                          <span className="text-[11px] font-extrabold uppercase tracking-tight">
+                            kayıt
+                          </span>
+                        </div>
                       </button>
 
                       <div className="divide-y divide-white/10 border-t border-white/15">
@@ -503,9 +507,9 @@ export function DailyLogsView({
                   );
                 })()}
 
-                {/* Remaining job-type rows (shrunk when one is focused, normal otherwise) */}
+                {/* Remaining job-type rows (shrunk when one is focused, slim square otherwise) */}
                 {remainingEntries.length > 0 && (
-                  <div className={focusedEntry ? 'space-y-1.5 pt-1' : 'space-y-2'}>
+                  <div className={focusedEntry ? 'space-y-1 pt-1' : 'space-y-1.5'}>
                     {remainingEntries.map(([jobTypeKey, list]) => {
                       const groupTheme = getJobTypeCardTheme(jobTypeKey);
                       const fullKey = `${shiftName}::${jobTypeKey}`;
@@ -517,21 +521,22 @@ export function DailyLogsView({
                             type="button"
                             aria-expanded="false"
                             onClick={() => setOpenGroupKey(fullKey)}
-                            className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg border border-white/10 px-3 py-1.5 text-left opacity-75 transition-all hover:border-white/20 hover:opacity-100 ${groupTheme.headerBgClass}`}
+                            className={`flex min-h-[34px] w-full items-center justify-between gap-2 rounded-none px-2.5 py-1 text-left transition-colors ${groupTheme.headerBgClass}`}
                           >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
-                              <span
-                                className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <ChevronRight
+                                className={`h-3.5 w-3.5 shrink-0 ${groupTheme.headerMutedClass}`}
                                 aria-hidden="true"
                               />
                               <span
-                                className={`truncate font-mono text-[11px] font-semibold tracking-[0.05em] ${groupTheme.accentTextClass}`}
+                                className={`truncate font-sans text-xs sm:text-[13px] font-extrabold tracking-tight ${groupTheme.headerTextClass}`}
                               >
                                 {jobTypeKey}
                               </span>
                             </div>
-                            <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-zinc-400">
+                            <span
+                              className={`shrink-0 font-mono text-base font-black leading-none tabular-nums ${groupTheme.headerTextClass}`}
+                            >
                               {list.length}
                             </span>
                           </button>
@@ -541,29 +546,33 @@ export function DailyLogsView({
                       return (
                         <div
                           key={fullKey}
-                          className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A]"
+                          className="overflow-hidden rounded-none"
                         >
                           <button
                             type="button"
                             aria-expanded="false"
                             onClick={() => setOpenGroupKey(fullKey)}
-                            className={`flex min-h-[50px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                            className={`flex min-h-[42px] w-full items-center justify-between gap-2.5 px-3 py-1.5 text-left transition-colors ${groupTheme.headerBgClass}`}
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
-                              <span
-                                className={`inline-block h-2.5 w-2.5 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <ChevronRight
+                                className={`h-4 w-4 shrink-0 ${groupTheme.headerMutedClass}`}
                                 aria-hidden="true"
                               />
                               <span
-                                className={`truncate font-mono text-xs sm:text-sm font-bold tracking-[0.06em] ${groupTheme.accentTextClass}`}
+                                className={`truncate font-sans text-[15px] sm:text-base font-black tracking-tight ${groupTheme.headerTextClass}`}
                               >
                                 {jobTypeKey}
                               </span>
                             </div>
-                            <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-zinc-300">
-                              {list.length} kayıt
-                            </span>
+                            <div className={`flex shrink-0 items-baseline gap-1 ${groupTheme.headerTextClass}`}>
+                              <span className="font-mono text-xl sm:text-2xl font-black leading-none tabular-nums">
+                                {list.length}
+                              </span>
+                              <span className="text-[11px] font-extrabold uppercase tracking-tight">
+                                kayıt
+                              </span>
+                            </div>
                           </button>
                         </div>
                       );

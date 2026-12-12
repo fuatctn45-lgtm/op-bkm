@@ -1,6 +1,8 @@
 export interface JobTypeCardTheme {
   cardClass: string;
   headerBgClass: string;
+  headerTextClass: string;
+  headerMutedClass: string;
   rowBgClass: string;
   squareClass: string;
   accentTextClass: string;
@@ -34,11 +36,13 @@ const DARK_BASE_COMMON = {
 export function getJobTypeCardTheme(jobType: string | null | undefined): JobTypeCardTheme {
   const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
 
-  // ELEKTRİK ARIZA -> #FFFF00
+  // ELEKTRİK ARIZA -> Solid #FFFF00
   if (norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK')) {
     return {
-      cardClass: 'bg-[#17170D] border-[#FFFF00]/45 text-white',
-      headerBgClass: 'bg-[#1C1B0E] text-white',
+      cardClass: 'bg-[#17170D] border-[#FFFF00] text-white',
+      headerBgClass: 'bg-[#FFFF00] hover:bg-[#F2F200] text-[#070A0D]',
+      headerTextClass: 'text-[#070A0D]',
+      headerMutedClass: 'text-[#070A0D]/80',
       rowBgClass: 'bg-[#17170D] hover:bg-[#1E1D10] text-white',
       squareClass: 'bg-[#FFFF00]',
       accentTextClass: 'text-[#FFFF00]',
@@ -48,11 +52,13 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     };
   }
 
-  // MEKANİK ARIZA -> #00FFFF
+  // MEKANİK ARIZA -> Solid #00FFFF
   if (norm.includes('MEKANİK') || norm.includes('MEKANIK')) {
     return {
-      cardClass: 'bg-[#0D1719] border-[#00FFFF]/40 text-white',
-      headerBgClass: 'bg-[#0F1D20] text-white',
+      cardClass: 'bg-[#0D1719] border-[#00FFFF] text-white',
+      headerBgClass: 'bg-[#00FFFF] hover:bg-[#00EBEB] text-[#070A0D]',
+      headerTextClass: 'text-[#070A0D]',
+      headerMutedClass: 'text-[#070A0D]/80',
       rowBgClass: 'bg-[#0D1719] hover:bg-[#122124] text-white',
       squareClass: 'bg-[#00FFFF]',
       accentTextClass: 'text-[#00FFFF]',
@@ -62,7 +68,7 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     };
   }
 
-  // İŞ GÜVENLİĞİ !!! / İSG -> #FF0000
+  // İŞ GÜVENLİĞİ !!! / İSG -> Solid #FF0000
   if (
     norm.includes('GÜVENL') ||
     norm.includes('GUVENL') ||
@@ -70,8 +76,10 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     norm.includes('ISG')
   ) {
     return {
-      cardClass: 'bg-[#1D0D0F] border-[#FF0000]/55 text-white',
-      headerBgClass: 'bg-[#261013] text-white',
+      cardClass: 'bg-[#1D0D0F] border-[#FF0000] text-white',
+      headerBgClass: 'bg-[#FF0000] hover:bg-[#E60000] text-white',
+      headerTextClass: 'text-white',
+      headerMutedClass: 'text-white/90',
       rowBgClass: 'bg-[#1D0D0F] hover:bg-[#271114] text-white',
       squareClass: 'bg-[#FF0000]',
       accentTextClass: 'text-[#FF4D4D]',
@@ -81,11 +89,13 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     };
   }
 
-  // PLANLI BAKIM KODU -> #FFA500
+  // PLANLI BAKIM KODU -> Solid #FFA500
   if (norm.includes('PLANLI')) {
     return {
-      cardClass: 'bg-[#1B140C] border-[#FFA500]/45 text-white',
-      headerBgClass: 'bg-[#22190E] text-white',
+      cardClass: 'bg-[#1B140C] border-[#FFA500] text-white',
+      headerBgClass: 'bg-[#FFA500] hover:bg-[#F09B00] text-[#070A0D]',
+      headerTextClass: 'text-[#070A0D]',
+      headerMutedClass: 'text-[#070A0D]/80',
       rowBgClass: 'bg-[#1B140C] hover:bg-[#241B10] text-white',
       squareClass: 'bg-[#FFA500]',
       accentTextClass: 'text-[#FFA500]',
@@ -95,11 +105,13 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     };
   }
 
-  // TEKRAR EDEN ARIZA !!!! -> #FF91FF
+  // TEKRAR EDEN ARIZA !!!! -> Solid #FF91FF
   if (norm.includes('TEKRAR') || norm.includes('EKRAR')) {
     return {
-      cardClass: 'bg-[#1A101A] border-[#FF91FF]/45 text-white',
-      headerBgClass: 'bg-[#211321] text-white',
+      cardClass: 'bg-[#1A101A] border-[#FF91FF] text-white',
+      headerBgClass: 'bg-[#FF91FF] hover:bg-[#F580F5] text-[#070A0D]',
+      headerTextClass: 'text-[#070A0D]',
+      headerMutedClass: 'text-[#070A0D]/80',
       rowBgClass: 'bg-[#1A101A] hover:bg-[#241624] text-white',
       squareClass: 'bg-[#FF91FF]',
       accentTextClass: 'text-[#FF91FF]',
@@ -109,11 +121,13 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     };
   }
 
-  // BAKIM HAKKINDA -> #E8E8E8
+  // BAKIM HAKKINDA -> Solid #E8E8E8
   if (norm.includes('HAKKINDA') || norm.includes('BAKIM HAK')) {
     return {
-      cardClass: 'bg-[#17191C] border-[#E8E8E8]/30 text-white',
-      headerBgClass: 'bg-[#1E2125] text-white',
+      cardClass: 'bg-[#17191C] border-[#E8E8E8] text-white',
+      headerBgClass: 'bg-[#E8E8E8] hover:bg-white text-[#070A0D]',
+      headerTextClass: 'text-[#070A0D]',
+      headerMutedClass: 'text-[#070A0D]/80',
       rowBgClass: 'bg-[#17191C] hover:bg-[#202328] text-white',
       squareClass: 'bg-[#E8E8E8]',
       accentTextClass: 'text-[#E8E8E8]',
@@ -123,10 +137,12 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     };
   }
 
-  // Default obsidian dark card with signature #22D3EE cyan accent
+  // Default solid cyan accent header with obsidian dark child rows
   return {
-    cardClass: 'bg-[#14171A] border-white/10 text-white',
-    headerBgClass: 'bg-[#181C20] text-white',
+    cardClass: 'bg-[#14171A] border-[#22D3EE] text-white',
+    headerBgClass: 'bg-[#22D3EE] hover:bg-[#1EC4DE] text-[#070A0D]',
+    headerTextClass: 'text-[#070A0D]',
+    headerMutedClass: 'text-[#070A0D]/80',
     rowBgClass: 'bg-[#14171A] hover:bg-[#191D21] text-white',
     squareClass: 'bg-[#22D3EE]',
     accentTextClass: 'text-[#22D3EE]',
