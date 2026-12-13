@@ -5,7 +5,6 @@ import {
   Camera,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -56,6 +55,7 @@ import type {
   ReferenceLists,
   TeamMessage,
 } from '../../types/app';
+import { JobTypeIcon } from './JobTypeIcon';
 import { QrScannerModal } from './QrScannerModal';
 
 interface AdminPanelViewProps {
@@ -585,102 +585,64 @@ export function AdminPanelView({
               <div className="rounded-2xl border border-dashed border-white/15 bg-[#14171A] py-8 text-center text-xs text-zinc-400">
                 Şu an kapatılmamış arıza bulunmuyor.
               </div>
-            ) : (
-              <div className="space-y-3">
-                {groupedAssignFaults.map(([jobTypeKey, groupFaults]) => {
-                  const groupTheme = getJobTypeCardTheme(jobTypeKey);
-                  const isOpen = openAssignGroup === jobTypeKey;
-                  const unassignedCount = groupFaults.filter(
-                    (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
-                  ).length;
-                  const assignedCount = groupFaults.length - unassignedCount;
+            ) : (() => {
+              const focusedAssignEntry = openAssignGroup
+                ? groupedAssignFaults.find(([key]) => key === openAssignGroup) ?? null
+                : null;
+              const remainingAssignEntries = focusedAssignEntry
+                ? groupedAssignFaults.filter(([key]) => key !== focusedAssignEntry[0])
+                : groupedAssignFaults;
 
-                  if (!isOpen) {
+              return (
+                <div className="space-y-3.5">
+                  {focusedAssignEntry && (() => {
+                    const [jobTypeKey, groupFaults] = focusedAssignEntry;
+                    const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                    const unassignedCount = groupFaults.filter(
+                      (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
+                    ).length;
+                    const assignedCount = groupFaults.length - unassignedCount;
+
                     return (
-                      <button
-                        key={`assign-grp-${jobTypeKey}`}
-                        type="button"
-                        aria-expanded="false"
-                        onClick={() => setOpenAssignGroup(jobTypeKey)}
-                        className="group flex w-full items-stretch gap-2.5 text-left"
+                      <div
+                        key={`assign-grp-open-${jobTypeKey}`}
+                        className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
                       >
-                        <div
-                          className={`flex min-h-[58px] sm:min-h-[64px] min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl px-4 py-2.5 shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass}`}
+                        <button
+                          type="button"
+                          aria-expanded="true"
+                          onClick={() => setOpenAssignGroup(null)}
+                          className={`flex min-h-[46px] sm:min-h-[50px] w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <ChevronRight
-                              className={`h-5 w-5 shrink-0 ${groupTheme.headerMutedClass}`}
+                            <ChevronDown
+                              className={`h-4 w-4 shrink-0 ${groupTheme.headerTextClass}`}
                               aria-hidden="true"
                             />
                             <span
-                              className={`truncate font-sans text-lg sm:text-xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                              className={`truncate font-sans text-[15px] sm:text-base font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                             >
                               {jobTypeKey}
                             </span>
                           </div>
-                          {assignedCount > 0 && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#070A0D]/85 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-200 tabular-nums">
-                              {assignedCount} atandı
-                            </span>
-                          )}
-                        </div>
-
-                        <div
-                          className={`flex min-h-[58px] sm:min-h-[64px] min-w-[78px] sm:min-w-[88px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 px-2.5 py-1.5 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass}`}
-                        >
-                          <span
-                            className={`font-mono text-2xl sm:text-[28px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
-                          >
-                            {groupFaults.length}
-                          </span>
-                          <span className="mt-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
-                            arıza
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  }
-
-                  return (
-                    <div
-                      key={`assign-grp-open-${jobTypeKey}`}
-                      className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
-                    >
-                      <button
-                        type="button"
-                        aria-expanded="true"
-                        onClick={() => setOpenAssignGroup(null)}
-                        className={`flex min-h-[58px] sm:min-h-[64px] w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <ChevronDown
-                            className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
-                            aria-hidden="true"
-                          />
-                          <span
-                            className={`truncate font-sans text-lg sm:text-xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
-                          >
-                            {jobTypeKey}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          {assignedCount > 0 && (
-                            <span className="inline-flex items-center rounded-xl bg-[#070A0D]/85 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-200 tabular-nums">
-                              {assignedCount} atandı
-                            </span>
-                          )}
-                          <div className="flex min-w-[70px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2.5 py-1">
-                            <span
-                              className={`font-mono text-2xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
-                            >
-                              {groupFaults.length}
-                            </span>
-                            <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                              arıza
-                            </span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {assignedCount > 0 && (
+                              <span className="inline-flex items-center rounded-xl bg-[#070A0D]/85 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-200 tabular-nums">
+                                {assignedCount} atandı
+                              </span>
+                            )}
+                            <div className="flex min-w-[60px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2 py-1">
+                              <span
+                                className={`font-mono text-lg font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                              >
+                                {groupFaults.length}
+                              </span>
+                              <span className="mt-0.5 text-[8px] font-extrabold uppercase tracking-wider text-zinc-300">
+                                arıza
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
 
                       <div className="divide-y divide-white/10 border-t border-black/25">
                         {groupFaults.map((fault) => {
@@ -828,11 +790,91 @@ export function AdminPanelView({
                           );
                         })}
                       </div>
+                      </div>
+                    );
+                  })()}
+
+                  {remainingAssignEntries.length > 0 && (
+                    <div className={focusedAssignEntry ? 'border-t border-white/10 pt-3 space-y-2' : ''}>
+                      {focusedAssignEntry && (
+                        <div className="px-0.5 font-mono text-[11px] font-semibold tracking-[0.08em] text-zinc-400">
+                          DİĞER İŞ TÜRLERİ
+                        </div>
+                      )}
+                      <div
+                        className={
+                          focusedAssignEntry
+                            ? 'grid grid-cols-2 gap-1.5 sm:grid-cols-3'
+                            : 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5'
+                        }
+                      >
+                        {remainingAssignEntries.map(([jobTypeKey, groupFaults]) => {
+                          const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                          const unassignedCount = groupFaults.filter(
+                            (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
+                          ).length;
+                          const assignedCount = groupFaults.length - unassignedCount;
+
+                          return (
+                            <button
+                              key={`assign-grp-${jobTypeKey}`}
+                              type="button"
+                              aria-expanded="false"
+                              onClick={() => setOpenAssignGroup(jobTypeKey)}
+                              className={`flex flex-col justify-between text-left shadow-md transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
+                                focusedAssignEntry
+                                  ? 'min-h-[72px] rounded-lg p-2.5'
+                                  : 'min-h-[112px] sm:min-h-[128px] rounded-xl p-3.5 sm:p-4'
+                              }`}
+                            >
+                              <div className="flex w-full items-start justify-between gap-1.5">
+                                <JobTypeIcon
+                                  jobType={jobTypeKey}
+                                  className={`shrink-0 ${groupTheme.headerTextClass} ${
+                                    focusedAssignEntry ? 'h-5 w-5' : 'h-7 w-7 sm:h-8 sm:w-8'
+                                  }`}
+                                />
+                                <div className="flex flex-col items-end gap-1">
+                                  <div className="flex items-baseline gap-1 rounded-lg bg-[#070A0D]/90 px-2 py-0.5 shadow-sm">
+                                    <span
+                                      className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
+                                        focusedAssignEntry ? 'text-sm' : 'text-xl sm:text-2xl'
+                                      }`}
+                                    >
+                                      {groupFaults.length}
+                                    </span>
+                                    {!focusedAssignEntry && (
+                                      <span className="text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
+                                        arıza
+                                      </span>
+                                    )}
+                                  </div>
+                                  {assignedCount > 0 && !focusedAssignEntry && (
+                                    <span className="rounded-md bg-[#070A0D]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold text-zinc-200 tabular-nums">
+                                      {assignedCount} atandı
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <span
+                                className={`mt-2.5 block line-clamp-2 font-sans uppercase leading-tight tracking-tight ${groupTheme.headerTextClass} ${
+                                  focusedAssignEntry
+                                    ? 'text-xs font-extrabold'
+                                    : 'text-[13px] sm:text-[15px] font-extrabold'
+                                }`}
+                              >
+                                {jobTypeKey}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  )}
+                </div>
+              );
+            })()}
           </section>
         </div>
       )}

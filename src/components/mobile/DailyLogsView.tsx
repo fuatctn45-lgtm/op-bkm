@@ -1,7 +1,6 @@
 import {
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   ClipboardList,
   Clock,
   PauseCircle,
@@ -19,6 +18,7 @@ import type {
   MaintenanceOperator,
   PerformanceLogRecord,
 } from '../../types/app';
+import { JobTypeIcon } from './JobTypeIcon';
 
 interface DailyLogsViewProps {
   currentOperator: MaintenanceOperator;
@@ -390,26 +390,26 @@ export function DailyLogsView({
                         type="button"
                         aria-expanded="true"
                         onClick={() => setOpenGroupKey(null)}
-                        className={`flex min-h-[64px] sm:min-h-[70px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                        className={`flex min-h-[46px] sm:min-h-[50px] w-full items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
                           <ChevronDown
-                            className={`h-6 w-6 shrink-0 ${groupTheme.headerTextClass}`}
+                            className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
                             aria-hidden="true"
                           />
                           <span
-                            className={`truncate font-sans text-[21px] sm:text-2xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                            className={`truncate font-sans text-base sm:text-lg font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                           >
                             {jobTypeKey}
                           </span>
                         </div>
-                        <div className="flex min-w-[76px] sm:min-w-[86px] shrink-0 flex-col items-center justify-center rounded-xl bg-[#070A0D] px-3 py-1.5 shadow-sm">
+                        <div className="flex min-w-[62px] sm:min-w-[68px] shrink-0 flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2.5 py-1 shadow-sm">
                           <span
-                            className={`font-mono text-[26px] sm:text-[28px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                            className={`font-mono text-xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
                           >
                             {list.length}
                           </span>
-                          <span className="mt-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
+                          <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
                             kayıt
                           </span>
                         </div>
@@ -510,9 +510,15 @@ export function DailyLogsView({
                   );
                 })()}
 
-                {/* Remaining job-type rows (rounded cards with wider gaps and separate count box) */}
+                {/* Remaining job-type tiles (Metro-style tile grid matching reference image) */}
                 {remainingEntries.length > 0 && (
-                  <div className={focusedEntry ? 'space-y-2.5 pt-2' : 'space-y-3.5 sm:space-y-4'}>
+                  <div
+                    className={
+                      focusedEntry
+                        ? 'grid grid-cols-2 gap-1.5 pt-1.5 sm:grid-cols-3'
+                        : 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5'
+                    }
+                  >
                     {remainingEntries.map(([jobTypeKey, list]) => {
                       const groupTheme = getJobTypeCardTheme(jobTypeKey);
                       const isOwnType = isOwnDisciplineJobType(
@@ -528,49 +534,28 @@ export function DailyLogsView({
                             type="button"
                             aria-expanded="false"
                             onClick={() => setOpenGroupKey(fullKey)}
-                            className="group flex w-full items-stretch gap-2 text-left"
+                            className={`flex flex-col justify-between rounded-lg p-2.5 text-left shadow transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
+                              isOwnType
+                                ? 'col-span-2 min-h-[76px] ring-2 ring-white/30 sm:col-span-1'
+                                : 'min-h-[72px]'
+                            }`}
                           >
-                            <div
-                              className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl transition-transform active:scale-[0.99] ${groupTheme.headerBgClass} ${
-                                isOwnType
-                                  ? 'min-h-[56px] px-4 py-2.5 ring-2 ring-white/25'
-                                  : 'min-h-[44px] px-3.5 py-2'
-                              }`}
-                            >
-                              <ChevronRight
-                                className={`shrink-0 ${groupTheme.headerMutedClass} ${
-                                  isOwnType ? 'h-5 w-5' : 'h-4 w-4'
-                                }`}
-                                aria-hidden="true"
+                            <div className="flex items-start justify-between gap-1.5">
+                              <JobTypeIcon
+                                jobType={jobTypeKey}
+                                className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
                               />
                               <span
-                                className={`truncate font-sans leading-tight tracking-tight ${groupTheme.headerTextClass} ${
-                                  isOwnType
-                                    ? 'text-lg sm:text-[19px] font-black'
-                                    : 'text-[15px] sm:text-base font-extrabold'
-                                }`}
-                              >
-                                {jobTypeKey}
-                              </span>
-                            </div>
-                            <div
-                              className={`flex shrink-0 flex-col items-center justify-center rounded-xl border-2 transition-transform active:scale-[0.98] ${groupTheme.cardClass} ${
-                                isOwnType
-                                  ? 'min-h-[56px] min-w-[76px] px-3 py-1.5'
-                                  : 'min-h-[44px] min-w-[66px] px-2.5 py-1'
-                              }`}
-                            >
-                              <span
-                                className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
-                                  isOwnType ? 'text-2xl' : 'text-xl'
-                                }`}
+                                className={`rounded-md bg-[#070A0D]/90 px-2 py-0.5 font-mono text-sm font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
                               >
                                 {list.length}
                               </span>
-                              <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                                kayıt
-                              </span>
                             </div>
+                            <span
+                              className={`mt-2 line-clamp-2 font-sans text-xs font-extrabold uppercase leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                            >
+                              {jobTypeKey}
+                            </span>
                           </button>
                         );
                       }
@@ -581,53 +566,42 @@ export function DailyLogsView({
                           type="button"
                           aria-expanded="false"
                           onClick={() => setOpenGroupKey(fullKey)}
-                          className="group flex w-full items-stretch gap-2.5 sm:gap-3 text-left"
+                          className={`flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left shadow-md transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
+                            isOwnType
+                              ? 'col-span-2 min-h-[122px] sm:min-h-[138px] ring-2 ring-white/35 shadow-lg'
+                              : 'min-h-[114px] sm:min-h-[132px]'
+                          }`}
                         >
-                          <div
-                            className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass} ${
-                              isOwnType
-                                ? 'min-h-[80px] sm:min-h-[88px] px-5 sm:px-6 py-4 ring-2 ring-white/30 shadow-lg'
-                                : 'min-h-[60px] sm:min-h-[66px] px-4 sm:px-5 py-3'
-                            }`}
-                          >
-                            <ChevronRight
-                              className={`shrink-0 ${groupTheme.headerMutedClass} ${
-                                isOwnType ? 'h-7 w-7' : 'h-6 w-6'
+                          <div className="flex w-full items-start justify-between gap-2">
+                            <JobTypeIcon
+                              jobType={jobTypeKey}
+                              className={`shrink-0 ${groupTheme.headerTextClass} ${
+                                isOwnType ? 'h-9 w-9 sm:h-10 sm:w-10' : 'h-7 w-7 sm:h-8 sm:w-8'
                               }`}
-                              aria-hidden="true"
                             />
+                            <div className="flex items-baseline gap-1 rounded-lg bg-[#070A0D]/90 px-2.5 py-1 shadow-sm">
+                              <span
+                                className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
+                                  isOwnType ? 'text-2xl sm:text-[28px]' : 'text-xl sm:text-2xl'
+                                }`}
+                              >
+                                {list.length}
+                              </span>
+                              <span className="text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
+                                kayıt
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 w-full">
                             <span
-                              className={`truncate font-sans font-black leading-tight tracking-tight ${groupTheme.headerTextClass} ${
+                              className={`block line-clamp-2 font-sans uppercase leading-tight tracking-tight ${groupTheme.headerTextClass} ${
                                 isOwnType
-                                  ? 'text-[23px] sm:text-[27px]'
-                                  : 'text-[19px] sm:text-[22px]'
+                                  ? 'text-base sm:text-lg font-black'
+                                  : 'text-[13px] sm:text-[15px] font-extrabold'
                               }`}
                             >
                               {jobTypeKey}
-                            </span>
-                          </div>
-                          <div
-                            className={`flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass} ${
-                              isOwnType
-                                ? 'min-h-[80px] sm:min-h-[88px] min-w-[96px] sm:min-w-[112px] px-3.5 py-2.5 shadow-lg'
-                                : 'min-h-[60px] sm:min-h-[66px] min-w-[80px] sm:min-w-[92px] px-3 py-2'
-                            }`}
-                          >
-                            <span
-                              className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
-                                isOwnType
-                                  ? 'text-[34px] sm:text-[40px]'
-                                  : 'text-[26px] sm:text-[30px]'
-                              }`}
-                            >
-                              {list.length}
-                            </span>
-                            <span
-                              className={`mt-1 font-extrabold uppercase tracking-wider text-zinc-300 ${
-                                isOwnType ? 'text-[11px]' : 'text-[10px]'
-                              }`}
-                            >
-                              kayıt
                             </span>
                           </div>
                         </button>

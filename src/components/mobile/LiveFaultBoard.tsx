@@ -27,6 +27,7 @@ import {
   sameOperatorName,
 } from '../../lib/maintenanceService';
 import type { FaultRecord, MaintenanceOperator } from '../../types/app';
+import { JobTypeIcon } from './JobTypeIcon';
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
@@ -361,33 +362,33 @@ export function LiveFaultBoard({
                       type="button"
                       aria-expanded="true"
                       onClick={() => toggleGroup(jobTypeKey)}
-                      className={`flex min-h-[64px] sm:min-h-[70px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                      className={`flex min-h-[46px] sm:min-h-[50px] w-full items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <ChevronDown
-                          className={`h-6 w-6 shrink-0 ${groupTheme.headerTextClass}`}
+                          className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
                           aria-hidden="true"
                         />
                         <span
-                          className={`truncate font-sans text-[21px] sm:text-2xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                          className={`truncate font-sans text-base sm:text-lg font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                         >
                           {jobTypeKey}
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {activeInGroupCount > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-1 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                          <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
                             <span>{activeInGroupCount} aktif</span>
                           </span>
                         )}
-                        <div className="flex min-w-[76px] sm:min-w-[86px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-3 py-1.5 shadow-sm">
+                        <div className="flex min-w-[62px] sm:min-w-[68px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2.5 py-1 shadow-sm">
                           <span
-                            className={`font-mono text-[26px] sm:text-[28px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                            className={`font-mono text-xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
                           >
                             {groupFaults.length}
                           </span>
-                          <span className="mt-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
+                          <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
                             arıza
                           </span>
                         </div>
@@ -401,156 +402,136 @@ export function LiveFaultBoard({
                 );
               })()}
 
-              {/* OTHER JOB-TYPE ROWS: Rounded cards with wider gaps and separate rounded fault count box */}
+              {/* OTHER JOB-TYPE TILES: Metro-style tile grid matching reference image */}
               {remainingEntries.length > 0 && (
-                <div className={focusedEntry ? 'border-t border-white/10 pt-3.5 space-y-2.5' : 'space-y-3.5 sm:space-y-4'}>
+                <div className={focusedEntry ? 'border-t border-white/10 pt-3 space-y-2' : ''}>
                   {focusedEntry && (
-                    <div className="px-1 pb-0.5 font-mono text-[11px] font-semibold tracking-[0.08em] text-zinc-400">
+                    <div className="px-0.5 font-mono text-[11px] font-semibold tracking-[0.08em] text-zinc-400">
                       DİĞER İŞ TÜRLERİ
                     </div>
                   )}
-                  {remainingEntries.map(([jobTypeKey, groupFaults]) => {
-                    const groupTheme = getJobTypeCardTheme(jobTypeKey);
-                    const isOwnType = isOwnDisciplineJobType(
-                      jobTypeKey,
-                      currentOperator.discipline,
-                    );
-                    const activeInGroupCount = groupFaults.filter(
-                      (f) => f.status === 'Müdahalede',
-                    ).length;
+                  <div
+                    className={
+                      focusedEntry
+                        ? 'grid grid-cols-2 gap-1.5 sm:grid-cols-3'
+                        : 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5'
+                    }
+                  >
+                    {remainingEntries.map(([jobTypeKey, groupFaults]) => {
+                      const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                      const isOwnType = isOwnDisciplineJobType(
+                        jobTypeKey,
+                        currentOperator.discipline,
+                      );
+                      const activeInGroupCount = groupFaults.filter(
+                        (f) => f.status === 'Müdahalede',
+                      ).length;
 
-                    if (focusedEntry) {
+                      if (focusedEntry) {
+                        return (
+                          <button
+                            key={`${filterMode}::compact::${jobTypeKey}`}
+                            type="button"
+                            aria-expanded="false"
+                            onClick={() => {
+                              toggleGroup(jobTypeKey);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className={`flex flex-col justify-between rounded-lg p-2.5 text-left shadow transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
+                              isOwnType
+                                ? 'col-span-2 min-h-[76px] ring-2 ring-white/30 sm:col-span-1'
+                                : 'min-h-[72px]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <JobTypeIcon
+                                jobType={jobTypeKey}
+                                className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
+                              />
+                              <div className="flex items-center gap-1">
+                                {activeInGroupCount > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-[#070A0D] px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300 tabular-nums">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                                    {activeInGroupCount}
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded-md bg-[#070A0D]/90 px-2 py-0.5 font-mono text-sm font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                                >
+                                  {groupFaults.length}
+                                </span>
+                              </div>
+                            </div>
+                            <span
+                              className={`mt-2 line-clamp-2 font-sans text-xs font-extrabold uppercase leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                            >
+                              {jobTypeKey}
+                            </span>
+                          </button>
+                        );
+                      }
+
                       return (
                         <button
-                          key={`${filterMode}::compact::${jobTypeKey}`}
+                          key={`${filterMode}::${jobTypeKey}`}
                           type="button"
                           aria-expanded="false"
-                          onClick={() => {
-                            toggleGroup(jobTypeKey);
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          className="group flex w-full items-stretch gap-2 text-left"
-                        >
-                          <div
-                            className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl transition-transform active:scale-[0.99] ${groupTheme.headerBgClass} ${
-                              isOwnType
-                                ? 'min-h-[56px] px-4 py-2.5 ring-2 ring-white/25'
-                                : 'min-h-[44px] px-3.5 py-2'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <ChevronRight
-                                className={`shrink-0 ${groupTheme.headerMutedClass} ${
-                                  isOwnType ? 'h-5 w-5' : 'h-4 w-4'
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <span
-                                className={`truncate font-sans leading-tight tracking-tight ${groupTheme.headerTextClass} ${
-                                  isOwnType
-                                    ? 'text-lg sm:text-[19px] font-black'
-                                    : 'text-[15px] sm:text-base font-extrabold'
-                                }`}
-                              >
-                                {jobTypeKey}
-                              </span>
-                            </div>
-                            {activeInGroupCount > 0 && (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#070A0D] px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                                <span>{activeInGroupCount}</span>
-                              </span>
-                            )}
-                          </div>
-                          <div
-                            className={`flex shrink-0 flex-col items-center justify-center rounded-xl border-2 transition-transform active:scale-[0.98] ${groupTheme.cardClass} ${
-                              isOwnType
-                                ? 'min-h-[56px] min-w-[76px] px-3 py-1.5'
-                                : 'min-h-[44px] min-w-[66px] px-2.5 py-1'
-                            }`}
-                          >
-                            <span
-                              className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
-                                isOwnType ? 'text-2xl' : 'text-xl'
-                              }`}
-                            >
-                              {groupFaults.length}
-                            </span>
-                            <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                              arıza
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    }
-
-                    return (
-                      <button
-                        key={`${filterMode}::${jobTypeKey}`}
-                        type="button"
-                        aria-expanded="false"
-                        onClick={() => toggleGroup(jobTypeKey)}
-                        className="group flex w-full items-stretch gap-2.5 sm:gap-3 text-left"
-                      >
-                        <div
-                          className={`flex min-w-0 flex-1 items-center justify-between gap-2.5 rounded-2xl shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass} ${
+                          onClick={() => toggleGroup(jobTypeKey)}
+                          className={`flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left shadow-md transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
                             isOwnType
-                              ? 'min-h-[80px] sm:min-h-[88px] px-5 sm:px-6 py-4 ring-2 ring-white/30 shadow-lg'
-                              : 'min-h-[60px] sm:min-h-[66px] px-4 sm:px-5 py-3'
+                              ? 'col-span-2 min-h-[126px] sm:min-h-[144px] ring-2 ring-white/35 shadow-lg'
+                              : 'min-h-[118px] sm:min-h-[136px]'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <ChevronRight
-                              className={`shrink-0 ${groupTheme.headerMutedClass} ${
-                                isOwnType ? 'h-7 w-7' : 'h-6 w-6'
+                          {/* Top row: Category Icon left + Separate Count Badge right */}
+                          <div className="flex w-full items-start justify-between gap-2">
+                            <JobTypeIcon
+                              jobType={jobTypeKey}
+                              className={`shrink-0 ${groupTheme.headerTextClass} ${
+                                isOwnType ? 'h-9 w-9 sm:h-10 sm:w-10' : 'h-7 w-7 sm:h-8 sm:w-8'
                               }`}
-                              aria-hidden="true"
                             />
+
+                            <div className="flex flex-col items-end gap-1">
+                              <div className="flex items-baseline gap-1 rounded-lg bg-[#070A0D]/90 px-2.5 py-1 shadow-sm">
+                                <span
+                                  className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
+                                    isOwnType
+                                      ? 'text-2xl sm:text-[28px]'
+                                      : 'text-xl sm:text-2xl'
+                                  }`}
+                                >
+                                  {groupFaults.length}
+                                </span>
+                                <span className="text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
+                                  arıza
+                                </span>
+                              </div>
+                              {activeInGroupCount > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-[#070A0D]/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                                  <span>{activeInGroupCount} aktif</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Bottom-left bold uppercase label (Metro tile style) */}
+                          <div className="mt-3 w-full">
                             <span
-                              className={`truncate font-sans font-black leading-tight tracking-tight ${groupTheme.headerTextClass} ${
+                              className={`block line-clamp-2 font-sans uppercase leading-tight tracking-tight ${groupTheme.headerTextClass} ${
                                 isOwnType
-                                  ? 'text-[23px] sm:text-[27px]'
-                                  : 'text-[19px] sm:text-[22px]'
+                                  ? 'text-base sm:text-lg font-black'
+                                  : 'text-[13px] sm:text-[15px] font-extrabold'
                               }`}
                             >
                               {jobTypeKey}
                             </span>
                           </div>
-                          {activeInGroupCount > 0 && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-1 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                              <span>{activeInGroupCount} aktif</span>
-                            </span>
-                          )}
-                        </div>
-
-                        <div
-                          className={`flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass} ${
-                            isOwnType
-                              ? 'min-h-[80px] sm:min-h-[88px] min-w-[96px] sm:min-w-[112px] px-3.5 py-2.5 shadow-lg'
-                              : 'min-h-[60px] sm:min-h-[66px] min-w-[80px] sm:min-w-[92px] px-3 py-2'
-                          }`}
-                        >
-                          <span
-                            className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
-                              isOwnType
-                                ? 'text-[34px] sm:text-[40px]'
-                                : 'text-[26px] sm:text-[30px]'
-                            }`}
-                          >
-                            {groupFaults.length}
-                          </span>
-                          <span
-                            className={`mt-1 font-extrabold uppercase tracking-wider text-zinc-300 ${
-                              isOwnType ? 'text-[11px]' : 'text-[10px]'
-                            }`}
-                          >
-                            arıza
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
