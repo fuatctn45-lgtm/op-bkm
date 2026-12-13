@@ -113,23 +113,27 @@ export function isFaultFromToday(createdAt: Date | null): boolean {
 }
 
 export function isJobTypeVisibleForDiscipline(
+  _jobType: string | null | undefined,
+  _discipline: Discipline,
+): boolean {
+  // All operators can view every fault/job type; their own specialty is prioritized & enlarged.
+  return true;
+}
+
+export function isOwnDisciplineJobType(
   jobType: string | null | undefined,
   discipline: Discipline,
 ): boolean {
   if (discipline !== 'Elektrik' && discipline !== 'Mekanik') {
-    return true;
+    return false;
   }
   const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
   const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
   const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
 
-  if (discipline === 'Elektrik' && isMekanik && !isElektrik) {
-    return false;
-  }
-  if (discipline === 'Mekanik' && isElektrik && !isMekanik) {
-    return false;
-  }
-  return true;
+  if (discipline === 'Elektrik') return isElektrik;
+  if (discipline === 'Mekanik') return isMekanik;
+  return false;
 }
 
 export function getJobTypeSortRank(jobTypeKey: string, discipline: Discipline): number {

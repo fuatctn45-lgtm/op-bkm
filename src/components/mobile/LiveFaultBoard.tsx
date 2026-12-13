@@ -23,6 +23,7 @@ import {
   getJobTypeSortRank,
   isFaultFromToday,
   isJobTypeVisibleForDiscipline,
+  isOwnDisciplineJobType,
   sameOperatorName,
 } from '../../lib/maintenanceService';
 import type { FaultRecord, MaintenanceOperator } from '../../types/app';
@@ -410,6 +411,10 @@ export function LiveFaultBoard({
                   )}
                   {remainingEntries.map(([jobTypeKey, groupFaults]) => {
                     const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                    const isOwnType = isOwnDisciplineJobType(
+                      jobTypeKey,
+                      currentOperator.discipline,
+                    );
                     const activeInGroupCount = groupFaults.filter(
                       (f) => f.status === 'Müdahalede',
                     ).length;
@@ -427,15 +432,25 @@ export function LiveFaultBoard({
                           className="group flex w-full items-stretch gap-2 text-left"
                         >
                           <div
-                            className={`flex min-h-[46px] min-w-0 flex-1 items-center justify-between gap-2 rounded-xl px-3.5 py-2 transition-transform active:scale-[0.99] ${groupTheme.headerBgClass}`}
+                            className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl transition-transform active:scale-[0.99] ${groupTheme.headerBgClass} ${
+                              isOwnType
+                                ? 'min-h-[56px] px-4 py-2.5 ring-2 ring-white/25'
+                                : 'min-h-[44px] px-3.5 py-2'
+                            }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <ChevronRight
-                                className={`h-4 w-4 shrink-0 ${groupTheme.headerMutedClass}`}
+                                className={`shrink-0 ${groupTheme.headerMutedClass} ${
+                                  isOwnType ? 'h-5 w-5' : 'h-4 w-4'
+                                }`}
                                 aria-hidden="true"
                               />
                               <span
-                                className={`truncate font-sans text-[15px] sm:text-base font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                                className={`truncate font-sans leading-tight tracking-tight ${groupTheme.headerTextClass} ${
+                                  isOwnType
+                                    ? 'text-lg sm:text-[19px] font-black'
+                                    : 'text-[15px] sm:text-base font-extrabold'
+                                }`}
                               >
                                 {jobTypeKey}
                               </span>
@@ -448,10 +463,16 @@ export function LiveFaultBoard({
                             )}
                           </div>
                           <div
-                            className={`flex min-h-[46px] min-w-[66px] shrink-0 flex-col items-center justify-center rounded-xl border-2 px-2.5 py-1 transition-transform active:scale-[0.98] ${groupTheme.cardClass}`}
+                            className={`flex shrink-0 flex-col items-center justify-center rounded-xl border-2 transition-transform active:scale-[0.98] ${groupTheme.cardClass} ${
+                              isOwnType
+                                ? 'min-h-[56px] min-w-[76px] px-3 py-1.5'
+                                : 'min-h-[44px] min-w-[66px] px-2.5 py-1'
+                            }`}
                           >
                             <span
-                              className={`font-mono text-xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                              className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
+                                isOwnType ? 'text-2xl' : 'text-xl'
+                              }`}
                             >
                               {groupFaults.length}
                             </span>
@@ -472,15 +493,25 @@ export function LiveFaultBoard({
                         className="group flex w-full items-stretch gap-2.5 sm:gap-3 text-left"
                       >
                         <div
-                          className={`flex min-h-[64px] sm:min-h-[70px] min-w-0 flex-1 items-center justify-between gap-2.5 rounded-2xl px-4 sm:px-5 py-3 shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass}`}
+                          className={`flex min-w-0 flex-1 items-center justify-between gap-2.5 rounded-2xl shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass} ${
+                            isOwnType
+                              ? 'min-h-[80px] sm:min-h-[88px] px-5 sm:px-6 py-4 ring-2 ring-white/30 shadow-lg'
+                              : 'min-h-[60px] sm:min-h-[66px] px-4 sm:px-5 py-3'
+                          }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <ChevronRight
-                              className={`h-6 w-6 shrink-0 ${groupTheme.headerMutedClass}`}
+                              className={`shrink-0 ${groupTheme.headerMutedClass} ${
+                                isOwnType ? 'h-7 w-7' : 'h-6 w-6'
+                              }`}
                               aria-hidden="true"
                             />
                             <span
-                              className={`truncate font-sans text-[20px] sm:text-[23px] font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                              className={`truncate font-sans font-black leading-tight tracking-tight ${groupTheme.headerTextClass} ${
+                                isOwnType
+                                  ? 'text-[23px] sm:text-[27px]'
+                                  : 'text-[19px] sm:text-[22px]'
+                              }`}
                             >
                               {jobTypeKey}
                             </span>
@@ -494,14 +525,26 @@ export function LiveFaultBoard({
                         </div>
 
                         <div
-                          className={`flex min-h-[64px] sm:min-h-[70px] min-w-[82px] sm:min-w-[96px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 px-3 py-2 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass}`}
+                          className={`flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass} ${
+                            isOwnType
+                              ? 'min-h-[80px] sm:min-h-[88px] min-w-[96px] sm:min-w-[112px] px-3.5 py-2.5 shadow-lg'
+                              : 'min-h-[60px] sm:min-h-[66px] min-w-[80px] sm:min-w-[92px] px-3 py-2'
+                          }`}
                         >
                           <span
-                            className={`font-mono text-[28px] sm:text-[32px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                            className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
+                              isOwnType
+                                ? 'text-[34px] sm:text-[40px]'
+                                : 'text-[26px] sm:text-[30px]'
+                            }`}
                           >
                             {groupFaults.length}
                           </span>
-                          <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
+                          <span
+                            className={`mt-1 font-extrabold uppercase tracking-wider text-zinc-300 ${
+                              isOwnType ? 'text-[11px]' : 'text-[10px]'
+                            }`}
+                          >
                             arıza
                           </span>
                         </div>
