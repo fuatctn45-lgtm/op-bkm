@@ -4,6 +4,8 @@ import {
   BarChart3,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -34,6 +36,7 @@ import {
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   formatQrBypassRemaining,
+  getJobTypeSortRank,
   isOperatorQrBypassActive,
   mergeMachineQrMappings,
   normalizeOperatorName,
@@ -148,6 +151,7 @@ export function AdminPanelView({
   onRunDailyCleanupNow,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
+  const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
   const [machineReqBusyId, setMachineReqBusyId] = useState<string | null>(null);
   const [runningCleanup, setRunningCleanup] = useState(false);
 
@@ -323,6 +327,35 @@ export function AdminPanelView({
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'tr'));
   }, [operators]);
+
+  const groupedAssignFaults = useMemo(() => {
+    const map = new Map<string, FaultRecord[]>();
+    for (const fault of faults) {
+      const key = (fault.jobType || 'DİĞER ARIZA').trim().toLocaleUpperCase('tr-TR');
+      const arr = map.get(key) ?? [];
+      arr.push(fault);
+      map.set(key, arr);
+    }
+
+    return Array.from(map.entries())
+      .map(([jobTypeKey, list]) => {
+        // Unassigned open faults first, already-assigned & in-intervention faults below
+        const sortedList = [...list].sort((a, b) => {
+          const aAssigned = a.status === 'Müdahalede' || Boolean(a.preAssignedTo) ? 1 : 0;
+          const bAssigned = b.status === 'Müdahalede' || Boolean(b.preAssignedTo) ? 1 : 0;
+          if (aAssigned !== bAssigned) return aAssigned - bAssigned;
+          return (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
+        });
+        return [jobTypeKey, sortedList] as [string, FaultRecord[]];
+      })
+      .sort((a, b) => {
+        const rankA = getJobTypeSortRank(a[0], currentAdmin.discipline);
+        const rankB = getJobTypeSortRank(b[0], currentAdmin.discipline);
+        if (rankA !== rankB) return rankA - rankB;
+        if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+        return a[0].localeCompare(b[0], 'tr');
+      });
+  }, [faults, currentAdmin.discipline]);
 
   return (
     <div className="space-y-5">
@@ -533,135 +566,273 @@ export function AdminPanelView({
             </section>
           )}
 
-          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                Açık Arızalara Görevli Ata
-              </h3>
-              <p className="text-[11px] text-zinc-400">
-                Diğer sistemden düşen aktif arızalara müdahale edecek operatörü atayabilirsiniz.
-              </p>
+          <section className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Açık Arızalara Görevli Ata
+                </h3>
+                <p className="text-[11px] text-zinc-400">
+                  İş türüne dokunarak açın; atanan iş emirleri altta küçük ve soluk görünür.
+                </p>
+              </div>
+              <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400 shrink-0">
+                {faults.length} arıza
+              </span>
             </div>
-            <span className="font-mono text-xs tabular-nums text-zinc-400">
-              {faults.length} arıza
-            </span>
-          </div>
 
-          {faults.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-400">
-              Şu an kapatılmamış arıza bulunmuyor.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {faults.map((fault) => {
-                if (fault.status === 'Müdahalede') {
+            {groupedAssignFaults.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-white/15 bg-[#14171A] py-8 text-center text-xs text-zinc-400">
+                Şu an kapatılmamış arıza bulunmuyor.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {groupedAssignFaults.map(([jobTypeKey, groupFaults]) => {
+                  const groupTheme = getJobTypeCardTheme(jobTypeKey);
+                  const isOpen = openAssignGroup === jobTypeKey;
+                  const unassignedCount = groupFaults.filter(
+                    (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
+                  ).length;
+                  const assignedCount = groupFaults.length - unassignedCount;
+
+                  if (!isOpen) {
+                    return (
+                      <button
+                        key={`assign-grp-${jobTypeKey}`}
+                        type="button"
+                        aria-expanded="false"
+                        onClick={() => setOpenAssignGroup(jobTypeKey)}
+                        className="group flex w-full items-stretch gap-2.5 text-left"
+                      >
+                        <div
+                          className={`flex min-h-[58px] sm:min-h-[64px] min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl px-4 py-2.5 shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass}`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ChevronRight
+                              className={`h-5 w-5 shrink-0 ${groupTheme.headerMutedClass}`}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={`truncate font-sans text-lg sm:text-xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                            >
+                              {jobTypeKey}
+                            </span>
+                          </div>
+                          {assignedCount > 0 && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#070A0D]/85 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-200 tabular-nums">
+                              {assignedCount} atandı
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className={`flex min-h-[58px] sm:min-h-[64px] min-w-[78px] sm:min-w-[88px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 px-2.5 py-1.5 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass}`}
+                        >
+                          <span
+                            className={`font-mono text-2xl sm:text-[28px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                          >
+                            {groupFaults.length}
+                          </span>
+                          <span className="mt-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
+                            arıza
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  }
+
                   return (
                     <div
-                      key={fault.id}
-                      className="flex flex-col gap-2 rounded-xl border border-emerald-400/55 bg-[#09231B] px-3.5 py-2.5 text-white"
+                      key={`assign-grp-open-${jobTypeKey}`}
+                      className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold tracking-[0.06em] text-emerald-300">
-                            <span className="inline-block h-2 w-2 rounded-[2px] bg-emerald-400" aria-hidden="true" />
-                            <span>MÜDAHALEDE</span>
-                          </div>
-                          <div className="mt-0.5 text-sm font-bold truncate text-white">
-                            {fault.machine}
-                          </div>
-                          {fault.createdAt && (
-                            <div className="font-mono text-[11px] font-medium text-emerald-200/85 tabular-nums">
-                              Açılış: {formatTrDateAndTime(fault.createdAt)}
-                            </div>
+                      <button
+                        type="button"
+                        aria-expanded="true"
+                        onClick={() => setOpenAssignGroup(null)}
+                        className={`flex min-h-[58px] sm:min-h-[64px] w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ChevronDown
+                            className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className={`truncate font-sans text-lg sm:text-xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                          >
+                            {jobTypeKey}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {assignedCount > 0 && (
+                            <span className="inline-flex items-center rounded-xl bg-[#070A0D]/85 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-200 tabular-nums">
+                              {assignedCount} atandı
+                            </span>
                           )}
-                          <div className="text-xs font-medium text-emerald-200 truncate">
-                            Müdahale Eden: <strong className="text-white">{fault.assignedTo || 'Operatör'}</strong>
-                            {fault.helpers.length > 0 ? ` · +${fault.helpers.join(', ')}` : ''}
+                          <div className="flex min-w-[70px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2.5 py-1">
+                            <span
+                              className={`font-mono text-2xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                            >
+                              {groupFaults.length}
+                            </span>
+                            <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
+                              arıza
+                            </span>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onOpenMachineChangeModal(fault)}
-                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/30"
-                        >
-                          <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          <span>Makine Değiştir</span>
-                        </button>
+                      </button>
+
+                      <div className="divide-y divide-white/10 border-t border-black/25">
+                        {groupFaults.map((fault) => {
+                          const isUnderIntervention = fault.status === 'Müdahalede';
+                          const isAssigned = isUnderIntervention || Boolean(fault.preAssignedTo);
+                          const selectedOpValue =
+                            assignableOperators.find((op) =>
+                              sameOperatorName(op.name, fault.preAssignedTo),
+                            )?.name ?? '';
+
+                          // Faded & smaller row for already-assigned or in-intervention work orders
+                          if (isAssigned) {
+                            return (
+                              <div
+                                key={fault.id}
+                                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-3.5 opacity-55 hover:opacity-95 transition-opacity ${
+                                  isUnderIntervention ? 'bg-[#09231B]/70 text-zinc-200' : groupTheme.rowBgClass
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                    <span
+                                      className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                                        isUnderIntervention ? 'bg-emerald-400' : 'bg-amber-300'
+                                      }`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate text-xs font-semibold text-zinc-200">
+                                      {fault.machine}
+                                    </span>
+                                    <span
+                                      className={`font-mono text-[10px] font-semibold ${
+                                        isUnderIntervention ? 'text-emerald-300' : 'text-amber-300'
+                                      }`}
+                                    >
+                                      · {isUnderIntervention
+                                        ? `Müdahalede: ${fault.assignedTo || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.join(', ')})` : ''}`
+                                        : `Atanan: ${fault.preAssignedTo}`}
+                                    </span>
+                                    {fault.createdAt && (
+                                      <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                                        · {formatTrTime(fault.createdAt)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {!isUnderIntervention && (
+                                    <select
+                                      aria-label={`${fault.machine} için görevli değiştir`}
+                                      value={selectedOpValue}
+                                      onChange={(e) =>
+                                        void onAssignFault(fault.id, e.target.value || null)
+                                      }
+                                      className="h-[30px] max-w-[160px] rounded-lg border border-white/15 bg-[#0D1013] px-2 text-[11px] font-medium text-zinc-300 focus:border-[#22D3EE] focus:outline-none"
+                                    >
+                                      <option value="">Atamayı Kaldır</option>
+                                      {assignableOperators.map((op) => (
+                                        <option key={op.id} value={op.name}>
+                                          {op.name} ({op.discipline})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenMachineChangeModal(fault)}
+                                    title="Makine Değiştir"
+                                    aria-label={`${fault.machine} makine değiştir`}
+                                    className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                                  >
+                                    <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span className="hidden sm:inline">Değiştir</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          // Unassigned open work order — prominent full-size row
+                          return (
+                            <div
+                              key={fault.id}
+                              className={`flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4 ${groupTheme.rowBgClass}`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span
+                                    className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate text-sm sm:text-[15px] font-bold text-white">
+                                    {fault.machine}
+                                  </span>
+                                  {fault.status !== 'Açık' && (
+                                    <span className={`font-mono text-[11px] font-semibold ${groupTheme.accentTextClass}`}>
+                                      · {fault.status}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-4 text-[11px] text-zinc-400">
+                                  {fault.createdAt && (
+                                    <span className="font-mono font-semibold text-zinc-200 tabular-nums">
+                                      {formatTrDateAndTime(fault.createdAt)}
+                                    </span>
+                                  )}
+                                  {fault.userName && <span>· Açan: {fault.userName}</span>}
+                                </div>
+                                {fault.description && (
+                                  <p className="mt-1 pl-4 text-xs text-zinc-300 line-clamp-1">
+                                    {fault.description}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-1.5 sm:w-auto">
+                                <select
+                                  aria-label={`${fault.machine} için görevli seç`}
+                                  value={selectedOpValue}
+                                  onChange={(e) =>
+                                    void onAssignFault(fault.id, e.target.value || null)
+                                  }
+                                  className="min-h-[40px] flex-1 sm:w-[200px] sm:flex-none rounded-xl border border-white/15 bg-[#0D1013] px-3 text-xs font-semibold text-white focus:border-[#22D3EE] focus:outline-none"
+                                >
+                                  <option value="">Görevli Seç...</option>
+                                  {assignableOperators.map((op) => (
+                                    <option key={op.id} value={op.name}>
+                                      {op.name} ({op.discipline})
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMachineChangeModal(fault)}
+                                  title="Makine Değiştir"
+                                  aria-label={`${fault.machine} makine değiştir`}
+                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-amber-400/45 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
+                                >
+                                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="hidden sm:inline">Makine</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   );
-                }
-
-                const theme = getJobTypeCardTheme(fault.jobType);
-                return (
-                  <div
-                    key={fault.id}
-                    className={`rounded-xl border p-3.5 space-y-2.5 ${theme.cardClass}`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-mono text-[10px] tracking-[0.06em]">
-                          <span className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${theme.squareClass}`} aria-hidden="true" />
-                          <span className={`font-semibold ${theme.accentTextClass}`}>{fault.jobType}</span>
-                          <span className="text-zinc-600">·</span>
-                          <span className="text-zinc-400">{fault.status}</span>
-                        </div>
-                        <div className="mt-1 text-sm font-bold truncate text-white">
-                          {fault.machine}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-zinc-400">
-                          {fault.createdAt && (
-                            <span className="font-mono font-semibold text-zinc-200 tabular-nums">
-                              Açılış: {formatTrDateAndTime(fault.createdAt)}
-                            </span>
-                          )}
-                          {fault.userName && (
-                            <span>
-                              {fault.createdAt ? '· ' : ''}
-                              Açan: {fault.userName}
-                            </span>
-                          )}
-                        </div>
-                        {fault.description && (
-                          <p className={`mt-1.5 rounded-lg px-2.5 py-1.5 text-xs line-clamp-2 ${theme.messageBoxClass}`}>
-                            {fault.description}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenMachineChangeModal(fault)}
-                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
-                      >
-                        <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        <span>Makine Değiştir</span>
-                      </button>
-                    </div>
-                    <select
-                      aria-label={`${fault.machine} için görevli seç`}
-                      value={
-                        assignableOperators.find((op) =>
-                          sameOperatorName(op.name, fault.preAssignedTo),
-                        )?.name ?? ''
-                      }
-                      onChange={(e) =>
-                        void onAssignFault(fault.id, e.target.value || null)
-                      }
-                      className="min-h-[44px] w-full rounded-lg border border-white/15 bg-[#0D1013] px-3 text-xs font-semibold text-white focus:border-[#22D3EE] focus:outline-none"
-                    >
-                      <option value="">Serbest Kuyruk (Görevli Atanmadı)</option>
-                      {assignableOperators.map((op) => (
-                        <option key={op.id} value={op.name}>
-                          {op.name} ({op.discipline})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                })}
+              </div>
+            )}
           </section>
         </div>
       )}
