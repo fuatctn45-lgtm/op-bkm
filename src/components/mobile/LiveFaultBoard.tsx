@@ -343,7 +343,7 @@ export function LiveFaultBoard({
             : groupedByJobType;
 
           return (
-            <div className="space-y-3">
+            <div className="space-y-4">
               {/* FOCAL OPENED JOB-TYPE GROUP (Always promoted to top) */}
               {focusedEntry && (() => {
                 const [jobTypeKey, groupFaults] = focusedEntry;
@@ -354,37 +354,39 @@ export function LiveFaultBoard({
                 return (
                   <div
                     key={`${filterMode}::focus::${jobTypeKey}`}
-                    className={`overflow-hidden rounded-none border shadow-lg ${groupTheme.cardClass}`}
+                    className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
                   >
                     <button
                       type="button"
                       aria-expanded="true"
                       onClick={() => toggleGroup(jobTypeKey)}
-                      className={`flex min-h-[46px] w-full items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
+                      className={`flex min-h-[64px] sm:min-h-[70px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${groupTheme.headerBgClass}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         <ChevronDown
-                          className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
+                          className={`h-6 w-6 shrink-0 ${groupTheme.headerTextClass}`}
                           aria-hidden="true"
                         />
                         <span
-                          className={`truncate font-sans text-xl sm:text-[22px] font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                          className={`truncate font-sans text-[21px] sm:text-2xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                         >
                           {jobTypeKey}
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {activeInGroupCount > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-none border border-emerald-400/60 bg-[#070A0D] px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                          <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-1 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
                             <span>{activeInGroupCount} aktif</span>
                           </span>
                         )}
-                        <div className={`flex items-baseline gap-1 ${groupTheme.headerTextClass}`}>
-                          <span className="font-mono text-[26px] font-black leading-none tabular-nums">
+                        <div className="flex min-w-[76px] sm:min-w-[86px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-3 py-1.5 shadow-sm">
+                          <span
+                            className={`font-mono text-[26px] sm:text-[28px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                          >
                             {groupFaults.length}
                           </span>
-                          <span className="text-[11px] font-extrabold uppercase tracking-tight">
+                          <span className="mt-0.5 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
                             arıza
                           </span>
                         </div>
@@ -398,11 +400,11 @@ export function LiveFaultBoard({
                 );
               })()}
 
-              {/* OTHER JOB-TYPE ROWS: Compact/shrunk below when focused, slim square rows when none open */}
+              {/* OTHER JOB-TYPE ROWS: Rounded cards with wider gaps and separate rounded fault count box */}
               {remainingEntries.length > 0 && (
-                <div className={focusedEntry ? 'border-t border-white/10 pt-2.5 space-y-1' : 'space-y-1.5'}>
+                <div className={focusedEntry ? 'border-t border-white/10 pt-3.5 space-y-2.5' : 'space-y-3.5 sm:space-y-4'}>
                   {focusedEntry && (
-                    <div className="px-0.5 pb-1 font-mono text-[10px] font-semibold tracking-[0.08em] text-zinc-400">
+                    <div className="px-1 pb-0.5 font-mono text-[11px] font-semibold tracking-[0.08em] text-zinc-400">
                       DİĞER İŞ TÜRLERİ
                     </div>
                   )}
@@ -422,30 +424,39 @@ export function LiveFaultBoard({
                             toggleGroup(jobTypeKey);
                             window.scrollTo({ top: 0, behavior: 'smooth' });
                           }}
-                          className={`flex min-h-[34px] w-full items-center justify-between gap-2 rounded-none px-2.5 py-1 text-left transition-colors ${groupTheme.headerBgClass}`}
+                          className="group flex w-full items-stretch gap-2 text-left"
                         >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <ChevronRight
-                              className={`h-3.5 w-3.5 shrink-0 ${groupTheme.headerMutedClass}`}
-                              aria-hidden="true"
-                            />
-                            <span
-                              className={`truncate font-sans text-sm sm:text-[15px] font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
-                            >
-                              {jobTypeKey}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div
+                            className={`flex min-h-[46px] min-w-0 flex-1 items-center justify-between gap-2 rounded-xl px-3.5 py-2 transition-transform active:scale-[0.99] ${groupTheme.headerBgClass}`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <ChevronRight
+                                className={`h-4 w-4 shrink-0 ${groupTheme.headerMutedClass}`}
+                                aria-hidden="true"
+                              />
+                              <span
+                                className={`truncate font-sans text-[15px] sm:text-base font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                              >
+                                {jobTypeKey}
+                              </span>
+                            </div>
                             {activeInGroupCount > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded-none bg-[#070A0D] px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#070A0D] px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
                                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
                                 <span>{activeInGroupCount}</span>
                               </span>
                             )}
+                          </div>
+                          <div
+                            className={`flex min-h-[46px] min-w-[66px] shrink-0 flex-col items-center justify-center rounded-xl border-2 px-2.5 py-1 transition-transform active:scale-[0.98] ${groupTheme.cardClass}`}
+                          >
                             <span
-                              className={`font-mono text-lg font-black leading-none tabular-nums ${groupTheme.headerTextClass}`}
+                              className={`font-mono text-xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
                             >
                               {groupFaults.length}
+                            </span>
+                            <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
+                              arıza
                             </span>
                           </div>
                         </button>
@@ -453,45 +464,48 @@ export function LiveFaultBoard({
                     }
 
                     return (
-                      <div
+                      <button
                         key={`${filterMode}::${jobTypeKey}`}
-                        className="overflow-hidden rounded-none"
+                        type="button"
+                        aria-expanded="false"
+                        onClick={() => toggleGroup(jobTypeKey)}
+                        className="group flex w-full items-stretch gap-2.5 sm:gap-3 text-left"
                       >
-                        <button
-                          type="button"
-                          aria-expanded="false"
-                          onClick={() => toggleGroup(jobTypeKey)}
-                          className={`flex min-h-[44px] w-full items-center justify-between gap-2.5 px-3 py-1.5 text-left transition-colors ${groupTheme.headerBgClass}`}
+                        <div
+                          className={`flex min-h-[64px] sm:min-h-[70px] min-w-0 flex-1 items-center justify-between gap-2.5 rounded-2xl px-4 sm:px-5 py-3 shadow-md transition-transform active:scale-[0.99] ${groupTheme.headerBgClass}`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0">
                             <ChevronRight
-                              className={`h-5 w-5 shrink-0 ${groupTheme.headerMutedClass}`}
+                              className={`h-6 w-6 shrink-0 ${groupTheme.headerMutedClass}`}
                               aria-hidden="true"
                             />
                             <span
-                              className={`truncate font-sans text-[19px] sm:text-xl font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                              className={`truncate font-sans text-[20px] sm:text-[23px] font-black leading-tight tracking-tight ${groupTheme.headerTextClass}`}
                             >
                               {jobTypeKey}
                             </span>
                           </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {activeInGroupCount > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded-none border border-emerald-400/60 bg-[#070A0D] px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-                                <span>{activeInGroupCount} aktif</span>
-                              </span>
-                            )}
-                            <div className={`flex items-baseline gap-1 ${groupTheme.headerTextClass}`}>
-                              <span className="font-mono text-2xl sm:text-[26px] font-black leading-none tabular-nums">
-                                {groupFaults.length}
-                              </span>
-                              <span className="text-[11px] font-extrabold uppercase tracking-tight">
-                                arıza
-                              </span>
-                            </div>
-                          </div>
-                        </button>
-                      </div>
+                          {activeInGroupCount > 0 && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-1 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                              <span>{activeInGroupCount} aktif</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className={`flex min-h-[64px] sm:min-h-[70px] min-w-[82px] sm:min-w-[96px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 px-3 py-2 shadow-md transition-transform active:scale-[0.98] ${groupTheme.cardClass}`}
+                        >
+                          <span
+                            className={`font-mono text-[28px] sm:text-[32px] font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                          >
+                            {groupFaults.length}
+                          </span>
+                          <span className="mt-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-300">
+                            arıza
+                          </span>
+                        </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -530,7 +544,7 @@ export function LiveFaultBoard({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`flex min-h-[60dvh] max-h-full w-full max-w-lg flex-col overflow-y-auto rounded-none border shadow-2xl backdrop-blur-md ${
+              className={`flex min-h-[60dvh] max-h-full w-full max-w-lg flex-col overflow-hidden overflow-y-auto rounded-2xl border shadow-2xl backdrop-blur-md ${
                 isUnderIntervention
                   ? 'border-emerald-400/50 bg-[#09231B]/92 text-white'
                   : `${theme.cardClass} bg-[#111518]/92 text-zinc-100`

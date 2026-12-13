@@ -19,12 +19,40 @@ export function PWAUpdatePrompt() {
       return;
     }
 
+    if (import.meta.env.DEV) {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((registrations) => {
+            registrations.forEach((reg) => {
+              const scriptUrl =
+                reg.active?.scriptURL ||
+                reg.waiting?.scriptURL ||
+                reg.installing?.scriptURL ||
+                '';
+              if (scriptUrl.includes('dev-sw.js')) {
+                void reg.unregister();
+              }
+            });
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
     let intervalId: number | undefined;
     let registrationRef: ServiceWorkerRegistration | undefined;
 
+    const safeUpdate = (registration: ServiceWorkerRegistration | undefined) => {
+      if (!registration) return;
+      registration.update().catch(() => {
+        // Ignore transient offline or proxy update errors
+      });
+    };
+
     const handleVisibilityOrOnline = () => {
       if (document.visibilityState === 'visible' && registrationRef) {
-        void registrationRef.update();
+        safeUpdate(registrationRef);
       }
     };
 
@@ -38,7 +66,7 @@ export function PWAUpdatePrompt() {
         registrationRef = registration;
         intervalId = window.setInterval(() => {
           if (navigator.onLine) {
-            void registration.update();
+            safeUpdate(registration);
           }
         }, 60 * 1000);
       },
