@@ -36,39 +36,39 @@ const DARK_BASE_COMMON = {
 export function getJobTypeCardTheme(jobType: string | null | undefined): JobTypeCardTheme {
   const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
 
-  // ELEKTRİK ARIZA -> Solid #FFFF00
+  // ELEKTRİK ARIZA -> Softened muted yellow
   if (norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK')) {
     return {
-      cardClass: 'bg-[#17170D] border-[#FFFF00] text-white',
-      headerBgClass: 'bg-[#FFFF00] hover:bg-[#F2F200] text-[#070A0D]',
+      cardClass: 'bg-[#17170F] border-[#D4C94E]/75 text-white',
+      headerBgClass: 'bg-[#D4C94E] hover:bg-[#C6BA40] text-[#070A0D]',
       headerTextClass: 'text-[#070A0D]',
-      headerMutedClass: 'text-[#070A0D]/80',
-      rowBgClass: 'bg-[#17170D] hover:bg-[#1E1D10] text-white',
-      squareClass: 'bg-[#FFFF00]',
-      accentTextClass: 'text-[#FFFF00]',
-      statusClass: 'text-[#FFFF00]',
-      primaryButtonClass: 'bg-[#FFFF00] text-[#070A0D] hover:bg-[#FFFF00]/90',
+      headerMutedClass: 'text-[#070A0D]/75',
+      rowBgClass: 'bg-[#17170F] hover:bg-[#1E1E13] text-white',
+      squareClass: 'bg-[#D4C94E]',
+      accentTextClass: 'text-[#E2D86A]',
+      statusClass: 'text-[#E2D86A]',
+      primaryButtonClass: 'bg-[#D4C94E] text-[#070A0D] hover:bg-[#C6BA40]',
       ...DARK_BASE_COMMON,
     };
   }
 
-  // MEKANİK ARIZA -> Solid #00FFFF
+  // MEKANİK ARIZA -> Softened muted cyan
   if (norm.includes('MEKANİK') || norm.includes('MEKANIK')) {
     return {
-      cardClass: 'bg-[#0D1719] border-[#00FFFF] text-white',
-      headerBgClass: 'bg-[#00FFFF] hover:bg-[#00EBEB] text-[#070A0D]',
+      cardClass: 'bg-[#0E1719] border-[#4CB8C4]/75 text-white',
+      headerBgClass: 'bg-[#4CB8C4] hover:bg-[#3FA8B4] text-[#070A0D]',
       headerTextClass: 'text-[#070A0D]',
-      headerMutedClass: 'text-[#070A0D]/80',
-      rowBgClass: 'bg-[#0D1719] hover:bg-[#122124] text-white',
-      squareClass: 'bg-[#00FFFF]',
-      accentTextClass: 'text-[#00FFFF]',
-      statusClass: 'text-[#00FFFF]',
-      primaryButtonClass: 'bg-[#00FFFF] text-[#070A0D] hover:bg-[#00FFFF]/90',
+      headerMutedClass: 'text-[#070A0D]/75',
+      rowBgClass: 'bg-[#0E1719] hover:bg-[#132023] text-white',
+      squareClass: 'bg-[#4CB8C4]',
+      accentTextClass: 'text-[#67CCD6]',
+      statusClass: 'text-[#67CCD6]',
+      primaryButtonClass: 'bg-[#4CB8C4] text-[#070A0D] hover:bg-[#3FA8B4]',
       ...DARK_BASE_COMMON,
     };
   }
 
-  // İŞ GÜVENLİĞİ !!! / İSG -> Solid #FF0000
+  // İŞ GÜVENLİĞİ !!! / İSG -> Softened muted crimson
   if (
     norm.includes('GÜVENL') ||
     norm.includes('GUVENL') ||
@@ -76,78 +76,78 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     norm.includes('ISG')
   ) {
     return {
-      cardClass: 'bg-[#1D0D0F] border-[#FF0000] text-white',
-      headerBgClass: 'bg-[#FF0000] hover:bg-[#E60000] text-white',
+      cardClass: 'bg-[#1B1011] border-[#C84343]/75 text-white',
+      headerBgClass: 'bg-[#C84343] hover:bg-[#B63838] text-white',
       headerTextClass: 'text-white',
-      headerMutedClass: 'text-white/90',
-      rowBgClass: 'bg-[#1D0D0F] hover:bg-[#271114] text-white',
-      squareClass: 'bg-[#FF0000]',
-      accentTextClass: 'text-[#FF4D4D]',
-      statusClass: 'text-[#FF4D4D]',
-      primaryButtonClass: 'bg-[#FF0000] text-white hover:bg-[#E00000]',
+      headerMutedClass: 'text-white/85',
+      rowBgClass: 'bg-[#1B1011] hover:bg-[#241416] text-white',
+      squareClass: 'bg-[#C84343]',
+      accentTextClass: 'text-[#E06C6C]',
+      statusClass: 'text-[#E06C6C]',
+      primaryButtonClass: 'bg-[#C84343] text-white hover:bg-[#B63838]',
       ...DARK_BASE_COMMON,
     };
   }
 
-  // PLANLI BAKIM KODU -> Solid #FFA500
+  // PLANLI BAKIM KODU -> Softened muted amber-orange
   if (norm.includes('PLANLI')) {
     return {
-      cardClass: 'bg-[#1B140C] border-[#FFA500] text-white',
-      headerBgClass: 'bg-[#FFA500] hover:bg-[#F09B00] text-[#070A0D]',
+      cardClass: 'bg-[#1A150E] border-[#D49342]/75 text-white',
+      headerBgClass: 'bg-[#D49342] hover:bg-[#C48435] text-[#070A0D]',
       headerTextClass: 'text-[#070A0D]',
-      headerMutedClass: 'text-[#070A0D]/80',
-      rowBgClass: 'bg-[#1B140C] hover:bg-[#241B10] text-white',
-      squareClass: 'bg-[#FFA500]',
-      accentTextClass: 'text-[#FFA500]',
-      statusClass: 'text-[#FFA500]',
-      primaryButtonClass: 'bg-[#FFA500] text-[#070A0D] hover:bg-[#FFA500]/90',
+      headerMutedClass: 'text-[#070A0D]/75',
+      rowBgClass: 'bg-[#1A150E] hover:bg-[#231B12] text-white',
+      squareClass: 'bg-[#D49342]',
+      accentTextClass: 'text-[#E2A85C]',
+      statusClass: 'text-[#E2A85C]',
+      primaryButtonClass: 'bg-[#D49342] text-[#070A0D] hover:bg-[#C48435]',
       ...DARK_BASE_COMMON,
     };
   }
 
-  // TEKRAR EDEN ARIZA !!!! -> Solid #FF91FF
+  // TEKRAR EDEN ARIZA !!!! -> Softened muted orchid/magenta
   if (norm.includes('TEKRAR') || norm.includes('EKRAR')) {
     return {
-      cardClass: 'bg-[#1A101A] border-[#FF91FF] text-white',
-      headerBgClass: 'bg-[#FF91FF] hover:bg-[#F580F5] text-[#070A0D]',
+      cardClass: 'bg-[#181118] border-[#C47BC4]/75 text-white',
+      headerBgClass: 'bg-[#C47BC4] hover:bg-[#B56BB5] text-[#070A0D]',
       headerTextClass: 'text-[#070A0D]',
-      headerMutedClass: 'text-[#070A0D]/80',
-      rowBgClass: 'bg-[#1A101A] hover:bg-[#241624] text-white',
-      squareClass: 'bg-[#FF91FF]',
-      accentTextClass: 'text-[#FF91FF]',
-      statusClass: 'text-[#FF91FF]',
-      primaryButtonClass: 'bg-[#FF91FF] text-[#070A0D] hover:bg-[#FF91FF]/90',
+      headerMutedClass: 'text-[#070A0D]/75',
+      rowBgClass: 'bg-[#181118] hover:bg-[#211721] text-white',
+      squareClass: 'bg-[#C47BC4]',
+      accentTextClass: 'text-[#D698D6]',
+      statusClass: 'text-[#D698D6]',
+      primaryButtonClass: 'bg-[#C47BC4] text-[#070A0D] hover:bg-[#B56BB5]',
       ...DARK_BASE_COMMON,
     };
   }
 
-  // BAKIM HAKKINDA -> Solid #E8E8E8
+  // BAKIM HAKKINDA -> Softened cool silver-gray
   if (norm.includes('HAKKINDA') || norm.includes('BAKIM HAK')) {
     return {
-      cardClass: 'bg-[#17191C] border-[#E8E8E8] text-white',
-      headerBgClass: 'bg-[#E8E8E8] hover:bg-white text-[#070A0D]',
+      cardClass: 'bg-[#16181B] border-[#B5BCC4]/75 text-white',
+      headerBgClass: 'bg-[#B5BCC4] hover:bg-[#C3C9D0] text-[#070A0D]',
       headerTextClass: 'text-[#070A0D]',
-      headerMutedClass: 'text-[#070A0D]/80',
-      rowBgClass: 'bg-[#17191C] hover:bg-[#202328] text-white',
-      squareClass: 'bg-[#E8E8E8]',
-      accentTextClass: 'text-[#E8E8E8]',
-      statusClass: 'text-[#E8E8E8]',
-      primaryButtonClass: 'bg-[#E8E8E8] text-[#070A0D] hover:bg-white',
+      headerMutedClass: 'text-[#070A0D]/75',
+      rowBgClass: 'bg-[#16181B] hover:bg-[#1E2126] text-white',
+      squareClass: 'bg-[#B5BCC4]',
+      accentTextClass: 'text-[#CBD2D9]',
+      statusClass: 'text-[#CBD2D9]',
+      primaryButtonClass: 'bg-[#B5BCC4] text-[#070A0D] hover:bg-[#C3C9D0]',
       ...DARK_BASE_COMMON,
     };
   }
 
-  // Default solid cyan accent header with obsidian dark child rows
+  // Default softened cyan accent header with obsidian dark child rows
   return {
-    cardClass: 'bg-[#14171A] border-[#22D3EE] text-white',
-    headerBgClass: 'bg-[#22D3EE] hover:bg-[#1EC4DE] text-[#070A0D]',
+    cardClass: 'bg-[#14171A] border-[#4CAEC0]/75 text-white',
+    headerBgClass: 'bg-[#4CAEC0] hover:bg-[#3F9FB0] text-[#070A0D]',
     headerTextClass: 'text-[#070A0D]',
-    headerMutedClass: 'text-[#070A0D]/80',
+    headerMutedClass: 'text-[#070A0D]/75',
     rowBgClass: 'bg-[#14171A] hover:bg-[#191D21] text-white',
-    squareClass: 'bg-[#22D3EE]',
-    accentTextClass: 'text-[#22D3EE]',
-    statusClass: 'text-[#22D3EE]',
-    primaryButtonClass: 'bg-[#22D3EE] text-[#070A0D] hover:bg-[#22D3EE]/90',
+    squareClass: 'bg-[#4CAEC0]',
+    accentTextClass: 'text-[#6AC4D4]',
+    statusClass: 'text-[#6AC4D4]',
+    primaryButtonClass: 'bg-[#4CAEC0] text-[#070A0D] hover:bg-[#3F9FB0]',
     ...DARK_BASE_COMMON,
   };
 }
