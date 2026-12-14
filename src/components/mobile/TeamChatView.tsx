@@ -1,7 +1,7 @@
 import { MessageSquare, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatTrTime } from '../../lib/googleSheets';
-import { sameOperatorName } from '../../lib/maintenanceService';
+import { formatShortOperatorName, sameOperatorName } from '../../lib/maintenanceService';
 import type { FaultRecord, MaintenanceOperator, TeamMessage } from '../../types/app';
 
 interface TeamChatViewProps {
@@ -61,7 +61,7 @@ export function TeamChatView({
   };
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-3 sm:gap-4">
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-2.5 sm:gap-4">
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="flex items-center gap-2 text-base sm:text-lg font-bold tracking-tight text-white">
@@ -81,7 +81,7 @@ export function TeamChatView({
         </span>
       </div>
 
-      <div className="flex h-[calc(100dvh-12.5rem)] min-h-[380px] max-h-[680px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14171A] sm:h-[66vh]">
+      <div className="flex flex-1 min-h-[calc(100dvh-13.5rem)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14171A] sm:h-[68vh] sm:min-h-[420px]">
         <div
           ref={listRef}
           className="flex-1 space-y-2.5 overflow-y-auto p-3 sm:p-4"
@@ -112,7 +112,7 @@ export function TeamChatView({
                           isMine ? 'text-[#22D3EE]' : 'text-zinc-300'
                         }`}
                       >
-                        {msg.senderName} · {msg.senderDiscipline}
+                        {formatShortOperatorName(msg.senderName)} · {msg.senderDiscipline}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span className="font-mono tabular-nums text-zinc-400">
@@ -175,7 +175,7 @@ export function TeamChatView({
               value={text}
               onChange={(e) => setText(e.target.value)}
               maxLength={1000}
-              placeholder={`${currentOperator.name} olarak yaz...`}
+              placeholder={`${formatShortOperatorName(currentOperator.name)} olarak yaz...`}
               className="min-h-[48px] flex-1 rounded-xl border border-white/10 bg-[#14171A] px-3.5 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:border-[#22D3EE] focus:outline-none focus:ring-2 focus:ring-[#22D3EE]/20"
             />
             <button

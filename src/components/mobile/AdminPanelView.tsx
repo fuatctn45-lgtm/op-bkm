@@ -35,6 +35,7 @@ import {
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   formatQrBypassRemaining,
+  formatShortOperatorName,
   getJobTypeSortRank,
   isOperatorQrBypassActive,
   mergeMachineQrMappings,
@@ -679,8 +680,8 @@ export function AdminPanelView({
                                       }`}
                                     >
                                       · {isUnderIntervention
-                                        ? `Müdahalede: ${fault.assignedTo || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.join(', ')})` : ''}`
-                                        : `Atanan: ${fault.preAssignedTo}`}
+                                        ? `Müdahalede: ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
+                                        : `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`}
                                     </span>
                                     {fault.createdAt && (
                                       <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
@@ -703,7 +704,7 @@ export function AdminPanelView({
                                       <option value="">Atamayı Kaldır</option>
                                       {assignableOperators.map((op) => (
                                         <option key={op.id} value={op.name}>
-                                          {op.name} ({op.discipline})
+                                          {formatShortOperatorName(op.name)} ({op.discipline})
                                         </option>
                                       ))}
                                     </select>
@@ -750,7 +751,9 @@ export function AdminPanelView({
                                       {formatTrDateAndTime(fault.createdAt)}
                                     </span>
                                   )}
-                                  {fault.userName && <span>· Açan: {fault.userName}</span>}
+                                  {fault.userName && (
+                                    <span>· Açan: {formatShortOperatorName(fault.userName)}</span>
+                                  )}
                                 </div>
                                 {fault.description && (
                                   <p className="mt-1 pl-4 text-xs text-zinc-300 line-clamp-1">
@@ -771,7 +774,7 @@ export function AdminPanelView({
                                   <option value="">Görevli Seç...</option>
                                   {assignableOperators.map((op) => (
                                     <option key={op.id} value={op.name}>
-                                      {op.name} ({op.discipline})
+                                      {formatShortOperatorName(op.name)} ({op.discipline})
                                     </option>
                                   ))}
                                 </select>
@@ -1012,8 +1015,8 @@ export function AdminPanelView({
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-white truncate">
-                          {op.name}
+                        <div className="text-sm font-semibold text-white truncate" title={op.name}>
+                          {formatShortOperatorName(op.name)}
                         </div>
                         <div className="text-xs text-zinc-400">
                           {op.discipline} · {isOpAdmin ? 'Admin' : 'Operatör'}
@@ -1357,7 +1360,9 @@ export function AdminPanelView({
                       className="rounded-xl border border-white/10 bg-[#0D1013] p-3"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-bold text-white truncate">{row.name}</span>
+                        <span className="text-sm font-bold text-white truncate" title={row.name}>
+                          {formatShortOperatorName(row.name)}
+                        </span>
                         <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-[#22D3EE]">
                           {formatTrDuration(row.totalMinutes)}
                         </span>
@@ -1386,7 +1391,9 @@ export function AdminPanelView({
                     <tbody className="divide-y divide-white/10">
                       {operatorSummary.map((row) => (
                         <tr key={row.name}>
-                          <td className="py-2.5 pr-3 font-semibold text-white">{row.name}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-white" title={row.name}>
+                            {formatShortOperatorName(row.name)}
+                          </td>
                           <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#22D3EE]">
                             {formatTrDuration(row.totalMinutes)}
                           </td>
@@ -1415,7 +1422,9 @@ export function AdminPanelView({
                 {filteredPerformanceLogs.slice(0, 20).map((log) => (
                   <div key={log.id} className="flex items-center justify-between gap-2 py-2.5">
                     <div className="min-w-0">
-                      <span className="font-semibold text-white">{log.operator}</span>
+                      <span className="font-semibold text-white" title={log.operator}>
+                        {formatShortOperatorName(log.operator)}
+                      </span>
                       <span className="mx-1.5 text-zinc-600">·</span>
                       <span className="text-zinc-300">{log.action}</span>
                       <div className="text-[11px] text-zinc-500 truncate">
@@ -1458,7 +1467,7 @@ export function AdminPanelView({
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white">
-                        {msg.senderName}{' '}
+                        {formatShortOperatorName(msg.senderName)}{' '}
                         <span className="font-normal text-zinc-400">
                           · {msg.senderDiscipline} ·{' '}
                           {msg.createdAt ? formatTrTime(msg.createdAt) : ''}
@@ -1748,7 +1757,7 @@ export function AdminPanelView({
                             {item.machine}
                           </div>
                           <div className="text-[11px] text-zinc-400 truncate">
-                            {item.closedBy} · {item.row[11] || ''} · {item.row[9] || ''}
+                            {formatShortOperatorName(item.closedBy)} · {item.row[11] || ''} · {item.row[9] || ''}
                           </div>
                         </div>
                         <span

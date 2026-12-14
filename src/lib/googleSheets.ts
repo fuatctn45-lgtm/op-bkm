@@ -117,6 +117,10 @@ export function formatTrTime(date: Date): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
+export function formatTrTimeWithSeconds(date: Date): string {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
 export function formatTrDateAndTime(date: Date | null): string {
   if (!date || Number.isNaN(date.getTime())) {
     return '-';
@@ -139,12 +143,23 @@ const ENTRY_ONLY_LOG_ACTIONS = new Set([
   'ANA BAKIMCI OLARAK DEVRALDI',
 ]);
 
+function getInterventionDurationMs(entry: InterventionEntry): number {
+  if (entry.startedAt && entry.endedAt) {
+    const startMs = Date.parse(entry.startedAt);
+    const endMs = Date.parse(entry.endedAt);
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
+      return endMs - startMs;
+    }
+  }
+  return Math.max(0, entry.minutes) * 60000;
+}
+
 export function buildBakimLoguText(interventions: InterventionEntry[]): string {
   const byOperator = new Map<
     string,
     {
       name: string;
-      totalMinutes: number;
+      totalMs: number;
       closedFault: boolean;
       wasPrimary: boolean;
       lastPrimaryAction: string;
@@ -159,21 +174,21 @@ export function buildBakimLoguText(interventions: InterventionEntry[]): string {
     if (!upperName) continue;
 
     const upperAction = entry.action.trim().toLocaleUpperCase('tr-TR');
-    const mins = Math.max(0, Math.round(entry.minutes));
+    const durationMs = getInterventionDurationMs(entry);
 
     // Skip pure entry/join markers that do not represent completed work duration
     if (ENTRY_ONLY_LOG_ACTIONS.has(upperAction)) continue;
-    if (upperAction === 'YARDIMCI OLDU' && mins === 0 && !entry.endedAt) continue;
+    if (upperAction === 'YARDIMCI OLDU' && durationMs === 0 && !entry.endedAt) continue;
 
     const existing = byOperator.get(upperName) ?? {
       name: upperName,
-      totalMinutes: 0,
+      totalMs: 0,
       closedFault: false,
       wasPrimary: false,
       lastPrimaryAction: 'MÜDAHALE ETTİ',
     };
 
-    existing.totalMinutes += mins;
+    existing.totalMs += durationMs;
 
     if (upperAction === 'ARIZAYI KAPATTI') {
       existing.closedFault = true;
@@ -189,6 +204,10 @@ export function buildBakimLoguText(interventions: InterventionEntry[]): string {
   }
 
   return Array.from(byOperator.values())
+    .map((item) => ({
+      ...item,
+      totalMinutes: Math.max(0, Math.round(item.totalMs / 60000)),
+    }))
     .filter((item) => item.closedFault || item.totalMinutes > 0)
     .sort((a, b) => {
       if (a.closedFault !== b.closedFault) return a.closedFault ? -1 : 1;

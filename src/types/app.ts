@@ -21,6 +21,8 @@ export interface InterventionEntry {
   startedAt?: string;
   endedAt?: string;
   note?: string;
+  /** True when segment duration is held on the fault and should be logged to performansLoglari upon fault closure. */
+  pendingPerformanceLog?: boolean;
 }
 
 export interface WaitingLogEntry {

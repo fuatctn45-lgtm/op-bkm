@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -85,21 +86,41 @@ export function meetsMinLogDuration(
   return end.getTime() - start.getTime() >= minMinutes * 60000;
 }
 
-function stripLastHelperJoinMarker(
-  interventions: InterventionEntry[],
+function getEntryDurationMs(entry: InterventionEntry): number {
+  if (entry.startedAt && entry.endedAt) {
+    const startMs = Date.parse(entry.startedAt);
+    const endMs = Date.parse(entry.endedAt);
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
+      return endMs - startMs;
+    }
+  }
+  return Math.max(0, entry.minutes) * 60000;
+}
+
+function resolveHelperJoinedAt(
+  helperJoinedAt: Record<string, string>,
   helperName: string,
-): InterventionEntry[] {
-  const idx = [...interventions]
-    .reverse()
-    .findIndex(
-      (e) =>
-        e.role === 'Yardımcı' &&
-        e.action === 'YARDIMCI OLDU' &&
-        sameOperatorName(e.operator, helperName),
-    );
-  if (idx === -1) return interventions;
-  const removeAt = interventions.length - 1 - idx;
-  return interventions.filter((_, i) => i !== removeAt);
+): Date | null {
+  if (helperJoinedAt[helperName]) {
+    const exact = toDateOrNull(helperJoinedAt[helperName]);
+    if (exact) return exact;
+  }
+  const matchedKey = Object.keys(helperJoinedAt).find((k) => sameOperatorName(k, helperName));
+  if (matchedKey) {
+    return toDateOrNull(helperJoinedAt[matchedKey]);
+  }
+  return null;
+}
+
+function isDateToday(value: Date | string | null | undefined): boolean {
+  const dt = toDateOrNull(value);
+  if (!dt) return false;
+  const now = new Date();
+  return (
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate()
+  );
 }
 
 export function isFaultFromToday(createdAt: Date | null): boolean {
@@ -110,6 +131,32 @@ export function isFaultFromToday(createdAt: Date | null): boolean {
     createdAt.getMonth() === now.getMonth() &&
     createdAt.getDate() === now.getDate()
   );
+}
+
+export function isOverdueFaultOpenedToday(fault: FaultRecord): boolean {
+  if (isFaultFromToday(fault.createdAt)) return false;
+  if (fault.status === 'Müdahalede') return true;
+  if (isDateToday(fault.activeStartedAt)) return true;
+  if (isDateToday(fault.startedAt)) return true;
+  if (
+    fault.interventions.some(
+      (entry) => isDateToday(entry.startedAt) || isDateToday(entry.endedAt),
+    )
+  ) {
+    return true;
+  }
+  if (
+    fault.waitingLogs.some(
+      (w) => isDateToday(w.startedAt) || isDateToday(w.arrivedAt),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isFaultInTodayList(fault: FaultRecord): boolean {
+  return isFaultFromToday(fault.createdAt) || isOverdueFaultOpenedToday(fault);
 }
 
 export function isJobTypeVisibleForDiscipline(
@@ -188,6 +235,26 @@ export function sameOperatorName(
   const na = normalizeOperatorName(a);
   const nb = normalizeOperatorName(b);
   return na.length > 0 && na === nb;
+}
+
+export function formatShortOperatorName(name: string | null | undefined): string {
+  const cleaned = (name ?? '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  const parts = cleaned.split(' ').filter(Boolean);
+  const capitalizeTr = (word: string) => {
+    const chars = Array.from(word);
+    if (chars.length === 0) return '';
+    return (
+      chars[0].toLocaleUpperCase('tr-TR') +
+      chars.slice(1).join('').toLocaleLowerCase('tr-TR')
+    );
+  };
+  if (parts.length === 1) {
+    return capitalizeTr(parts[0]);
+  }
+  const firstInitial = Array.from(parts[0])[0]?.toLocaleUpperCase('tr-TR') ?? '';
+  const lastName = capitalizeTr(parts[parts.length - 1]);
+  return `${firstInitial}.${lastName}`;
 }
 
 export function isOperatorQrBypassActive(
@@ -431,6 +498,9 @@ function normalizeInterventions(raw: unknown): InterventionEntry[] {
       if (typeof item.note === 'string' && item.note) {
         entry.note = item.note;
       }
+      if (typeof item.pendingPerformanceLog === 'boolean') {
+        entry.pendingPerformanceLog = item.pendingPerformanceLog;
+      }
       return entry;
     });
 }
@@ -460,9 +530,17 @@ function normalizeWaitingLogs(raw: unknown): WaitingLogEntry[] {
 }
 
 function computeOperatorSummary(entries: InterventionEntry[]): Record<string, number> {
-  const summary: Record<string, number> = {};
+  const msByOp = new Map<string, { label: string; totalMs: number }>();
   for (const e of entries) {
-    summary[e.operator] = (summary[e.operator] ?? 0) + Math.max(0, Math.round(e.minutes));
+    const key = normalizeOperatorName(e.operator);
+    if (!key) continue;
+    const prev = msByOp.get(key) ?? { label: e.operator, totalMs: 0 };
+    prev.totalMs += getEntryDurationMs(e);
+    msByOp.set(key, prev);
+  }
+  const summary: Record<string, number> = {};
+  for (const { label, totalMs } of msByOp.values()) {
+    summary[label] = Math.max(0, Math.round(totalMs / 60000));
   }
   return summary;
 }
@@ -965,15 +1043,16 @@ export async function startOrJoinFaultWithQr(
 export async function leaveFaultAsHelper(
   fault: FaultRecord,
   operator: MaintenanceOperator,
-  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  _logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
 ): Promise<{ mins: number; logged: boolean }> {
   const now = new Date();
-  const joinedStr = fault.helperJoinedAt[operator.name];
-  const joinedAt = toDateOrNull(joinedStr) ?? fault.activeStartedAt ?? now;
-  const mins = diffMinutes(joinedAt, now);
-  const shouldLog =
-    mins > 0 && meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes);
+  const joinedAt =
+    resolveHelperJoinedAt(fault.helperJoinedAt, operator.name) ?? fault.activeStartedAt ?? now;
+  const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+  const mins = Math.round(elapsedMs / 60000);
+  const shouldHold = elapsedMs > 0;
 
+  // Hold helper duration on the fault; it will be aggregated & processed when the fault is closed.
   const entry: InterventionEntry = {
     operator: operator.name,
     role: 'Yardımcı',
@@ -981,15 +1060,18 @@ export async function leaveFaultAsHelper(
     minutes: mins,
     startedAt: joinedAt.toISOString(),
     endedAt: now.toISOString(),
+    pendingPerformanceLog: true,
   };
 
   const nextHelpers = fault.helpers.filter((h) => !sameOperatorName(h, operator.name));
-  const nextHelperJoinedAt = { ...fault.helperJoinedAt };
-  delete nextHelperJoinedAt[operator.name];
+  const nextHelperJoinedAt: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fault.helperJoinedAt)) {
+    if (!sameOperatorName(k, operator.name)) {
+      nextHelperJoinedAt[k] = v;
+    }
+  }
 
-  const nextInterventions = shouldLog
-    ? [...fault.interventions, entry]
-    : stripLastHelperJoinMarker(fault.interventions, operator.name);
+  const nextInterventions = shouldHold ? [...fault.interventions, entry] : [...fault.interventions];
   const nextSummary = computeOperatorSummary(nextInterventions);
 
   const path = `arizalar/${fault.id}`;
@@ -1012,20 +1094,7 @@ export async function leaveFaultAsHelper(
     activeJobKind: null,
   });
 
-  if (shouldLog) {
-    await recordPerformanceEntries(
-      [entry],
-      {
-        machine: fault.machine,
-        costCenter: fault.costCenter,
-        jobType: fault.jobType,
-        shift: fault.shift,
-      },
-      logSettings,
-    );
-  }
-
-  return { mins, logged: shouldLog };
+  return { mins, logged: shouldHold };
 }
 
 export type PauseVariationKey = 'urgent' | 'part' | 'external' | 'shift' | 'handover';
@@ -1065,45 +1134,46 @@ export async function applyFaultPauseVariation(
   variation: PauseVariationKey,
   note?: string,
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
-): Promise<void> {
+): Promise<{ heldHelpersCount: number }> {
   const now = new Date();
   const meta = VARIATION_META[variation];
   const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? now;
   const primaryMins = diffMinutes(primaryStart, now);
 
-  const newEntries: InterventionEntry[] = [];
+  const primaryEntries: InterventionEntry[] = [];
   if (primaryMins > 0) {
-    newEntries.push({
+    primaryEntries.push({
       operator: operator.name,
       role: 'Ana Operatör',
       action: meta.actionText,
       minutes: primaryMins,
       startedAt: primaryStart.toISOString(),
       endedAt: now.toISOString(),
+      pendingPerformanceLog: false,
       ...(note?.trim() ? { note: note.trim() } : {}),
     });
   }
 
-  // Also cleanly close & unlock any active helpers; skip logging helpers under helperMinLogMinutes or 0 dk
-  let baseInterventions = [...fault.interventions];
+  // Hold EVERY active helper's worked duration on the fault (even across urgent/part/external/shift/handover)
+  // so it is preserved and processed cleanly when the fault is finally closed.
+  const heldHelperEntries: InterventionEntry[] = [];
   for (const helperName of fault.helpers) {
-    const joinedAt = toDateOrNull(fault.helperJoinedAt[helperName]) ?? primaryStart;
-    const helperMins = diffMinutes(joinedAt, now);
-    if (helperMins <= 0 || !meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
-      baseInterventions = stripLastHelperJoinMarker(baseInterventions, helperName);
-      continue;
-    }
-    newEntries.push({
+    const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName) ?? primaryStart;
+    const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+    if (elapsedMs <= 0) continue;
+    const helperMins = Math.round(elapsedMs / 60000);
+    heldHelperEntries.push({
       operator: helperName,
       role: 'Yardımcı',
       action: 'YARDIMCI OLDU',
       minutes: helperMins,
       startedAt: joinedAt.toISOString(),
       endedAt: now.toISOString(),
+      pendingPerformanceLog: true,
     });
   }
 
-  const nextInterventions = [...baseInterventions, ...newEntries];
+  const nextInterventions = [...fault.interventions, ...primaryEntries, ...heldHelperEntries];
   const nextSummary = computeOperatorSummary(nextInterventions);
   const nextWaitingLogs: WaitingLogEntry[] = meta.waitingType
     ? [
@@ -1136,7 +1206,7 @@ export async function applyFaultPauseVariation(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
-  // Unlock primary + all active helpers
+  // Unlock primary + all active helpers so helpers can move to other work while their durations remain held
   const opsToUnlock = allOperators.filter(
     (op) =>
       op.id === operator.id ||
@@ -1152,16 +1222,21 @@ export async function applyFaultPauseVariation(
     });
   }
 
-  await recordPerformanceEntries(
-    newEntries,
-    {
-      machine: fault.machine,
-      costCenter: fault.costCenter,
-      jobType: fault.jobType,
-      shift: fault.shift,
-    },
-    logSettings,
-  );
+  // Only log primary operator pause immediately; helper durations are processed upon fault closure.
+  if (primaryEntries.length > 0) {
+    await recordPerformanceEntries(
+      primaryEntries,
+      {
+        machine: fault.machine,
+        costCenter: fault.costCenter,
+        jobType: fault.jobType,
+        shift: fault.shift,
+      },
+      logSettings,
+    );
+  }
+
+  return { heldHelpersCount: heldHelperEntries.length };
 }
 
 export async function markWaitingTriggerArrived(
@@ -1210,44 +1285,131 @@ export function buildClosingEntriesPreview(
   const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
   const primaryMins = diffMinutes(primaryStart, now);
 
-  const closingEntries: InterventionEntry[] = [
-    {
-      operator: primaryOperatorName,
-      role: 'Ana Operatör',
-      action: 'ARIZAYI KAPATTI',
-      minutes: primaryMins,
-      startedAt: primaryStart.toISOString(),
-      endedAt: now.toISOString(),
-    },
-  ];
+  const primaryClosingEntry: InterventionEntry = {
+    operator: primaryOperatorName,
+    role: 'Ana Operatör',
+    action: 'ARIZAYI KAPATTI',
+    minutes: primaryMins,
+    startedAt: primaryStart.toISOString(),
+    endedAt: now.toISOString(),
+    pendingPerformanceLog: true,
+  };
 
-  // Auto-close every active helper when primary operator closes; skip logging helpers under helperMinLogMinutes or 0 dk
-  let baseInterventions = [...fault.interventions];
-  const skippedHelpers: string[] = [];
+  // Capture currently active helper sessions at fault close
+  const activeHelperSegments: InterventionEntry[] = [];
   for (const helperName of fault.helpers) {
-    const joinedAt = toDateOrNull(fault.helperJoinedAt[helperName]) ?? primaryStart;
-    const helperMins = diffMinutes(joinedAt, now);
-    if (helperMins <= 0 || !meetsMinLogDuration(joinedAt, now, logSettings.helperMinLogMinutes)) {
-      baseInterventions = stripLastHelperJoinMarker(baseInterventions, helperName);
-      skippedHelpers.push(helperName);
-      continue;
-    }
-    closingEntries.push({
+    const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName) ?? primaryStart;
+    const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+    activeHelperSegments.push({
       operator: helperName,
       role: 'Yardımcı',
       action: 'YARDIMCI OLDU',
-      minutes: helperMins,
+      minutes: Math.round(elapsedMs / 60000),
       startedAt: joinedAt.toISOString(),
       endedAt: now.toISOString(),
+      pendingPerformanceLog: true,
     });
   }
 
-  const finalInterventions = [...baseInterventions, ...closingEntries];
+  // Separate primary/non-helper entries from helper segments across the entire fault lifecycle
+  const nonHelperInterventions = fault.interventions.filter((e) => e.role !== 'Yardımcı');
+  const allHelperSegments = [
+    ...fault.interventions.filter((e) => e.role === 'Yardımcı'),
+    ...activeHelperSegments,
+  ];
+
+  const helpersByOp = new Map<
+    string,
+    {
+      displayName: string;
+      segments: InterventionEntry[];
+      totalMs: number;
+      pendingMs: number;
+      earliestStart?: string;
+      latestEnd?: string;
+    }
+  >();
+
+  for (const seg of allHelperSegments) {
+    const key = normalizeOperatorName(seg.operator);
+    if (!key) continue;
+    const durationMs = getEntryDurationMs(seg);
+    // Ignore pure join markers without end timestamp or elapsed time
+    if (durationMs <= 0 && !seg.endedAt) continue;
+
+    const bucket = helpersByOp.get(key) ?? {
+      displayName: seg.operator,
+      segments: [],
+      totalMs: 0,
+      pendingMs: 0,
+    };
+
+    bucket.segments.push(seg);
+    bucket.totalMs += durationMs;
+    if (seg.pendingPerformanceLog === true) {
+      bucket.pendingMs += durationMs;
+    }
+    if (seg.startedAt && (!bucket.earliestStart || seg.startedAt < bucket.earliestStart)) {
+      bucket.earliestStart = seg.startedAt;
+    }
+    if (seg.endedAt && (!bucket.latestEnd || seg.endedAt > bucket.latestEnd)) {
+      bucket.latestEnd = seg.endedAt;
+    }
+    helpersByOp.set(key, bucket);
+  }
+
+  const qualifyingHelperSegments: InterventionEntry[] = [];
+  const helperPerformanceEntries: InterventionEntry[] = [];
+  const skippedHelpers: string[] = [];
+
+  for (const bucket of helpersByOp.values()) {
+    const totalMinutes = Math.round(bucket.totalMs / 60000);
+    const meetsThreshold =
+      totalMinutes > 0 &&
+      (logSettings.helperMinLogMinutes <= 0 ||
+        bucket.totalMs >= logSettings.helperMinLogMinutes * 60000);
+
+    if (!meetsThreshold) {
+      skippedHelpers.push(bucket.displayName);
+      continue;
+    }
+
+    qualifyingHelperSegments.push(...bucket.segments);
+
+    if (bucket.pendingMs > 0) {
+      const pendingMinutes = Math.round(bucket.pendingMs / 60000);
+      if (pendingMinutes > 0) {
+        helperPerformanceEntries.push({
+          operator: bucket.displayName,
+          role: 'Yardımcı',
+          action: 'YARDIMCI OLDU',
+          minutes: pendingMinutes,
+          ...(bucket.earliestStart ? { startedAt: bucket.earliestStart } : {}),
+          ...(bucket.latestEnd ? { endedAt: bucket.latestEnd } : {}),
+        });
+      }
+    }
+  }
+
+  const closingEntries: InterventionEntry[] = [primaryClosingEntry, ...helperPerformanceEntries];
+  const finalInterventions: InterventionEntry[] = [
+    ...nonHelperInterventions,
+    ...qualifyingHelperSegments,
+    primaryClosingEntry,
+  ];
   const totalMinutes = fault.startedAt
     ? diffMinutes(fault.startedAt, now)
     : finalInterventions.reduce((acc, item) => acc + item.minutes, 0);
 
-  return { now, closingEntries, finalInterventions, totalMinutes, skippedHelpers };
+  return {
+    now,
+    primaryClosingEntry,
+    helperPerformanceEntries,
+    closingEntries,
+    finalInterventions,
+    totalMinutes,
+    skippedHelpers,
+  };
 }
 
 export async function closeFaultArchiveToSheetsAndDelete(
@@ -1257,12 +1419,19 @@ export async function closeFaultArchiveToSheetsAndDelete(
   input: CloseFaultInput,
   sheetsWebhookUrl: string | null,
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
-): Promise<{ sheetSynced: boolean; sheetError?: string; closedHelpersCount: number }> {
-  const { now, closingEntries, finalInterventions, totalMinutes } = buildClosingEntriesPreview(
-    fault,
-    operator.name,
-    logSettings,
-  );
+): Promise<{
+  sheetSynced: boolean;
+  sheetError?: string;
+  closedHelpersCount: number;
+  processedHelpersCount: number;
+}> {
+  const {
+    now,
+    primaryClosingEntry,
+    helperPerformanceEntries,
+    finalInterventions,
+    totalMinutes,
+  } = buildClosingEntriesPreview(fault, operator.name, logSettings);
 
   const row = buildArizaGirisRow(fault, {
     faultReason: input.faultReason,
@@ -1298,17 +1467,21 @@ export async function closeFaultArchiveToSheetsAndDelete(
     handleFirestoreError(error, OperationType.CREATE, archivePath);
   }
 
-  // STEP 3: Persist Ad & Süre performance rows to performansLoglari (respecting admin min duration rules)
-  await recordPerformanceEntries(
-    closingEntries,
-    {
-      machine: fault.machine,
-      costCenter: fault.costCenter,
-      jobType: fault.jobType,
-      shift: fault.shift,
-    },
-    logSettings,
-  );
+  // STEP 3: Persist Ad & Süre performance rows to performansLoglari
+  // Primary uses normal primaryMinLogMinutes; combined helper entries already passed helperMinLogMinutes on total fault time.
+  const perfMeta = {
+    machine: fault.machine,
+    costCenter: fault.costCenter,
+    jobType: fault.jobType,
+    shift: fault.shift,
+  };
+  await recordPerformanceEntries([primaryClosingEntry], perfMeta, logSettings);
+  if (helperPerformanceEntries.length > 0) {
+    await recordPerformanceEntries(helperPerformanceEntries, perfMeta, {
+      ...logSettings,
+      helperMinLogMinutes: 0,
+    });
+  }
 
   // STEP 4: Unlock primary operator AND all active helper operators
   const opsToUnlock = allOperators.filter(
@@ -1334,7 +1507,12 @@ export async function closeFaultArchiveToSheetsAndDelete(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 
-  return { sheetSynced, sheetError, closedHelpersCount: fault.helpers.length };
+  return {
+    sheetSynced,
+    sheetError,
+    closedHelpersCount: fault.helpers.length,
+    processedHelpersCount: helperPerformanceEntries.length,
+  };
 }
 
 // ==================== ADMIN & OPERATOR ACCOUNTS ====================
@@ -2244,6 +2422,130 @@ export function subscribeArchivedFaults(onData: (records: ArchivedFaultRecord[])
       onData([]);
     },
   );
+}
+
+async function getDocsFresh(q: ReturnType<typeof query>) {
+  try {
+    return await getDocsFromServer(q);
+  } catch {
+    return await getDocs(q);
+  }
+}
+
+export async function manualRefreshAllData(): Promise<{
+  faults?: FaultRecord[];
+  operators?: MaintenanceOperator[];
+  performanceLogs?: PerformanceLogRecord[];
+  archivedFaults?: ArchivedFaultRecord[];
+  liveVeri?: Awaited<ReturnType<typeof fetchLiveVeriSheet>>;
+}> {
+  const [faultsRes, opsRes, perfRes, archRes, veriRes] = await Promise.allSettled([
+    getDocsFresh(query(collection(db, 'arizalar'), where('machine', '>=', ''), limit(200))),
+    getDocsFresh(query(collection(db, 'bakimOplari'), where('name', '>=', ''), limit(100))),
+    getDocsFresh(
+      query(
+        collection(db, 'performansLoglari'),
+        where('operator', '>=', ''),
+        orderBy('operator'),
+        limit(200),
+      ),
+    ),
+    getDocsFresh(query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150))),
+    fetchLiveVeriSheet(DEFAULT_SPREADSHEET_ID),
+  ]);
+
+  const result: {
+    faults?: FaultRecord[];
+    operators?: MaintenanceOperator[];
+    performanceLogs?: PerformanceLogRecord[];
+    archivedFaults?: ArchivedFaultRecord[];
+    liveVeri?: Awaited<ReturnType<typeof fetchLiveVeriSheet>>;
+  } = {};
+
+  if (faultsRes.status === 'fulfilled') {
+    result.faults = faultsRes.value.docs
+      .map((d) => normalizeFaultDoc(d.id, d.data() as Record<string, unknown>))
+      .filter((f) => f.status !== 'Kapandı')
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+  }
+
+  if (opsRes.status === 'fulfilled') {
+    result.operators = opsRes.value.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          name: String(data.name ?? ''),
+          pinHash: String(data.pinHash ?? ''),
+          discipline: (data.discipline as Discipline) ?? 'Teknisyen',
+          role: (data.role as OperatorRole) ?? 'operator',
+          photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
+          activeFaultId: typeof data.activeFaultId === 'string' ? data.activeFaultId : null,
+          activeFaultMachine:
+            typeof data.activeFaultMachine === 'string' ? data.activeFaultMachine : null,
+          activeRole:
+            data.activeRole === 'primary'
+              ? ('primary' as const)
+              : data.activeRole === 'helper'
+                ? ('helper' as const)
+                : null,
+          activeJobKind:
+            data.activeJobKind === 'fault'
+              ? ('fault' as const)
+              : data.activeJobKind === 'planned'
+                ? ('planned' as const)
+                : null,
+          qrBypassUntil:
+            typeof data.qrBypassUntil === 'string' && data.qrBypassUntil.trim()
+              ? data.qrBypassUntil.trim()
+              : null,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  }
+
+  if (perfRes.status === 'fulfilled') {
+    result.performanceLogs = perfRes.value.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          operator: String(data.operator ?? ''),
+          role: String(data.role ?? 'Ana Operatör'),
+          minutes: Number(data.minutes ?? 0) || 0,
+          machine: String(data.machine ?? ''),
+          costCenter: String(data.costCenter ?? ''),
+          jobType: String(data.jobType ?? ''),
+          action: String(data.action ?? ''),
+          shift: String(data.shift ?? ''),
+          createdAt: toDateOrNull(data.createdAt),
+        };
+      })
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+  }
+
+  if (archRes.status === 'fulfilled') {
+    result.archivedFaults = archRes.value.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          machine: String(data.machine ?? ''),
+          costCenter: String(data.costCenter ?? ''),
+          closedBy: String(data.closedBy ?? ''),
+          row: Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [],
+          sheetSynced: Boolean(data.sheetSynced),
+          closedAt: toDateOrNull(data.closedAt),
+        };
+      })
+      .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0));
+  }
+
+  if (veriRes.status === 'fulfilled') {
+    result.liveVeri = veriRes.value;
+  }
+
+  return result;
 }
 
 export async function syncPendingArchivesToWebhook(

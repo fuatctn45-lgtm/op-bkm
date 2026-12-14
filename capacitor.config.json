@@ -14,7 +14,7 @@
   },
   "ios": {
     "backgroundColor": "#070A0D",
-    "contentInset": "automatic",
+    "contentInset": "never",
     "allowsLinkPreview": false
   }
 }

@@ -17,6 +17,7 @@ import { buildBakimLoguText, formatTrDateAndTime, formatTrDuration } from '../..
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   diffMinutes,
+  formatShortOperatorName,
   sameOperatorName,
   type PauseVariationKey,
 } from '../../lib/maintenanceService';
@@ -207,7 +208,7 @@ export function ActiveJobView({
           {activeFault.userName && (
             <>
               <span aria-hidden="true" className="text-zinc-600">·</span>
-              <span>Bildiren: {activeFault.userName}</span>
+              <span>Bildiren: {formatShortOperatorName(activeFault.userName)}</span>
             </>
           )}
         </div>
@@ -223,14 +224,19 @@ export function ActiveJobView({
 
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 pt-3 text-xs text-zinc-300">
           <span>
-            Ana Op.: <strong className="text-white">{activeFault.assignedTo ?? '-'}</strong>
+            Ana Op.:{' '}
+            <strong className="text-white">
+              {formatShortOperatorName(activeFault.assignedTo) || '-'}
+            </strong>
           </span>
           <span className="inline-flex items-center gap-1">
             <Users className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
             <span>
               Yardımcılar:{' '}
               <strong className="text-white">
-                {activeFault.helpers.length > 0 ? activeFault.helpers.join(', ') : 'Yok'}
+                {activeFault.helpers.length > 0
+                  ? activeFault.helpers.map(formatShortOperatorName).join(', ')
+                  : 'Yok'}
               </strong>
             </span>
           </span>
@@ -280,7 +286,7 @@ export function ActiveJobView({
         <section className="rounded-xl border border-white/10 bg-[#14171A] p-5">
           <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
           <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-            Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilirsiniz. Yalnızca sizin çalıştığınız süre kaydedilir ve sadece sizin kilidiniz açılır. (Ana operatör arızayı kapatırsa siz de otomatik kapatılırsınız.)
+            Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilirsiniz. Çalıştığınız süre tutulur ve arıza kapatıldığında işlenir; yalnızca sizin kilidiniz açılır. (Ana operatör arızayı kapatırsa siz de otomatik kapatılırsınız.)
           </p>
           <button
             type="button"
@@ -378,6 +384,19 @@ export function ActiveJobView({
             <h3 className={`text-lg font-bold ${pendingMeta.textClass}`}>
               {pendingMeta.number}. {pendingMeta.label}
             </h3>
+
+            {activeFault.helpers.length > 0 && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#22D3EE]/30 bg-[#22D3EE]/10 p-3 text-xs text-zinc-200">
+                <Users className="mt-0.5 h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+                <div>
+                  Aktif yardımcı bakımcıların (
+                  <strong className="text-white">
+                    {activeFault.helpers.map(formatShortOperatorName).join(', ')}
+                  </strong>
+                  ) bu oturumdaki süreleri tutulacak, kilitleri açılacak ve arıza kapatıldığında topluca işlenecektir.
+                </div>
+              </div>
+            )}
 
             <div className="mt-4">
               <label

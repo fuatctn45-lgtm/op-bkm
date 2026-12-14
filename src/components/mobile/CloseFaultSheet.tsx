@@ -9,6 +9,8 @@ import {
 import {
   buildClosingEntriesPreview,
   DEFAULT_LOG_DURATION_SETTINGS,
+  formatShortOperatorName,
+  sameOperatorName,
   type CloseFaultInput,
 } from '../../lib/maintenanceService';
 import type {
@@ -137,15 +139,46 @@ export function CloseFaultSheet({
         {step === 'form' ? (
           <form onSubmit={handleGoToConfirm} className="flex min-h-0 flex-1 flex-col">
             <div className="flex-1 overflow-y-auto px-4 py-4 sm:p-5 space-y-3.5 sm:space-y-4">
-            {fault.helpers.length > 0 && (
-              <div className="flex items-start gap-2.5 rounded-xl border border-[#22D3EE]/30 bg-[#22D3EE]/10 p-3 text-xs text-zinc-200">
-                <Users className="mt-0.5 h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
-                <div>
-                  Arızayı kapattığınızda aktif yardımcılar (
-                  <strong className="text-white">{fault.helpers.join(', ')}</strong>) da otomatik kapatılıp süreleri loglanacak ve kilitleri açılacaktır.
+            {(() => {
+              const heldHelperNames = Array.from(
+                new Set(
+                  fault.interventions
+                    .filter(
+                      (e) =>
+                        e.role === 'Yardımcı' &&
+                        (e.endedAt || e.minutes > 0) &&
+                        !fault.helpers.some((h) => sameOperatorName(h, e.operator)),
+                    )
+                    .map((e) => e.operator),
+                ),
+              );
+              if (fault.helpers.length === 0 && heldHelperNames.length === 0) return null;
+              return (
+                <div className="flex items-start gap-2.5 rounded-xl border border-[#22D3EE]/30 bg-[#22D3EE]/10 p-3 text-xs text-zinc-200">
+                  <Users className="mt-0.5 h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+                  <div className="space-y-1">
+                    {fault.helpers.length > 0 && (
+                      <div>
+                        Arızayı kapattığınızda aktif yardımcılar (
+                        <strong className="text-white">
+                          {fault.helpers.map(formatShortOperatorName).join(', ')}
+                        </strong>
+                        ) da otomatik kapatılıp süreleri işlenecek ve kilitleri açılacaktır.
+                      </div>
+                    )}
+                    {heldHelperNames.length > 0 && (
+                      <div>
+                        Önceki aşamalarda tutulan yardımcı süreleri (
+                        <strong className="text-white">
+                          {heldHelperNames.map(formatShortOperatorName).join(', ')}
+                        </strong>
+                        ) bu kapanışta arıza ve performans kayıtlarına işlenecektir.
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div>
               <label

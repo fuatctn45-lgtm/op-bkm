@@ -20,8 +20,10 @@ import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   diffMinutes,
   findOperatorActiveFault,
+  formatShortOperatorName,
   getJobTypeSortRank,
   isFaultFromToday,
+  isFaultInTodayList,
   isJobTypeVisibleForDiscipline,
   isOwnDisciplineJobType,
   sameOperatorName,
@@ -90,12 +92,12 @@ export function LiveFaultBoard({
   );
 
   const todayFaults = useMemo(
-    () => visibleFaults.filter((f) => isFaultFromToday(f.createdAt)),
+    () => visibleFaults.filter((f) => isFaultInTodayList(f)),
     [visibleFaults],
   );
 
   const overdueFaults = useMemo(
-    () => visibleFaults.filter((f) => !isFaultFromToday(f.createdAt)),
+    () => visibleFaults.filter((f) => !isFaultInTodayList(f)),
     [visibleFaults],
   );
 
@@ -191,8 +193,10 @@ export function LiveFaultBoard({
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
                   <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>
-                    {fault.assignedTo || 'Operatör'}
-                    {fault.helpers.length > 0 ? ` (+${fault.helpers.join(', ')})` : ''}
+                    {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                    {fault.helpers.length > 0
+                      ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+                      : ''}
                   </span>
                 </span>
               ) : (
@@ -205,7 +209,12 @@ export function LiveFaultBoard({
               {!isUnderIntervention && fault.preAssignedTo && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
                   <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{fault.preAssignedTo}</span>
+                  <span>{formatShortOperatorName(fault.preAssignedTo)}</span>
+                </span>
+              )}
+              {filterMode === 'today' && !isFaultFromToday(fault.createdAt) && (
+                <span className="inline-flex items-center rounded-sm border border-amber-400/45 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                  Sarkan
                 </span>
               )}
               {fault.machineChangeRequest && (
@@ -266,7 +275,7 @@ export function LiveFaultBoard({
   const currentMeta = sectionMeta[filterMode];
 
   return (
-    <div className="space-y-4 sm:space-y-5">
+    <div className="flex flex-1 flex-col space-y-3 sm:space-y-4">
       {/* 3-Tab Filter Controls: Bugün Gelenler · Sarkanlar · Görevlerim */}
       <div className="flex items-center justify-between">
         <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#14171A] p-1 sm:w-auto">
@@ -314,8 +323,8 @@ export function LiveFaultBoard({
       </div>
 
       {/* ACTIVE VIEW: Grouped by Job Type in Compact Row Layout */}
-      <section aria-labelledby="active-faults-heading">
-        <div className="mb-3 flex items-center justify-between gap-3">
+      <section aria-labelledby="active-faults-heading" className="flex flex-1 flex-col">
+        <div className="mb-2.5 flex items-center justify-between gap-3">
           <h2
             id="active-faults-heading"
             className="flex items-center gap-2 text-base font-bold tracking-tight text-white"
@@ -332,7 +341,7 @@ export function LiveFaultBoard({
         </div>
 
         {groupedByJobType.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/15 bg-[#14171A] p-6 text-center text-sm text-zinc-400">
+          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#14171A] p-6 text-center text-sm text-zinc-400">
             {currentMeta.emptyText}
           </div>
         ) : (() => {
@@ -345,7 +354,7 @@ export function LiveFaultBoard({
             : groupedByJobType;
 
           return (
-            <div className="space-y-4">
+            <div className="flex flex-1 flex-col space-y-3.5">
               {/* FOCAL OPENED JOB-TYPE GROUP (Always promoted to top) */}
               {focusedEntry && (() => {
                 const [jobTypeKey, groupFaults] = focusedEntry;
@@ -402,9 +411,15 @@ export function LiveFaultBoard({
                 );
               })()}
 
-              {/* OTHER JOB-TYPE TILES: Metro-style tile grid matching reference image */}
+              {/* OTHER JOB-TYPE TILES: Metro-style tile grid filling phone screen */}
               {remainingEntries.length > 0 && (
-                <div className={focusedEntry ? 'border-t border-white/10 pt-3 space-y-2' : ''}>
+                <div
+                  className={
+                    focusedEntry
+                      ? 'border-t border-white/10 pt-3 space-y-2'
+                      : 'flex flex-1 flex-col'
+                  }
+                >
                   {focusedEntry && (
                     <div className="px-0.5 font-mono text-[11px] font-semibold tracking-[0.08em] text-zinc-400">
                       DİĞER İŞ TÜRLERİ
@@ -414,7 +429,7 @@ export function LiveFaultBoard({
                     className={
                       focusedEntry
                         ? 'grid grid-cols-2 gap-1.5 sm:grid-cols-3'
-                        : 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5'
+                        : 'grid flex-1 grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5 auto-rows-[minmax(132px,1fr)]'
                     }
                   >
                     {remainingEntries.map(([jobTypeKey, groupFaults]) => {
@@ -477,10 +492,10 @@ export function LiveFaultBoard({
                           type="button"
                           aria-expanded="false"
                           onClick={() => toggleGroup(jobTypeKey)}
-                          className={`flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left shadow-md transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
+                          className={`flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left shadow-md transition-transform active:scale-[0.98] max-h-[220px] ${groupTheme.headerBgClass} ${
                             isOwnType
-                              ? 'col-span-2 min-h-[126px] sm:min-h-[144px] ring-2 ring-white/35 shadow-lg'
-                              : 'min-h-[118px] sm:min-h-[136px]'
+                              ? 'col-span-2 min-h-[140px] sm:min-h-[152px] ring-2 ring-white/35 shadow-lg'
+                              : 'min-h-[132px] sm:min-h-[144px]'
                           }`}
                         >
                           {/* Top row: Category Icon left + Separate Count Badge right */}
@@ -637,8 +652,10 @@ export function LiveFaultBoard({
                     <div className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-300">
                       <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
-                        {fault.assignedTo || 'Operatör'}
-                        {fault.helpers.length > 0 ? ` (+${fault.helpers.join(', ')})` : ''}
+                        {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                        {fault.helpers.length > 0
+                          ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+                          : ''}
                       </span>
                     </div>
                   ) : (
@@ -675,10 +692,12 @@ export function LiveFaultBoard({
                   )}
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-zinc-400">
                     {fault.shift && <span>{fault.shift}</span>}
-                    {fault.userName && <span>· Açan: {fault.userName}</span>}
+                    {fault.userName && (
+                      <span>· Açan: {formatShortOperatorName(fault.userName)}</span>
+                    )}
                     {fault.preAssignedTo && (
                       <span className="font-semibold text-amber-300">
-                        · Atanan: {fault.preAssignedTo}
+                        · Atanan: {formatShortOperatorName(fault.preAssignedTo)}
                       </span>
                     )}
                   </div>
@@ -701,7 +720,7 @@ export function LiveFaultBoard({
                         {fault.machineChangeRequest.currentMachine}
                       </span>{' '}
                       → <strong className="text-white">{fault.machineChangeRequest.requestedMachine}</strong>{' '}
-                      ({fault.machineChangeRequest.requestedBy})
+                      ({formatShortOperatorName(fault.machineChangeRequest.requestedBy)})
                     </div>
                   </div>
                 )}

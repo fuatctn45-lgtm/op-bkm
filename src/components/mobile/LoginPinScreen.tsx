@@ -55,8 +55,8 @@ export function LoginPinScreen({ operators, onPinSuccess }: LoginPinScreenProps)
   };
 
   return (
-    <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#070A0D] px-4 py-4 pt-safe pb-safe sm:py-8">
-      <div className="w-full max-w-sm sm:max-w-md rounded-2xl border border-white/10 bg-[#14171A] p-5 sm:p-8">
+    <div className="flex min-h-[100dvh] w-full flex-col justify-center bg-[#070A0D] px-2.5 py-3 pt-safe pb-safe sm:items-center sm:px-4 sm:py-8">
+      <div className="w-full sm:max-w-md rounded-2xl border border-white/10 bg-[#14171A] p-4 sm:p-8">
         <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-4 sm:pb-5">
           <div>
             <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.14em] text-zinc-400">

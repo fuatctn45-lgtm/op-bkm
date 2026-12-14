@@ -9,6 +9,7 @@ import { useMemo, useState } from 'react';
 import { formatTrDateAndTime, formatTrDuration, formatTrTime } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
+  formatShortOperatorName,
   getJobTypeSortRank,
   isJobTypeVisibleForDiscipline,
   isOwnDisciplineJobType,
@@ -125,7 +126,11 @@ export function DailyLogsView({
 
       const shift = normalizeShiftLabel(row[4], rec.closedAt);
       const machine = (rec.machine || row[3] || 'Bilinmeyen Makine').trim();
-      const bakimLogu = (row[8] && row[8] !== '-' ? row[8] : `${rec.closedBy.toLocaleUpperCase('tr-TR')} - ARIZAYI KAPATTI`).trim();
+      const bakimLogu = (
+        row[8] && row[8] !== '-'
+          ? row[8]
+          : `${formatShortOperatorName(rec.closedBy)} - ARIZAYI KAPATTI`
+      ).trim();
 
       closedMachineKeys.add(`${machine.toLocaleUpperCase('tr-TR')}::${shift}`);
 
@@ -185,7 +190,7 @@ export function DailyLogsView({
         jobType,
         timeRange: log.createdAt ? formatTrTime(log.createdAt) : '-',
         durationText: formatTrDuration(log.minutes),
-        summaryText: `${log.operator.toLocaleUpperCase('tr-TR')} - ${labelAction} (${Math.round(log.minutes)} dk)`,
+        summaryText: `${formatShortOperatorName(log.operator)} - ${labelAction} (${Math.round(log.minutes)} dk)`,
         openedAtText: formatTrDateAndTime(log.createdAt),
         openedBy: '-',
         description: '',
@@ -468,7 +473,9 @@ export function DailyLogsView({
                                     {item.costCenter && (
                                       <span className="font-mono">· {item.costCenter}</span>
                                     )}
-                                    {item.openedBy !== '-' && <span>· Açan: {item.openedBy}</span>}
+                                    {item.openedBy !== '-' && (
+                                      <span>· Açan: {formatShortOperatorName(item.openedBy)}</span>
+                                    )}
                                   </div>
                                   {item.description && (
                                     <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-zinc-200">

@@ -11,6 +11,7 @@ import {
   Home,
   KeyRound,
   MessageSquare,
+  RefreshCw,
   ShieldCheck,
   Wrench,
   X,
@@ -34,6 +35,7 @@ import {
   DEFAULT_SPREADSHEET_ID,
   DEFAULT_VERI_OPERATORS,
   fetchLiveVeriSheet,
+  formatTrTimeWithSeconds,
 } from './lib/googleSheets';
 import {
   applyFaultPauseVariation,
@@ -48,9 +50,11 @@ import {
   deleteTeamMessageByAdmin,
   findOperatorActiveFault,
   forceUnlockOperator,
+  formatShortOperatorName,
   isJobTypeVisibleForDiscipline,
   isOperatorQrBypassActive,
   leaveFaultAsHelper,
+  manualRefreshAllData,
   markWaitingTriggerArrived,
   mergeMachineQrMappings,
   rejectFaultMachineChangeByAdmin,
@@ -217,6 +221,8 @@ export default function App() {
   const [webhookLoaded, setWebhookLoaded] = useState(false);
   const [chatLinkedFault, setChatLinkedFault] = useState<FaultRecord | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [incomingMessageBanner, setIncomingMessageBanner] = useState<TeamMessage | null>(null);
   const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
@@ -345,6 +351,7 @@ export default function App() {
       (list) => {
         setOperators(list);
         setOperatorsLoaded(true);
+        setLastUpdatedAt(new Date());
       },
       (err) => {
         setOperatorsLoaded(true);
@@ -353,7 +360,10 @@ export default function App() {
     );
 
     const unsubFaults = subscribeFaults(
-      (list) => setFaults(list),
+      (list) => {
+        setFaults(list);
+        setLastUpdatedAt(new Date());
+      },
       (err) => showToast('error', `Arızalar yüklenemedi: ${err.message}`),
     );
 
@@ -364,6 +374,7 @@ export default function App() {
           messagesBootstrappedRef.current = true;
         }
         setMessages(list);
+        setLastUpdatedAt(new Date());
       },
       () => {
         messagesBootstrappedRef.current = true;
@@ -371,7 +382,10 @@ export default function App() {
     );
 
     const unsubPerf = subscribePerformanceLogs(
-      (list) => setPerformanceLogs(list),
+      (list) => {
+        setPerformanceLogs(list);
+        setLastUpdatedAt(new Date());
+      },
       () => {
         // Non-fatal if collection empty
       },
@@ -384,7 +398,10 @@ export default function App() {
     const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
     const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
-    const unsubArchives = subscribeArchivedFaults((records) => setArchivedFaults(records));
+    const unsubArchives = subscribeArchivedFaults((records) => {
+      setArchivedFaults(records);
+      setLastUpdatedAt(new Date());
+    });
     const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
 
     return () => {
@@ -590,7 +607,45 @@ export default function App() {
     } else {
       setActiveTab('faults');
     }
-    showToast('success', `Hoş geldiniz, ${operator.name} (${operator.discipline})`);
+    showToast(
+      'success',
+      `Hoş geldiniz, ${formatShortOperatorName(operator.name)} (${operator.discipline})`,
+    );
+  };
+
+  const handleManualRefresh = async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      const refreshed = await manualRefreshAllData();
+      if (refreshed.faults) setFaults(refreshed.faults);
+      if (refreshed.operators) {
+        setOperators(refreshed.operators);
+        setOperatorsLoaded(true);
+      }
+      if (refreshed.performanceLogs) setPerformanceLogs(refreshed.performanceLogs);
+      if (refreshed.archivedFaults) setArchivedFaults(refreshed.archivedFaults);
+      if (refreshed.liveVeri && refreshed.liveVeri.source === 'sheets') {
+        setReferenceLists(refreshed.liveVeri);
+        const targetOps = refreshed.operators ?? operators;
+        if (refreshed.liveVeri.sheetOperators.length > 0 && targetOps.length > 0) {
+          void syncOperatorsFromVeriSheet(refreshed.liveVeri.sheetOperators, targetOps).catch(
+            () => {},
+          );
+        }
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+      const now = new Date();
+      setLastUpdatedAt(now);
+      showToast('success', `Sistem güncellendi (${formatTrTimeWithSeconds(now)})`);
+    } catch {
+      showToast('error', 'Güncelleme sırasında bağlantı hatası oluştu.');
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
   const executeStartFault = async (fault: FaultRecord) => {
@@ -671,7 +726,7 @@ export default function App() {
   ) => {
     if (!currentOperator) return;
     try {
-      await applyFaultPauseVariation(
+      const { heldHelpersCount } = await applyFaultPauseVariation(
         fault,
         currentOperator,
         operators,
@@ -682,7 +737,12 @@ export default function App() {
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
-      showToast('success', 'Süre kaydedildi ve iş kilidiniz açıldı.');
+      showToast(
+        'success',
+        heldHelpersCount > 0
+          ? `Süre kaydedildi ve iş kilitleri açıldı. ${heldHelpersCount} yardımcı bakımcının süresi tutuldu; arıza kapatıldığında işlenecektir.`
+          : 'Süre kaydedildi ve iş kilidiniz açıldı.',
+      );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'İşlem kaydedilemedi.');
     }
@@ -698,8 +758,8 @@ export default function App() {
       showToast(
         'success',
         logged
-          ? `Yardımcılıktan çıkıldı (${mins} dk kaydedildi). Yalnızca sizin kilidiniz açıldı.`
-          : `Yardımcılıktan çıkıldı (${logSettings.helperMinLogMinutes} dk altı olduğu için log alınmadı). Yalnızca sizin kilidiniz açıldı.`,
+          ? `Yardımcılıktan çıkıldı (${mins > 0 ? `${mins} dk` : 'çalışılan süre'} tutuldu, arıza kapatıldığında işlenecektir). Yalnızca sizin kilidiniz açıldı.`
+          : 'Yardımcılıktan çıkıldı. Yalnızca sizin kilidiniz açıldı.',
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Çıkış yapılamadı.');
@@ -708,7 +768,7 @@ export default function App() {
 
   const handleConfirmCloseFault = async (input: CloseFaultInput) => {
     if (!closingFault || !currentOperator) return;
-    const { sheetSynced, sheetError, closedHelpersCount } =
+    const { sheetSynced, sheetError, closedHelpersCount, processedHelpersCount } =
       await closeFaultArchiveToSheetsAndDelete(
         closingFault,
         currentOperator,
@@ -722,7 +782,11 @@ export default function App() {
     setSelectedActiveFaultId(null);
     setActiveTab('faults');
     const helperSuffix =
-      closedHelpersCount > 0 ? ` ve ${closedHelpersCount} yardımcı da kapatıldı.` : '.';
+      processedHelpersCount > 0
+        ? ` (${processedHelpersCount} yardımcı bakımcı süresi işlendi${closedHelpersCount > 0 ? ', aktif yardımcılar kapatıldı' : ''}).`
+        : closedHelpersCount > 0
+          ? ` ve ${closedHelpersCount} yardımcı da kapatıldı.`
+          : '.';
     if (sheetSynced) {
       showToast(
         'success',
@@ -876,17 +940,17 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-[100dvh] bg-[#070A0D] text-zinc-100">
+    <div className="flex min-h-[100dvh] w-full flex-col bg-[#070A0D] text-zinc-100">
       {/* Compact Sticky Top App Bar with Notch Safe-Area */}
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe">
-        <div className="mx-auto flex h-13 sm:h-14 max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 md:gap-8 md:px-6">
+      <header className="sticky top-0 z-30 w-full border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe">
+        <div className="mx-auto flex h-13 sm:h-14 w-full max-w-6xl items-center justify-between gap-1.5 sm:gap-2.5 px-2 sm:px-4 md:gap-6 md:px-6">
           {/* Zone 1: Home Icon Button */}
           <button
             type="button"
             onClick={() => setActiveTab('faults')}
             aria-label="Ana Sayfa"
             title="Ana Sayfa"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+            className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
               activeTab === 'faults'
                 ? 'border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE]'
                 : 'border-white/15 bg-[#14171A] text-zinc-200 hover:border-white/30 hover:text-white'
@@ -931,14 +995,14 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Operator Identity + Quick Chat Alert + Quick PIN Switch */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Zone 3: Last Update Clock + Manual Refresh + Quick Chat Alert + Short Operator Name */}
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {unreadMessageCount > 0 && activeTab !== 'chat' && (
               <button
                 type="button"
                 onClick={() => setActiveTab('chat')}
                 aria-label={`${unreadMessageCount} okunmamış sohbet mesajı`}
-                className="relative inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-red-500/60 bg-red-500/20 px-2.5 text-xs font-bold text-red-200 shadow-[0_0_14px_rgba(239,68,68,0.35)] transition-colors hover:bg-red-500/30 md:hidden"
+                className="relative inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-500/60 bg-red-500/20 px-2 text-xs font-bold text-red-200 shadow-[0_0_14px_rgba(239,68,68,0.35)] transition-colors hover:bg-red-500/30 md:hidden"
               >
                 <span className="relative flex h-2 w-2" aria-hidden="true">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
@@ -950,15 +1014,46 @@ export default function App() {
                 </span>
               </button>
             )}
+
+            {/* Last Updated Time + Manual Refresh Icon Button */}
+            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14171A] pl-2 pr-1 py-0.5 shrink-0">
+              <div className="flex flex-col leading-none">
+                <span className="text-[8px] font-semibold uppercase tracking-wider text-zinc-500">
+                  Son Günc.
+                </span>
+                <span
+                  className="font-mono text-[11px] sm:text-xs font-bold tabular-nums text-zinc-100"
+                  title={`Son güncelleme: ${formatTrTimeWithSeconds(lastUpdatedAt)}`}
+                >
+                  {formatTrTimeWithSeconds(lastUpdatedAt)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleManualRefresh()}
+                disabled={isRefreshing}
+                aria-label="Sistemi manuel güncelle"
+                title="Sistemi manuel güncelle"
+                className="flex h-8 w-8 items-center justify-center rounded-md bg-[#22D3EE]/15 text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-95 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+
             <PWAInstallButton />
             <button
               type="button"
               onClick={handleOperatorSwitch}
-              title="Operatör / Şifre Değiştir"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#14171A] px-2.5 sm:px-3 text-xs font-semibold text-zinc-100 transition-colors hover:border-white/30 hover:bg-[#191E22] whitespace-nowrap shrink-0"
+              title={`${currentOperator.name} · Operatör / Şifre Değiştir`}
+              className="inline-flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#14171A] px-2 sm:px-3 text-xs font-semibold text-zinc-100 transition-colors hover:border-white/30 hover:bg-[#191E22] whitespace-nowrap shrink-0"
             >
               <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
-              <span className="max-w-[84px] sm:max-w-[130px] truncate">{currentOperator.name}</span>
+              <span className="max-w-[92px] sm:max-w-[130px] truncate">
+                {formatShortOperatorName(currentOperator.name)}
+              </span>
             </button>
           </div>
         </div>
@@ -966,8 +1061,8 @@ export default function App() {
 
       {/* Live Top Incoming Message Alert Banner (visible from any tab) */}
       {incomingMessageBanner && (
-        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 border-b border-red-500/45 bg-[#190D10]/95 backdrop-blur-md text-white shadow-lg">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 py-2 md:px-6">
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b border-red-500/45 bg-[#190D10]/95 backdrop-blur-md text-white shadow-lg">
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
             <button
               type="button"
               onClick={() => {
@@ -983,7 +1078,9 @@ export default function App() {
                 <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-red-400">
                   <span>YENİ MESAJ</span>
                   <span aria-hidden="true" className="text-zinc-500">·</span>
-                  <span className="truncate font-sans text-white">{incomingMessageBanner.senderName}</span>
+                  <span className="truncate font-sans text-white">
+                    {formatShortOperatorName(incomingMessageBanner.senderName)}
+                  </span>
                   {incomingMessageBanner.machine && (
                     <>
                       <span aria-hidden="true" className="text-zinc-500">·</span>
@@ -1018,8 +1115,8 @@ export default function App() {
         const firstFault = pendingMachineRequests[0];
         const req = firstFault.machineChangeRequest!;
         return (
-          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg">
-            <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 px-3 sm:px-4 py-2 md:px-6">
+          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg">
+            <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
               <button
                 type="button"
                 onClick={() => setActiveTab('admin')}
@@ -1032,7 +1129,9 @@ export default function App() {
                   <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-amber-300">
                     <span>YANLIŞ MAKİNE TALEBİ ({pendingMachineRequests.length})</span>
                     <span aria-hidden="true" className="text-zinc-500">·</span>
-                    <span className="truncate font-sans text-white">{req.requestedBy}</span>
+                    <span className="truncate font-sans text-white">
+                      {formatShortOperatorName(req.requestedBy)}
+                    </span>
                   </div>
                   <p className="truncate text-xs font-medium text-amber-100">
                     {req.currentMachine || firstFault.machine} →{' '}
@@ -1050,10 +1149,10 @@ export default function App() {
 
       {/* Toast Feedback Banner */}
       {toast && (
-        <div className="mx-auto max-w-6xl px-3 sm:px-4 pt-2.5 md:px-6">
+        <div className="mx-auto w-full max-w-6xl px-2 sm:px-4 pt-2 md:px-6">
           <div
             role="status"
-            className={`flex items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+            className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-xs font-medium ${
               toast.kind === 'success'
                 ? 'border-emerald-400/35 bg-emerald-950/60 text-emerald-100'
                 : 'border-red-500/40 bg-red-950/60 text-red-100'
@@ -1079,8 +1178,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Scrollable Viewport */}
-      <main className="mx-auto max-w-6xl px-3 sm:px-4 py-3.5 sm:py-5 pb-safe-nav md:px-6 md:py-6 md:pb-10">
+      {/* Main Scrollable Viewport — Full-screen edge-to-edge on phones */}
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-2 py-2.5 pb-safe-nav sm:px-4 sm:py-4 md:px-6 md:py-6 md:pb-10">
         {activeTab === 'faults' && (
           <LiveFaultBoard
             faults={faults}
