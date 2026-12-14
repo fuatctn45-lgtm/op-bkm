@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   ArrowLeftRight,
   BarChart3,
@@ -119,6 +120,50 @@ const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
 
 type AdminSubTab = 'assign' | 'operators' | 'qr' | 'performance' | 'messages';
 
+interface OperatorWorkload {
+  operator: MaintenanceOperator;
+  key: string;
+  activeFaults: { fault: FaultRecord; role: 'Ana' | 'Yrd' }[];
+  queuedFaults: FaultRecord[];
+  totalOpenCount: number;
+  todayMinutes: number;
+  status: 'busy' | 'assigned' | 'idle';
+}
+
+function isSameLocalDay(date: Date | null | undefined, ref: Date): boolean {
+  if (!date) return false;
+  return (
+    date.getFullYear() === ref.getFullYear() &&
+    date.getMonth() === ref.getMonth() &&
+    date.getDate() === ref.getDate()
+  );
+}
+
+function shortDisciplineLabel(discipline: Discipline): string {
+  if (discipline === 'Mekanik') return 'Mek';
+  if (discipline === 'Elektrik') return 'Elk';
+  if (discipline === 'Admin') return 'Adm';
+  return 'Tek';
+}
+
+function formatOperatorSelectOption(op: MaintenanceOperator, load?: OperatorWorkload): string {
+  const base = `${formatShortOperatorName(op.name)} (${shortDisciplineLabel(op.discipline)})`;
+  if (!load) return base;
+  const minsSuffix = load.todayMinutes > 0 ? ` · ${formatTrDuration(load.todayMinutes)}` : '';
+  if (load.totalOpenCount === 0) {
+    return `${base} — Boşta${minsSuffix}`;
+  }
+  const activeCount = load.activeFaults.length;
+  const queuedCount = load.queuedFaults.length;
+  if (activeCount > 0 && queuedCount > 0) {
+    return `${base} — ${load.totalOpenCount} iş (${activeCount} aktif, ${queuedCount} atanan)`;
+  }
+  if (activeCount > 0) {
+    return `${base} — ${activeCount} aktif${minsSuffix}`;
+  }
+  return `${base} — ${queuedCount} atanan${minsSuffix}`;
+}
+
 export function AdminPanelView({
   currentAdmin,
   faults,
@@ -155,6 +200,9 @@ export function AdminPanelView({
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
+  const [workloadPanelOpen, setWorkloadPanelOpen] = useState(true);
+  const [workloadDisciplineFilter, setWorkloadDisciplineFilter] = useState<'ALL' | Discipline>('ALL');
+  const [selectedWorkloadOpKey, setSelectedWorkloadOpKey] = useState<string | null>(null);
   const [machineReqBusyId, setMachineReqBusyId] = useState<string | null>(null);
   const [pendingDeleteFault, setPendingDeleteFault] = useState<FaultRecord | null>(null);
   const [deletingFault, setDeletingFault] = useState(false);
@@ -333,6 +381,136 @@ export function AdminPanelView({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'tr'));
   }, [operators]);
 
+  const operatorWorkloads = useMemo(() => {
+    const today = new Date(nowMs);
+    const todayMinutesByOp = new Map<string, number>();
+
+    for (const log of performanceLogs) {
+      if (!isSameLocalDay(log.createdAt, today)) continue;
+      const key = normalizeOperatorName(log.operator);
+      if (!key) continue;
+      todayMinutesByOp.set(key, (todayMinutesByOp.get(key) ?? 0) + (log.minutes || 0));
+    }
+
+    const list: OperatorWorkload[] = assignableOperators.map((op) => {
+      const key = normalizeOperatorName(op.name);
+      const activeFaults: { fault: FaultRecord; role: 'Ana' | 'Yrd' }[] = [];
+      const activeIds = new Set<string>();
+      const queuedFaults: FaultRecord[] = [];
+
+      for (const f of faults) {
+        if (f.status === 'Müdahalede') {
+          if (sameOperatorName(f.assignedTo, op.name)) {
+            activeFaults.push({ fault: f, role: 'Ana' });
+            activeIds.add(f.id);
+            continue;
+          }
+          if (f.helpers.some((h) => sameOperatorName(h, op.name))) {
+            activeFaults.push({ fault: f, role: 'Yrd' });
+            activeIds.add(f.id);
+            continue;
+          }
+        }
+        if (sameOperatorName(f.preAssignedTo, op.name) && !activeIds.has(f.id)) {
+          queuedFaults.push(f);
+        }
+      }
+
+      const totalOpenCount = activeFaults.length + queuedFaults.length;
+      const status: OperatorWorkload['status'] =
+        activeFaults.length > 0 ? 'busy' : queuedFaults.length > 0 ? 'assigned' : 'idle';
+
+      return {
+        operator: op,
+        key,
+        activeFaults,
+        queuedFaults,
+        totalOpenCount,
+        todayMinutes: todayMinutesByOp.get(key) ?? 0,
+        status,
+      };
+    });
+
+    return list;
+  }, [assignableOperators, faults, performanceLogs, nowMs]);
+
+  const workloadByName = useMemo(() => {
+    const map = new Map<string, OperatorWorkload>();
+    for (const item of operatorWorkloads) {
+      map.set(item.key, item);
+    }
+    return map;
+  }, [operatorWorkloads]);
+
+  // Options for assignment dropdowns: least busy (Boşta) operators first
+  const operatorsSortedForAssign = useMemo(() => {
+    return [...assignableOperators].sort((a, b) => {
+      const loadA = workloadByName.get(normalizeOperatorName(a.name));
+      const loadB = workloadByName.get(normalizeOperatorName(b.name));
+      const openDiff = (loadA?.totalOpenCount ?? 0) - (loadB?.totalOpenCount ?? 0);
+      if (openDiff !== 0) return openDiff;
+      const activeDiff = (loadA?.activeFaults.length ?? 0) - (loadB?.activeFaults.length ?? 0);
+      if (activeDiff !== 0) return activeDiff;
+      const minDiff = (loadA?.todayMinutes ?? 0) - (loadB?.todayMinutes ?? 0);
+      if (minDiff !== 0) return minDiff;
+      return a.name.localeCompare(b.name, 'tr');
+    });
+  }, [assignableOperators, workloadByName]);
+
+  // Panel list: show all field operators + any admin who currently has assigned/active load or logged work today
+  const teamWorkloadList = useMemo(() => {
+    return operatorWorkloads
+      .filter(
+        (w) =>
+          w.operator.role !== 'admin' ||
+          w.totalOpenCount > 0 ||
+          w.todayMinutes > 0,
+      )
+      .sort((a, b) => {
+        if (b.totalOpenCount !== a.totalOpenCount) return b.totalOpenCount - a.totalOpenCount;
+        if (b.activeFaults.length !== a.activeFaults.length) {
+          return b.activeFaults.length - a.activeFaults.length;
+        }
+        if (b.todayMinutes !== a.todayMinutes) return b.todayMinutes - a.todayMinutes;
+        return a.operator.name.localeCompare(b.operator.name, 'tr');
+      });
+  }, [operatorWorkloads]);
+
+  const availableWorkloadDisciplines = useMemo(() => {
+    const set = new Set<Discipline>();
+    for (const w of teamWorkloadList) {
+      set.add(w.operator.discipline);
+    }
+    return Array.from(set);
+  }, [teamWorkloadList]);
+
+  const filteredTeamWorkloads = useMemo(() => {
+    if (workloadDisciplineFilter === 'ALL') return teamWorkloadList;
+    return teamWorkloadList.filter((w) => w.operator.discipline === workloadDisciplineFilter);
+  }, [teamWorkloadList, workloadDisciplineFilter]);
+
+  const workloadStats = useMemo(() => {
+    let idleCount = 0;
+    let busyCount = 0;
+    let assignedOnlyCount = 0;
+    let maxOpenLoad = 3;
+    for (const w of teamWorkloadList) {
+      if (w.status === 'busy') busyCount += 1;
+      else if (w.status === 'assigned') assignedOnlyCount += 1;
+      else idleCount += 1;
+      if (w.totalOpenCount > maxOpenLoad) maxOpenLoad = w.totalOpenCount;
+    }
+    const unassignedFaultCount = faults.filter(
+      (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
+    ).length;
+    return { idleCount, busyCount, assignedOnlyCount, maxOpenLoad, unassignedFaultCount };
+  }, [teamWorkloadList, faults]);
+
+  const selectedWorkloadOperator = useMemo(() => {
+    if (!selectedWorkloadOpKey) return null;
+    return teamWorkloadList.find((w) => w.key === selectedWorkloadOpKey) ?? null;
+  }, [selectedWorkloadOpKey, teamWorkloadList]);
+
   const groupedAssignFaults = useMemo(() => {
     const map = new Map<string, FaultRecord[]>();
     for (const fault of faults) {
@@ -373,7 +551,7 @@ export function AdminPanelView({
             </span>
           </h2>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Yönetici: <span className="text-zinc-200">{currentAdmin.name}</span> · Görevli atama, operatörler, performans ve Sheets bağlantısı
+            Yönetici: <span className="text-zinc-200">{formatShortOperatorName(currentAdmin.name)}</span> · Görevli atama, operatörler, performans ve Sheets bağlantısı
           </p>
         </div>
       </div>
@@ -470,7 +648,7 @@ export function AdminPanelView({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="font-bold text-amber-300">
-                          Bildiren: {req.requestedBy}
+                          Bildiren: {formatShortOperatorName(req.requestedBy)}
                         </span>
                         <span className="font-mono text-zinc-400 tabular-nums">
                           {formatTrDateAndTime(new Date(req.requestedAt))}
@@ -571,6 +749,278 @@ export function AdminPanelView({
             </section>
           )}
 
+          {/* LIVE TEAM WORKLOAD SUMMARY PANEL */}
+          {teamWorkloadList.length > 0 && (
+            <section className="overflow-hidden rounded-xl border border-white/10 bg-[#14171A]">
+              <button
+                type="button"
+                aria-expanded={workloadPanelOpen}
+                onClick={() => setWorkloadPanelOpen((prev) => !prev)}
+                className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Activity className="h-4 w-4 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+                  <span className="text-xs font-extrabold tracking-tight text-white sm:text-sm">
+                    Ekip İş Yükü
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold tabular-nums">
+                    <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                      {workloadStats.idleCount} boşta
+                    </span>
+                    <span className="rounded-md bg-cyan-500/15 px-1.5 py-0.5 text-cyan-300">
+                      {workloadStats.busyCount} müdahalede
+                    </span>
+                    {workloadStats.unassignedFaultCount > 0 && (
+                      <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
+                        {workloadStats.unassignedFaultCount} atanmamış
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${
+                    workloadPanelOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {workloadPanelOpen && (
+                <div className="border-t border-white/10 p-2.5 space-y-2.5">
+                  {availableWorkloadDisciplines.length > 1 && (
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                      <button
+                        type="button"
+                        onClick={() => setWorkloadDisciplineFilter('ALL')}
+                        className={`min-h-[28px] shrink-0 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                          workloadDisciplineFilter === 'ALL'
+                            ? 'bg-[#22D3EE] text-[#070A0D]'
+                            : 'bg-[#0D1013] text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        Tümü ({teamWorkloadList.length})
+                      </button>
+                      {availableWorkloadDisciplines.map((disc) => {
+                        const count = teamWorkloadList.filter(
+                          (w) => w.operator.discipline === disc,
+                        ).length;
+                        return (
+                          <button
+                            key={disc}
+                            type="button"
+                            onClick={() => setWorkloadDisciplineFilter(disc)}
+                            className={`min-h-[28px] shrink-0 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                              workloadDisciplineFilter === disc
+                                ? 'bg-[#22D3EE] text-[#070A0D]'
+                                : 'bg-[#0D1013] text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {disc} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
+                    {filteredTeamWorkloads.map((w) => {
+                      const isSelected = selectedWorkloadOpKey === w.key;
+                      const loadRatio =
+                        w.totalOpenCount === 0 ? 0 : w.totalOpenCount / workloadStats.maxOpenLoad;
+                      const barWidthClass =
+                        loadRatio <= 0
+                          ? 'w-0'
+                          : loadRatio <= 0.25
+                            ? 'w-1/4'
+                            : loadRatio <= 0.45
+                              ? 'w-2/5'
+                              : loadRatio <= 0.65
+                                ? 'w-3/5'
+                                : loadRatio <= 0.85
+                                  ? 'w-4/5'
+                                  : 'w-full';
+                      const barColor =
+                        w.totalOpenCount >= 3
+                          ? 'bg-rose-400'
+                          : w.totalOpenCount === 2
+                            ? 'bg-amber-400'
+                            : 'bg-[#22D3EE]';
+                      const dotColor =
+                        w.status === 'busy'
+                          ? 'bg-[#22D3EE]'
+                          : w.status === 'assigned'
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400';
+                      const badgeClass =
+                        w.totalOpenCount >= 3
+                          ? 'bg-rose-500/20 text-rose-200'
+                          : w.status === 'busy'
+                            ? 'bg-cyan-500/20 text-cyan-200'
+                            : w.status === 'assigned'
+                              ? 'bg-amber-500/20 text-amber-200'
+                              : 'bg-emerald-500/15 text-emerald-300';
+
+                      return (
+                        <button
+                          key={w.operator.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
+                          }
+                          className={`flex flex-col justify-between rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                            isSelected
+                              ? 'border-[#22D3EE] bg-[#0F1B20]'
+                              : w.totalOpenCount >= 3
+                                ? 'border-rose-500/35 bg-[#191114] hover:border-rose-400/60'
+                                : 'border-white/10 bg-[#0D1013] hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-xs font-bold text-white">
+                                {formatShortOperatorName(w.operator.name)}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-mono text-[9px] font-bold uppercase text-zinc-400">
+                              {shortDisciplineLabel(w.operator.discipline)}
+                            </span>
+                          </div>
+
+                          <div className="mt-1.5 flex items-center justify-between gap-1">
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${badgeClass}`}
+                            >
+                              {w.totalOpenCount === 0
+                                ? 'Boşta'
+                                : w.activeFaults.length > 0 && w.queuedFaults.length > 0
+                                  ? `${w.activeFaults.length} akt + ${w.queuedFaults.length} atn`
+                                  : w.activeFaults.length > 0
+                                    ? `${w.activeFaults.length} aktif`
+                                    : `${w.queuedFaults.length} atanan`}
+                            </span>
+                            {w.todayMinutes > 0 && (
+                              <span className="font-mono text-[10px] font-semibold text-zinc-400 tabular-nums">
+                                {formatTrDuration(w.todayMinutes)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                            <div
+                              className={`h-full rounded-full transition-all ${barWidthClass} ${barColor}`}
+                            />
+                          </div>
+
+                          {w.activeFaults.length > 0 ? (
+                            <div className="mt-1 truncate text-[10px] font-medium text-cyan-200/90">
+                              {w.activeFaults[0].fault.machine}
+                            </div>
+                          ) : w.queuedFaults.length > 0 ? (
+                            <div className="mt-1 truncate text-[10px] font-medium text-amber-200/80">
+                              {w.queuedFaults[0].machine}
+                              {w.queuedFaults.length > 1 ? ` +${w.queuedFaults.length - 1}` : ''}
+                            </div>
+                          ) : (
+                            <div className="mt-1 text-[10px] text-zinc-500">
+                              Görev almaya hazır
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {selectedWorkloadOperator && (
+                    <div className="rounded-lg border border-[#22D3EE]/35 bg-[#0A1115] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="font-bold text-white">
+                            {formatShortOperatorName(selectedWorkloadOperator.operator.name)}
+                          </span>
+                          <span className="text-zinc-400">
+                            ({selectedWorkloadOperator.operator.discipline})
+                          </span>
+                          <span className="font-mono text-[10px] text-cyan-300 tabular-nums">
+                            · {selectedWorkloadOperator.totalOpenCount} açık iş
+                          </span>
+                          {selectedWorkloadOperator.todayMinutes > 0 && (
+                            <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                              · Bugün {formatTrDuration(selectedWorkloadOperator.todayMinutes)}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWorkloadOpKey(null)}
+                          aria-label="Detayı kapat"
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      {selectedWorkloadOperator.totalOpenCount === 0 ? (
+                        <p className="text-[11px] text-emerald-300/90">
+                          Şu an üzerinde aktif müdahale veya bekleyen görev bulunmuyor.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {selectedWorkloadOperator.activeFaults.map(({ fault, role }) => (
+                            <div
+                              key={`wl-act-${fault.id}`}
+                              className="flex items-center justify-between gap-2 rounded-md border border-cyan-500/25 bg-cyan-950/30 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold text-white">{fault.machine}</span>
+                                <span className="ml-1.5 font-mono text-[10px] text-cyan-300">
+                                  · Müdahalede ({role})
+                                </span>
+                                {fault.jobType && (
+                                  <span className="ml-1.5 text-[10px] text-zinc-400">
+                                    · {fault.jobType}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                          {selectedWorkloadOperator.queuedFaults.map((fault) => (
+                            <div
+                              key={`wl-q-${fault.id}`}
+                              className="flex items-center justify-between gap-2 rounded-md border border-amber-400/25 bg-amber-950/25 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold text-white">{fault.machine}</span>
+                                <span className="ml-1.5 font-mono text-[10px] text-amber-300">
+                                  · Atanan
+                                </span>
+                                {fault.jobType && (
+                                  <span className="ml-1.5 text-[10px] text-zinc-400">
+                                    · {fault.jobType}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void onAssignFault(fault.id, null)}
+                                className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2 py-0.5 text-[10px] font-semibold text-zinc-300 hover:border-rose-400/40 hover:text-rose-200"
+                              >
+                                Kaldır
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
           <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-2 px-0.5">
               <div>
@@ -578,7 +1028,7 @@ export function AdminPanelView({
                   Açık Arızalara Görevli Ata
                 </h3>
                 <p className="text-[11px] text-zinc-400">
-                  İş türüne dokunarak açın; atanan iş emirleri altta küçük ve soluk görünür.
+                  İş türüne dokunarak açın; listede boşta olan operatörler üstte ve iş yüküyle görünür.
                 </p>
               </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400 shrink-0">
@@ -703,14 +1153,17 @@ export function AdminPanelView({
                                       onChange={(e) =>
                                         void onAssignFault(fault.id, e.target.value || null)
                                       }
-                                      className="h-[30px] max-w-[160px] rounded-lg border border-white/15 bg-[#0D1013] px-2 text-[11px] font-medium text-zinc-300 focus:border-[#22D3EE] focus:outline-none"
+                                      className="h-[30px] max-w-[190px] rounded-lg border border-white/15 bg-[#0D1013] px-2 text-[11px] font-medium text-zinc-300 focus:border-[#22D3EE] focus:outline-none"
                                     >
                                       <option value="">Atamayı Kaldır</option>
-                                      {assignableOperators.map((op) => (
-                                        <option key={op.id} value={op.name}>
-                                          {formatShortOperatorName(op.name)} ({op.discipline})
-                                        </option>
-                                      ))}
+                                      {operatorsSortedForAssign.map((op) => {
+                                        const load = workloadByName.get(normalizeOperatorName(op.name));
+                                        return (
+                                          <option key={op.id} value={op.name}>
+                                            {formatOperatorSelectOption(op, load)}
+                                          </option>
+                                        );
+                                      })}
                                     </select>
                                   )}
                                   <button
@@ -783,14 +1236,17 @@ export function AdminPanelView({
                                   onChange={(e) =>
                                     void onAssignFault(fault.id, e.target.value || null)
                                   }
-                                  className="min-h-[40px] flex-1 sm:w-[200px] sm:flex-none rounded-xl border border-white/15 bg-[#0D1013] px-3 text-xs font-semibold text-white focus:border-[#22D3EE] focus:outline-none"
+                                  className="min-h-[40px] flex-1 sm:w-[235px] sm:flex-none rounded-xl border border-white/15 bg-[#0D1013] px-3 text-xs font-semibold text-white focus:border-[#22D3EE] focus:outline-none"
                                 >
                                   <option value="">Görevli Seç...</option>
-                                  {assignableOperators.map((op) => (
-                                    <option key={op.id} value={op.name}>
-                                      {formatShortOperatorName(op.name)} ({op.discipline})
-                                    </option>
-                                  ))}
+                                  {operatorsSortedForAssign.map((op) => {
+                                    const load = workloadByName.get(normalizeOperatorName(op.name));
+                                    return (
+                                      <option key={op.id} value={op.name}>
+                                        {formatOperatorSelectOption(op, load)}
+                                      </option>
+                                    );
+                                  })}
                                 </select>
                                 <button
                                   type="button"
