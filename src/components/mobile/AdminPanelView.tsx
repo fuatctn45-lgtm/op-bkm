@@ -72,6 +72,7 @@ interface AdminPanelViewProps {
   logSettings: LogDurationSettings;
   machineQrMappings: MachineQrMapping[];
   onAssignFault: (faultId: string, operatorName: string | null) => Promise<void>;
+  onDeleteFault: (fault: FaultRecord) => Promise<void>;
   onCreateOperator: (input: {
     name: string;
     pin: string;
@@ -131,6 +132,7 @@ export function AdminPanelView({
   logSettings,
   machineQrMappings,
   onAssignFault,
+  onDeleteFault,
   onCreateOperator,
   onDeleteOperator,
   onForceUnlockOperator,
@@ -154,6 +156,8 @@ export function AdminPanelView({
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
   const [machineReqBusyId, setMachineReqBusyId] = useState<string | null>(null);
+  const [pendingDeleteFault, setPendingDeleteFault] = useState<FaultRecord | null>(null);
+  const [deletingFault, setDeletingFault] = useState(false);
   const [runningCleanup, setRunningCleanup] = useState(false);
 
   const pendingMachineRequests = useMemo(
@@ -719,6 +723,16 @@ export function AdminPanelView({
                                     <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                                     <span className="hidden sm:inline">Değiştir</span>
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingDeleteFault(fault)}
+                                    title="Arıza Sil"
+                                    aria-label={`${fault.machine} arıza kaydını sil`}
+                                    className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 text-[10px] font-semibold text-red-200 hover:bg-red-500/25"
+                                  >
+                                    <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span className="hidden sm:inline">Arıza Sil</span>
+                                  </button>
                                 </div>
                               </div>
                             );
@@ -787,6 +801,16 @@ export function AdminPanelView({
                                 >
                                   <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                                   <span className="hidden sm:inline">Makine</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteFault(fault)}
+                                  title="Arıza Sil"
+                                  aria-label={`${fault.machine} arıza kaydını sil`}
+                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-red-500/45 bg-red-500/15 px-2.5 text-[11px] font-bold text-red-200 hover:bg-red-500/25"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>Arıza Sil</span>
                                 </button>
                               </div>
                             </div>
@@ -2061,6 +2085,113 @@ export function AdminPanelView({
           }}
           onClose={() => setPairScanTarget(null)}
         />
+      )}
+
+      {/* Admin Confirm Delete Mistaken Fault Modal */}
+      {pendingDeleteFault && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-fault-confirm-title"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => {
+            if (!deletingFault) setPendingDeleteFault(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-t-3xl border border-red-500/40 bg-[#14171A] p-5 pb-safe-sheet text-zinc-100 shadow-2xl sm:rounded-2xl sm:pb-5"
+          >
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-zinc-700 sm:hidden" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-500/40 bg-red-500/15 text-red-400">
+                  <Trash2 className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-red-400">
+                    ARIZA SİLME ONAYI
+                  </div>
+                  <h3
+                    id="delete-fault-confirm-title"
+                    className="text-base font-bold text-white"
+                  >
+                    Silmek istediğinizden emin misiniz?
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingFault}
+                onClick={() => setPendingDeleteFault(null)}
+                aria-label="Kapat"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3.5 space-y-1.5 rounded-xl border border-white/10 bg-[#0D1013] p-3 text-xs">
+              <div className="font-bold text-white">{pendingDeleteFault.machine}</div>
+              <div className="font-mono text-[11px] text-zinc-400">
+                {pendingDeleteFault.jobType}
+                {pendingDeleteFault.createdAt
+                  ? ` · ${formatTrDateAndTime(pendingDeleteFault.createdAt)}`
+                  : ''}
+              </div>
+              {pendingDeleteFault.description && (
+                <p className="pt-1 text-zinc-300 line-clamp-3">
+                  {pendingDeleteFault.description}
+                </p>
+              )}
+            </div>
+
+            {pendingDeleteFault.status === 'Müdahalede' && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-950/40 p-2.5 text-xs text-amber-100">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <span>
+                  Bu arızada aktif müdahale görünüyor (
+                  <strong className="text-white">
+                    {formatShortOperatorName(pendingDeleteFault.assignedTo) || 'Operatör'}
+                  </strong>
+                  ). Silindiğinde ilgili teknisyenlerin iş kilidi otomatik açılacaktır.
+                </span>
+              </div>
+            )}
+
+            <p className="mt-3 text-xs leading-relaxed text-zinc-400">
+              Bu işlem yanlış açılmış arıza kaydını sistemden kalıcı olarak siler; Google Sheets arşivine yazılmaz ve geri alınamaz.
+            </p>
+
+            <div className="mt-4 flex gap-2.5">
+              <button
+                type="button"
+                disabled={deletingFault}
+                onClick={() => setPendingDeleteFault(null)}
+                className="flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-white/15 bg-[#0D1013] text-sm font-semibold text-zinc-300 hover:bg-white/10 hover:text-white disabled:opacity-40"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                disabled={deletingFault}
+                onClick={async () => {
+                  setDeletingFault(true);
+                  try {
+                    await onDeleteFault(pendingDeleteFault);
+                    setPendingDeleteFault(null);
+                  } finally {
+                    setDeletingFault(false);
+                  }
+                }}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-500 px-4 text-sm font-bold text-white hover:bg-red-400 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>{deletingFault ? 'Siliniyor...' : 'Evet, Arızayı Sil'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

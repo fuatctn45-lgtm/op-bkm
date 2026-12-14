@@ -1865,6 +1865,35 @@ export async function assignFaultByAdmin(
   }
 }
 
+export async function deleteFaultByAdmin(
+  fault: FaultRecord,
+  allOperators: MaintenanceOperator[],
+): Promise<void> {
+  // Release any operators currently locked to this fault so nobody stays stuck
+  const opsToUnlock = allOperators.filter(
+    (op) =>
+      op.activeFaultId === fault.id ||
+      (fault.status === 'Müdahalede' &&
+        (sameOperatorName(op.name, fault.assignedTo) ||
+          fault.helpers.some((h) => sameOperatorName(h, op.name)))),
+  );
+  for (const op of opsToUnlock) {
+    await setOperatorLock(op.id, {
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+    });
+  }
+
+  const path = `arizalar/${fault.id}`;
+  try {
+    await deleteDoc(doc(db, 'arizalar', fault.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 // ==================== PLANNED MAINTENANCE ====================
 
 export async function createPlannedOrderByAdmin(input: {

@@ -45,6 +45,7 @@ import {
   closeFaultArchiveToSheetsAndDelete,
   createOperatorProfile,
   DEFAULT_LOG_DURATION_SETTINGS,
+  deleteFaultByAdmin,
   deleteMachineQrMapping,
   deleteOperatorProfile,
   deleteTeamMessageByAdmin,
@@ -1266,8 +1267,14 @@ export default function App() {
               await assignFaultByAdmin(faultId, opName, currentOperator.name);
               showToast(
                 'success',
-                opName ? `Görevli atandı: ${opName}` : 'Arıza serbest kuyruğa alındı.',
+                opName
+                  ? `Görevli atandı: ${formatShortOperatorName(opName)}`
+                  : 'Arıza serbest kuyruğa alındı.',
               );
+            }}
+            onDeleteFault={async (fault) => {
+              await deleteFaultByAdmin(fault, operators);
+              showToast('success', `${fault.machine} arıza kaydı silindi.`);
             }}
             onCreateOperator={async (input) => {
               await createOperatorProfile(input);
