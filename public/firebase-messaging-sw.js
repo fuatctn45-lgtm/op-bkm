@@ -1,0 +1,64 @@
+/* eslint-disable no-undef */
+/* Firebase Cloud Messaging Background Push Service Worker (Bakim Takip) */
+importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js');
+importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-messaging-compat.js');
+
+firebase.initializeApp({
+  apiKey: 'AIzaSyAEqlYUevIJCcLrJa-05MXx5ik-QFouq9o',
+  authDomain: 'arizabildirim-89dfa.firebaseapp.com',
+  projectId: 'arizabildirim-89dfa',
+  storageBucket: 'arizabildirim-89dfa.firebasestorage.app',
+  messagingSenderId: '106785239667',
+  appId: '1:106785239667:web:ca2fda0cd262550d537006',
+});
+
+var messaging = firebase.messaging();
+
+messaging.onBackgroundMessage(function (payload) {
+  var notif = (payload && payload.notification) || {};
+  var data = (payload && payload.data) || {};
+
+  var title = notif.title || data.title || 'Yeni Arıza Bildirimi';
+  var body = notif.body || data.body || 'Müdahale etmek için uygulamayı açın.';
+  var tag = data.tag || data.faultId || 'bakim-takip-ariza';
+
+  // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)
+  var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
+  var iconUrl = baseScope + 'pwa-192x192.png';
+
+  return self.registration.showNotification(title, {
+    body: body,
+    icon: iconUrl,
+    badge: iconUrl,
+    tag: tag,
+    renotify: true,
+    requireInteraction: true,
+    vibrate: [250, 100, 250, 100, 400],
+    data: {
+      url: data.url || baseScope,
+      faultId: data.faultId || '',
+    },
+  });
+});
+
+self.addEventListener('notificationclick', function (event) {
+  event.notification.close();
+  var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
+  var targetUrl =
+    (event.notification && event.notification.data && event.notification.data.url) || baseScope;
+
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (windowClients) {
+      for (var i = 0; i < windowClients.length; i++) {
+        var client = windowClients[i];
+        if (client.url && client.url.indexOf(baseScope) === 0 && 'focus' in client) {
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
+});

@@ -6,6 +6,9 @@
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Bell,
+  BellOff,
+  BellRing,
   CheckCircle2,
   ClipboardList,
   Home,
@@ -46,6 +49,7 @@ import {
   closeFaultArchiveToSheetsAndDelete,
   createOperatorProfile,
   DEFAULT_LOG_DURATION_SETTINGS,
+  DEFAULT_PUSH_SETTINGS,
   deleteFaultByAdmin,
   deleteMachineQrMapping,
   deleteOperatorProfile,
@@ -68,6 +72,7 @@ import {
   sameOperatorName,
   saveLogDurationSettings,
   saveMachineQrMapping,
+  savePushSettings,
   saveSheetsWebhookUrl,
   sendTeamMessage,
   setAllOperatorsQrBypass,
@@ -83,6 +88,7 @@ import {
   subscribeMessages,
   subscribeOperators,
   subscribePerformanceLogs,
+  subscribePushSettings,
   subscribeSheetsWebhookUrl,
   syncOperatorsFromVeriSheet,
   syncPendingArchivesToWebhook,
@@ -90,6 +96,19 @@ import {
   type DailyCleanupStatus,
   type PauseVariationKey,
 } from './lib/maintenanceService';
+import {
+  formatNewFaultPushMessage,
+  getNotificationPermissionState,
+  playFaultAlertTone,
+  registerPushForOperator,
+  sendTestPushViaWebhook,
+  showLocalFaultNotification,
+  subscribeForegroundPushMessages,
+  triggerAssignmentPushViaWebhook,
+  triggerNewFaultPushViaWebhook,
+  vibrateFaultAlert,
+  type PushPermissionState,
+} from './lib/pushNotificationService';
 import type {
   AppTab,
   ArchivedFaultRecord,
@@ -99,6 +118,7 @@ import type {
   MachineQrMapping,
   MaintenanceOperator,
   PerformanceLogRecord,
+  PushNotificationSettings,
   QrBypassPreset,
   ReferenceLists,
   TeamMessage,
@@ -232,9 +252,22 @@ export default function App() {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [incomingMessageBanner, setIncomingMessageBanner] = useState<TeamMessage | null>(null);
+  const [incomingFaultBanner, setIncomingFaultBanner] = useState<FaultRecord | null>(null);
   const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const messagesBootstrappedRef = useRef(false);
+  const seenFaultIdsRef = useRef<Set<string>>(new Set());
+  const faultsBootstrappedRef = useRef(false);
+  const [pushSettings, setPushSettings] = useState<PushNotificationSettings>({
+    ...DEFAULT_PUSH_SETTINGS,
+  });
+  const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
+    getNotificationPermissionState(),
+  );
+  const [pushMode, setPushMode] = useState<'fcm' | 'local-only' | 'none'>(() =>
+    getNotificationPermissionState() === 'granted' ? 'local-only' : 'none',
+  );
+  const [enablingPush, setEnablingPush] = useState(false);
 
   const knownMachines = useMemo<MachineOption[]>(() => {
     const map = new Map<string, MachineOption>();
@@ -369,10 +402,17 @@ export default function App() {
 
     const unsubFaults = subscribeFaults(
       (list) => {
+        if (!faultsBootstrappedRef.current) {
+          for (const f of list) seenFaultIdsRef.current.add(f.id);
+          faultsBootstrappedRef.current = true;
+        }
         setFaults(list);
         setLastUpdatedAt(new Date());
       },
-      (err) => showToast('error', `Arızalar yüklenemedi: ${err.message}`),
+      (err) => {
+        faultsBootstrappedRef.current = true;
+        showToast('error', `Arızalar yüklenemedi: ${err.message}`);
+      },
     );
 
     const unsubMessages = subscribeMessages(
@@ -404,6 +444,7 @@ export default function App() {
       setWebhookLoaded(true);
     });
     const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
+    const unsubPushSettings = subscribePushSettings((settings) => setPushSettings(settings));
     const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubArchives = subscribeArchivedFaults((records) => {
@@ -419,6 +460,7 @@ export default function App() {
       unsubPerf();
       unsubWebhook();
       unsubLogSettings();
+      unsubPushSettings();
       unsubFactoryMachines();
       unsubMachineQrs();
       unsubArchives();
@@ -546,6 +588,116 @@ export default function App() {
     if (!currentOperator) return false;
     return currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
   }, [currentOperator]);
+
+  // Detect brand-new incoming open faults -> instant audio/vibration/banner/local notification + deduplicated Apps Script FCM push
+  useEffect(() => {
+    if (!faultsBootstrappedRef.current) return;
+
+    const newlyArrived = faults.filter((f) => !seenFaultIdsRef.current.has(f.id));
+    if (newlyArrived.length === 0) return;
+
+    for (const f of newlyArrived) {
+      seenFaultIdsRef.current.add(f.id);
+    }
+
+    if (!pushSettings.enabled) return;
+
+    const newOpenFaults = newlyArrived.filter((f) => !f.status || f.status === 'Açık');
+    if (newOpenFaults.length === 0) return;
+
+    // Trigger deduplicated lock-screen FCM push via Option B Apps Script bridge for instant (<2s) delivery
+    if (sheetsWebhookUrl) {
+      for (const f of newOpenFaults) {
+        void triggerNewFaultPushViaWebhook(sheetsWebhookUrl, f).catch(() => {});
+      }
+    }
+
+    if (!currentOperator) return;
+
+    const relevant = [...newOpenFaults]
+      .reverse()
+      .find(
+        (f) =>
+          isAdmin ||
+          isJobTypeVisibleForDiscipline(f.jobType, currentOperator.discipline),
+      );
+
+    if (relevant) {
+      setIncomingFaultBanner(relevant);
+      playFaultAlertTone();
+      vibrateFaultAlert();
+      const msg = formatNewFaultPushMessage(relevant);
+      void showLocalFaultNotification(msg.title, msg.body, `ariza-${relevant.id}`);
+    }
+  }, [faults, currentOperator, isAdmin, pushSettings.enabled, sheetsWebhookUrl]);
+
+  // Silently sync FCM token whenever operator is signed in & notification permission was already granted
+  useEffect(() => {
+    if (!currentOperator || !pushSettings.enabled) return;
+    if (getNotificationPermissionState() !== 'granted') return;
+    let cancelled = false;
+    void registerPushForOperator({
+      operator: currentOperator,
+      vapidKey: pushSettings.vapidKey,
+      sheetsWebhookUrl,
+      interactive: false,
+    }).then((res) => {
+      if (cancelled) return;
+      setPushPermission(res.permission);
+      if (res.ok) setPushMode(res.mode);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentOperator?.id,
+    currentOperator?.discipline,
+    currentOperator?.role,
+    pushSettings.vapidKey,
+    pushSettings.enabled,
+    sheetsWebhookUrl,
+  ]);
+
+  // Listen for foreground FCM messages (e.g., Admin assignment push or test push while app is open)
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    let active = true;
+    void subscribeForegroundPushMessages(({ title, body, faultId }) => {
+      if (!active) return;
+      playFaultAlertTone();
+      vibrateFaultAlert();
+      showToast('success', `${title}${body ? ` — ${body}` : ''}`);
+      void showLocalFaultNotification(title, body, faultId ? `fcm-${faultId}` : 'fcm-live');
+    }).then((unsub) => {
+      if (active) {
+        cleanup = unsub;
+      } else {
+        unsub();
+      }
+    });
+    return () => {
+      active = false;
+      if (cleanup) cleanup();
+    };
+  }, []);
+
+  const handleTogglePushNotifications = async () => {
+    if (!currentOperator || enablingPush) return;
+    setEnablingPush(true);
+    try {
+      const res = await registerPushForOperator({
+        operator: currentOperator,
+        vapidKey: pushSettings.vapidKey,
+        sheetsWebhookUrl,
+        interactive: true,
+      });
+      setPushPermission(res.permission);
+      setPushMode(res.mode);
+      showToast(res.ok ? 'success' : 'error', res.message);
+    } finally {
+      setEnablingPush(false);
+    }
+  };
 
   const canBypassQr = useMemo(() => {
     if (!currentOperator) return false;
@@ -1291,6 +1443,51 @@ export default function App() {
               </button>
             </div>
 
+            <button
+              type="button"
+              onClick={() => void handleTogglePushNotifications()}
+              disabled={enablingPush}
+              aria-label={
+                pushPermission === 'granted'
+                  ? pushMode === 'fcm'
+                    ? 'Kilit ekranı arıza bildirimleri aktif'
+                    : 'Tarayıcı arıza bildirimleri aktif'
+                  : 'Arıza bildirimlerini aç'
+              }
+              title={
+                pushPermission === 'granted'
+                  ? pushMode === 'fcm'
+                    ? 'Arıza Bildirimleri Aktif (Kilit Ekranı + Sesli)'
+                    : 'Arıza Bildirimleri Aktif (Tarayıcı)'
+                  : pushPermission === 'denied'
+                    ? 'Bildirim izni engelli — tarayıcı ayarlarından açın'
+                    : 'Arıza Bildirimlerini Aç'
+              }
+              className={`relative flex h-[38px] w-[38px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                pushPermission === 'granted'
+                  ? pushMode === 'fcm'
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'border-[#22D3EE]/35 bg-[#22D3EE]/12 text-[#22D3EE] hover:bg-[#22D3EE]/20'
+                  : pushPermission === 'denied'
+                    ? 'border-white/10 bg-[#14171A] text-zinc-500 hover:text-zinc-300'
+                    : 'border-amber-400/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+              } disabled:opacity-60`}
+            >
+              {pushPermission === 'granted' ? (
+                <BellRing className="h-4 w-4" aria-hidden="true" />
+              ) : pushPermission === 'denied' ? (
+                <BellOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <>
+                  <Bell className="h-4 w-4" aria-hidden="true" />
+                  <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5" aria-hidden="true">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
+                  </span>
+                </>
+              )}
+            </button>
+
             <PWAInstallButton />
             <button
               type="button"
@@ -1306,6 +1503,58 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Live Top Incoming New Fault Alert Banner */}
+      {incomingFaultBanner && (
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b border-red-500/60 bg-[#220B0E]/95 backdrop-blur-md text-white shadow-xl">
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
+            <button
+              type="button"
+              onClick={() => {
+                setIncomingFaultBanner(null);
+                setActiveTab('faults');
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/25 text-red-300">
+                <BellRing className="h-4 w-4 animate-bounce" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-red-300">
+                  <span>YENİ ARIZA</span>
+                  <span aria-hidden="true" className="text-zinc-500">·</span>
+                  <span className="truncate font-sans text-white">
+                    {incomingFaultBanner.machine}
+                  </span>
+                  {incomingFaultBanner.jobType && (
+                    <>
+                      <span aria-hidden="true" className="text-zinc-500">·</span>
+                      <span className="truncate text-amber-300">
+                        {incomingFaultBanner.jobType}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <p className="truncate text-xs font-medium text-zinc-200">
+                  {incomingFaultBanner.costCenter ? `${incomingFaultBanner.costCenter} · ` : ''}
+                  {incomingFaultBanner.description || 'Yeni arıza kaydı açıldı'}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-bold text-white">
+                Gör
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingFaultBanner(null)}
+              aria-label="Yeni arıza bildirimini kapat"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Live Top Incoming Message Alert Banner (visible from any tab) */}
       {incomingMessageBanner && (
@@ -1561,6 +1810,12 @@ export default function App() {
             machineQrMappings={machineQrMappings}
             onAssignFault={async (faultId, opName) => {
               await assignFaultByAdmin(faultId, opName, currentOperator.name);
+              const targetFault = faults.find((f) => f.id === faultId);
+              if (opName && targetFault && pushSettings.enabled && sheetsWebhookUrl) {
+                void triggerAssignmentPushViaWebhook(sheetsWebhookUrl, targetFault, opName).catch(
+                  () => {},
+                );
+              }
               showToast(
                 'success',
                 opName
@@ -1679,6 +1934,23 @@ export default function App() {
                   ? `Temizlik tamamlandı: ${res.totalDeleted} eski kayıt Firestore’dan silindi.`
                   : 'Temizlenecek önceki günden kalma kapalı kayıt bulunmadı.',
               );
+            }}
+            pushSettings={pushSettings}
+            pushPermission={pushPermission}
+            pushMode={pushMode}
+            onSavePushSettings={async (nextPush) => {
+              const saved = await savePushSettings(nextPush);
+              setPushSettings(saved);
+              showToast(
+                'success',
+                saved.vapidKey
+                  ? 'Firebase Push (VAPID) ayarı tüm cihazlar için kaydedildi.'
+                  : 'Bildirim ayarı güncellendi.',
+              );
+            }}
+            onEnablePushOnThisDevice={handleTogglePushNotifications}
+            onSendTestPush={async () => {
+              return sendTestPushViaWebhook(sheetsWebhookUrl, currentOperator.name);
             }}
           />
         )}

@@ -8,7 +8,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 
 const optionalDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 

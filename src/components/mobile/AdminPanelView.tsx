@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BarChart3,
+  BellRing,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -53,6 +54,7 @@ import type {
   MaintenanceOperator,
   OperatorRole,
   PerformanceLogRecord,
+  PushNotificationSettings,
   QrBypassPreset,
   ReferenceLists,
   TeamMessage,
@@ -107,6 +109,18 @@ interface AdminPanelViewProps {
   onOpenMachineChangeModal: (fault: FaultRecord) => void;
   dailyCleanupStatus: DailyCleanupStatus;
   onRunDailyCleanupNow: () => Promise<void>;
+  pushSettings: PushNotificationSettings;
+  pushPermission: 'granted' | 'denied' | 'default' | 'unsupported';
+  pushMode: 'fcm' | 'local-only' | 'none';
+  onSavePushSettings: (settings: PushNotificationSettings) => Promise<void>;
+  onEnablePushOnThisDevice: () => Promise<void>;
+  onSendTestPush: () => Promise<{
+    ok: boolean;
+    sent?: number;
+    failed?: number;
+    tokensCount?: number;
+    error?: string;
+  }>;
 }
 
 const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
@@ -197,6 +211,12 @@ export function AdminPanelView({
   onOpenMachineChangeModal,
   dailyCleanupStatus,
   onRunDailyCleanupNow,
+  pushSettings,
+  pushPermission,
+  pushMode,
+  onSavePushSettings,
+  onEnablePushOnThisDevice,
+  onSendTestPush,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
@@ -286,10 +306,23 @@ export function AdminPanelView({
   const [pushingArchives, setPushingArchives] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(false);
+  const [vapidInput, setVapidInput] = useState(pushSettings.vapidKey);
+  const [pushEnabledInput, setPushEnabledInput] = useState(pushSettings.enabled);
+  const [savingPush, setSavingPush] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setWebhookInput(sheetsWebhookUrl);
   }, [sheetsWebhookUrl]);
+
+  useEffect(() => {
+    setVapidInput(pushSettings.vapidKey);
+    setPushEnabledInput(pushSettings.enabled);
+  }, [pushSettings.vapidKey, pushSettings.enabled]);
 
   const pendingArchiveCount = archivedFaults.filter((a) => !a.sheetSynced).length;
 
@@ -2256,6 +2289,191 @@ export function AdminPanelView({
                   {APPS_SCRIPT_BRIDGE_CODE}
                 </pre>
               )}
+
+              {/* Option B: Free Lock-Screen Firebase Push Notifications (Google Apps Script + FCM) */}
+              <div className="border-t border-white/10 pt-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-white">
+                    <BellRing className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
+                    <span>Kilit Ekranı Arıza Bildirimleri (Ücretsiz Firebase Push)</span>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
+                      pushSettings.vapidKey && sheetsWebhookUrl
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  >
+                    {pushSettings.vapidKey && sheetsWebhookUrl ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {pushMode === 'fcm'
+                            ? 'Bu Cihazda Aktif (FCM)'
+                            : 'VAPID & Köprü Kayıtlı'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Kurulum Bekliyor</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  Kartsız ve tamamen ücretsiz çalışır. Yeni arıza geldiğinde veya görev atandığında program tamamen kapalı olsa bile operatörlerin telefon kilit ekranına sesli/titreşimli bildirim gider.
+                </p>
+
+                <ol className="list-decimal pl-4 space-y-1.5 text-[11px] leading-relaxed text-zinc-400">
+                  <li>
+                    <strong className="text-zinc-200">Firebase Console</strong> → <code className="text-[#22D3EE]">arizabildirim-89dfa</code> → <em>Project Settings → Cloud Messaging → Web Push certificates</em> → <strong className="text-zinc-200">Generate key pair</strong> yapıp çıkan <strong className="text-zinc-200">VAPID anahtarını</strong> aşağıya yapıştırıp kaydedin.
+                  </li>
+                  <li>
+                    Aynı ekranda <em>Service accounts</em> sekmesinden <strong className="text-zinc-200">Generate new private key</strong> ile JSON dosyasını indirin.
+                  </li>
+                  <li>
+                    Google Sheets → <em>Uzantılar → Apps Script</em> içinde yukarıdaki <strong className="text-zinc-200">güncel kodu</strong> yapıştırıp kaydedin. Sol menüden <strong className="text-zinc-200">Proje Ayarları → Komut Dosyası Özellikleri</strong> bölümüne Özellik adı <code className="text-[#22D3EE]">FIREBASE_SERVICE_ACCOUNT_JSON</code>, değer olarak indirdiğiniz JSON dosyasının tamamını yapıştırıp kaydedin.
+                  </li>
+                  <li>
+                    Apps Script’te <strong className="text-zinc-200">Dağıt → Dağıtımları yönet → Yeni sürüm</strong> ile Web Uygulamasını güncelleyin. Son olarak üstteki fonksiyon listesinden <code className="text-[#22D3EE]">kurulumBildirimTetikleyici</code> seçip 1 kez <strong className="text-zinc-200">Çalıştır</strong> deyin (program kapalıyken her dakika yeni arızaları otomatik kontrol eder).
+                  </li>
+                </ol>
+
+                <div className="space-y-2">
+                  <label className="block text-[11px] font-semibold text-zinc-300">
+                    Firebase Web Push VAPID Anahtarı (Public Key)
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="text"
+                      value={vapidInput}
+                      onChange={(e) => {
+                        setVapidInput(e.target.value);
+                        setPushFeedback(null);
+                      }}
+                      placeholder="BEl62iUYgUivxIkv69yViEuiBIa-Ib9..."
+                      className="min-h-[44px] flex-1 rounded-xl border border-white/10 bg-[#0D1013] px-3 font-mono text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingPush}
+                      onClick={async () => {
+                        setSavingPush(true);
+                        setPushFeedback(null);
+                        try {
+                          await onSavePushSettings({
+                            vapidKey: vapidInput.trim(),
+                            enabled: pushEnabledInput,
+                          });
+                          setPushFeedback({
+                            type: 'success',
+                            text: 'VAPID anahtarı kaydedildi. Operatörler üstteki zil simgesine dokunarak kilit ekranı bildirimini açabilir.',
+                          });
+                        } catch (err) {
+                          setPushFeedback({
+                            type: 'error',
+                            text: err instanceof Error ? err.message : 'VAPID kaydedilemedi.',
+                          });
+                        } finally {
+                          setSavingPush(false);
+                        }
+                      }}
+                      className="min-h-[44px] shrink-0 rounded-xl bg-[#22D3EE] px-4 text-xs font-bold text-[#070A0D] hover:bg-[#22D3EE]/90 disabled:opacity-50"
+                    >
+                      {savingPush ? 'Kaydediliyor...' : 'VAPID Kaydet'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void onEnablePushOnThisDevice()}
+                    className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold ${
+                      pushPermission === 'granted' && pushMode === 'fcm'
+                        ? 'border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'bg-white/10 text-white hover:bg-white/15'
+                    }`}
+                  >
+                    <BellRing className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
+                    <span>
+                      {pushPermission === 'granted' && pushMode === 'fcm'
+                        ? 'Bu Cihazda Kayıtlı (Yenile)'
+                        : 'Bu Cihazda Bildirimi Aç'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={testingPush || !sheetsWebhookUrl}
+                    onClick={async () => {
+                      setTestingPush(true);
+                      setPushFeedback(null);
+                      try {
+                        const res = await onSendTestPush();
+                        if (res.ok) {
+                          if ((res.tokensCount ?? 0) === 0 && (res.sent ?? 0) === 0) {
+                            setPushFeedback({
+                              type: 'error',
+                              text: 'Kayıtlı cihaz bulunamadı. Önce VAPID anahtarını kaydedip "Bu Cihazda Bildirimi Aç" butonuna basın.',
+                            });
+                          } else {
+                            setPushFeedback({
+                              type: 'success',
+                              text: `Test bildirimi gönderildi! (${res.sent ?? 1} başarılı${
+                                res.failed ? `, ${res.failed} başarısız` : ''
+                              })`,
+                            });
+                          }
+                        } else {
+                          setPushFeedback({
+                            type: 'error',
+                            text: res.error || 'Test bildirimi gönderilemedi. Apps Script ayarlarını kontrol edin.',
+                          });
+                        }
+                      } finally {
+                        setTestingPush(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/12 px-3.5 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/20 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{testingPush ? 'Gönderiliyor...' : 'Test Bildirimi Gönder'}</span>
+                  </button>
+
+                  <label className="ml-auto inline-flex items-center gap-2 text-[11px] font-medium text-zinc-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={pushEnabledInput}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setPushEnabledInput(next);
+                        await onSavePushSettings({
+                          vapidKey: vapidInput.trim(),
+                          enabled: next,
+                        });
+                      }}
+                      className="h-4 w-4 rounded border-white/20 bg-[#0D1013] accent-[#22D3EE]"
+                    />
+                    <span>Arıza Bildirimleri Açık</span>
+                  </label>
+                </div>
+
+                {pushFeedback && (
+                  <div
+                    role="alert"
+                    className={`rounded-xl border px-3 py-2 text-xs font-medium ${
+                      pushFeedback.type === 'success'
+                        ? 'border-emerald-400/35 bg-emerald-950/50 text-emerald-200'
+                        : 'border-red-500/40 bg-red-950/50 text-red-200'
+                    }`}
+                  >
+                    {pushFeedback.text}
+                  </div>
+                )}
+              </div>
 
               {archivedFaults.length > 0 && (
                 <div className="border-t border-white/10 pt-3 space-y-2">

@@ -44,7 +44,12 @@ export const ARIZA_GIRIS_HEADERS = [
   'DEĞİŞEN PARÇA',
 ] as const;
 
-export const APPS_SCRIPT_BRIDGE_CODE = `function findNextEmptyRow(sheet) {
+export const APPS_SCRIPT_BRIDGE_CODE = `var SPREADSHEET_ID = '${DEFAULT_SPREADSHEET_ID}';
+var ARCHIVE_SHEET = '${ARCHIVE_SHEET_NAME}';
+var PUSH_TOKENS_SHEET = 'push-tokens';
+var FIREBASE_PROJECT_ID = 'arizabildirim-89dfa';
+
+function findNextEmptyRow(sheet) {
   var lastRow = Math.max(sheet.getLastRow(), 1);
   var colA = sheet.getRange(1, 1, lastRow, 1).getValues();
   for (var i = colA.length - 1; i >= 0; i--) {
@@ -56,15 +61,381 @@ export const APPS_SCRIPT_BRIDGE_CODE = `function findNextEmptyRow(sheet) {
 }
 
 function getTargetSheet(sheetName) {
-  var ss = SpreadsheetApp.openById('${DEFAULT_SPREADSHEET_ID}');
-  return ss.getSheetByName(sheetName || '${ARCHIVE_SHEET_NAME}') || ss.getSheets()[0];
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  return ss.getSheetByName(sheetName || ARCHIVE_SHEET) || ss.getSheets()[0];
+}
+
+function getPushTokensSheet() {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var sheet = ss.getSheetByName(PUSH_TOKENS_SHEET);
+  if (!sheet) {
+    sheet = ss.insertSheet(PUSH_TOKENS_SHEET);
+    sheet.getRange(1, 1, 1, 7).setValues([
+      ['OPERATOR_ID', 'OPERATOR_NAME', 'DISCIPLINE', 'ROLE', 'TOKEN', 'PLATFORM', 'UPDATED_AT']
+    ]);
+  }
+  return sheet;
+}
+
+function normTr(str) {
+  return String(str || '').trim().toUpperCase()
+    .replace(/İ/g, 'I').replace(/İ/g, 'I')
+    .replace(/Ş/g, 'S').replace(/Ğ/g, 'G')
+    .replace(/Ü/g, 'U').replace(/Ö/g, 'O').replace(/Ç/g, 'C')
+    .replace(/\\s+/g, ' ');
+}
+
+function matchesDiscipline(opDiscipline, opRole, jobType) {
+  var disc = normTr(opDiscipline);
+  var role = normTr(opRole);
+  if (role === 'ADMIN' || disc === 'ADMIN' || disc === 'TEKNISYEN' || !disc) return true;
+  var jt = normTr(jobType);
+  if (!jt) return true;
+  var isElk = jt.indexOf('ELEKTRIK') !== -1 || jt.indexOf('OTOMASYON') !== -1 || jt.indexOf('PLC') !== -1;
+  var isMek = jt.indexOf('MEKANIK') !== -1 || jt.indexOf('HIDROLIK') !== -1 || jt.indexOf('PNOMATIK') !== -1;
+  if (!isElk && !isMek) return true;
+  if (disc === 'ELEKTRIK') return isElk;
+  if (disc === 'MEKANIK') return isMek;
+  return true;
+}
+
+function getServiceAccountConfig() {
+  var props = PropertiesService.getScriptProperties();
+  var rawJson = props.getProperty('FIREBASE_SERVICE_ACCOUNT_JSON');
+  if (rawJson) {
+    try {
+      var parsed = JSON.parse(rawJson);
+      if (parsed.client_email && parsed.private_key) {
+        return {
+          clientEmail: String(parsed.client_email).trim(),
+          privateKey: String(parsed.private_key).replace(/\\\\n/g, '\\n'),
+          projectId: String(parsed.project_id || FIREBASE_PROJECT_ID).trim()
+        };
+      }
+    } catch (e) {}
+  }
+  var email = props.getProperty('FIREBASE_CLIENT_EMAIL');
+  var key = props.getProperty('FIREBASE_PRIVATE_KEY');
+  if (email && key) {
+    return {
+      clientEmail: String(email).trim(),
+      privateKey: String(key).replace(/\\\\n/g, '\\n'),
+      projectId: FIREBASE_PROJECT_ID
+    };
+  }
+  return null;
+}
+
+function base64UrlEncode(input) {
+  var encoded = typeof input === 'string'
+    ? Utilities.base64EncodeWebSafe(input, Utilities.Charset.UTF_8)
+    : Utilities.base64EncodeWebSafe(input);
+  return encoded.replace(/=+$/, '');
+}
+
+function getFirebaseAccessToken() {
+  var cache = CacheService.getScriptCache();
+  var cached = cache.get('fcm_oauth_token');
+  if (cached) return cached;
+
+  var sa = getServiceAccountConfig();
+  if (!sa) {
+    throw new Error('Script Properties icinde FIREBASE_SERVICE_ACCOUNT_JSON tanimli degil.');
+  }
+
+  var nowSec = Math.floor(Date.now() / 1000);
+  var header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  var claim = base64UrlEncode(JSON.stringify({
+    iss: sa.clientEmail,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: nowSec,
+    exp: nowSec + 3600
+  }));
+
+  var signingInput = header + '.' + claim;
+  var sigBytes = Utilities.computeRsaSha256Signature(signingInput, sa.privateKey);
+  var jwt = signingInput + '.' + base64UrlEncode(sigBytes);
+
+  var resp = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+    method: 'post',
+    contentType: 'application/x-www-form-urlencoded',
+    payload: {
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt
+    },
+    muteHttpExceptions: true
+  });
+
+  var json = JSON.parse(resp.getContentText() || '{}');
+  if (!json.access_token) {
+    throw new Error('OAuth token alinamadi: ' + resp.getContentText());
+  }
+  cache.put('fcm_oauth_token', json.access_token, 3000);
+  return json.access_token;
+}
+
+function upsertPushToken(data) {
+  var token = String(data.token || '').trim();
+  if (!token) return { ok: false, error: 'Token bos' };
+  var sheet = getPushTokensSheet();
+  var values = sheet.getDataRange().getValues();
+  var nowStr = new Date().toISOString();
+  var rowVals = [
+    String(data.operatorId || ''),
+    String(data.operatorName || ''),
+    String(data.discipline || 'Teknisyen'),
+    String(data.role || 'operator'),
+    token,
+    String(data.platform || 'web'),
+    nowStr
+  ];
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][4] || '').trim() === token) {
+      sheet.getRange(i + 1, 1, 1, 7).setValues([rowVals]);
+      return { ok: true, updated: true };
+    }
+  }
+  sheet.appendRow(rowVals);
+  return { ok: true, created: true };
+}
+
+function readAllTokenRecords() {
+  var sheet = getPushTokensSheet();
+  var values = sheet.getDataRange().getValues();
+  var list = [];
+  for (var i = 1; i < values.length; i++) {
+    var tok = String(values[i][4] || '').trim();
+    if (!tok) continue;
+    list.push({
+      rowIndex: i + 1,
+      operatorId: String(values[i][0] || ''),
+      operatorName: String(values[i][1] || ''),
+      discipline: String(values[i][2] || 'Teknisyen'),
+      role: String(values[i][3] || 'operator'),
+      token: tok
+    });
+  }
+  return list;
+}
+
+function removeDeadTokens(deadTokenSet) {
+  var keys = Object.keys(deadTokenSet);
+  if (!keys.length) return;
+  var sheet = getPushTokensSheet();
+  var values = sheet.getDataRange().getValues();
+  for (var i = values.length - 1; i >= 1; i--) {
+    var tok = String(values[i][4] || '').trim();
+    if (deadTokenSet[tok]) {
+      sheet.deleteRow(i + 1);
+    }
+  }
+}
+
+function sendFcmPushToRecords(records, title, body, extraData) {
+  if (!records.length) {
+    return { ok: true, sent: 0, failed: 0, tokensCount: 0 };
+  }
+  var sa = getServiceAccountConfig();
+  var projectId = (sa && sa.projectId) || FIREBASE_PROJECT_ID;
+  var accessToken = getFirebaseAccessToken();
+  var endpoint = 'https://fcm.googleapis.com/v1/projects/' + projectId + '/messages:send';
+
+  var sent = 0;
+  var failed = 0;
+  var deadTokens = {};
+  var seenTokens = {};
+
+  for (var i = 0; i < records.length; i++) {
+    var tok = records[i].token;
+    if (!tok || seenTokens[tok]) continue;
+    seenTokens[tok] = true;
+
+    var payload = {
+      message: {
+        token: tok,
+        notification: {
+          title: String(title || 'Yeni Arıza'),
+          body: String(body || '')
+        },
+        data: {
+          title: String(title || 'Yeni Arıza'),
+          body: String(body || ''),
+          faultId: String((extraData && extraData.faultId) || ''),
+          tag: String((extraData && extraData.tag) || 'bakim-takip-ariza')
+        },
+        android: {
+          priority: 'HIGH',
+          notification: {
+            sound: 'default'
+          }
+        },
+        webpush: {
+          headers: {
+            Urgency: 'high',
+            TTL: '300'
+          },
+          notification: {
+            title: String(title || 'Yeni Arıza'),
+            body: String(body || ''),
+            requireInteraction: true
+          }
+        }
+      }
+    };
+
+    var res = UrlFetchApp.fetch(endpoint, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + accessToken },
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+
+    var code = res.getResponseCode();
+    if (code >= 200 && code < 300) {
+      sent++;
+    } else {
+      failed++;
+      var txt = res.getContentText() || '';
+      if (code === 404 || txt.indexOf('UNREGISTERED') !== -1 || txt.indexOf('NOT_FOUND') !== -1) {
+        deadTokens[tok] = true;
+      }
+    }
+  }
+
+  removeDeadTokens(deadTokens);
+  return { ok: true, sent: sent, failed: failed, tokensCount: Object.keys(seenTokens).length };
+}
+
+function claimFaultNotificationOnce(faultId) {
+  if (!faultId) return true;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty('NOTIFIED_FAULT_IDS') || '[]';
+    var ids = [];
+    try { ids = JSON.parse(raw); } catch (e) { ids = []; }
+    if (ids.indexOf(faultId) !== -1) {
+      return false;
+    }
+    ids.push(faultId);
+    if (ids.length > 300) ids = ids.slice(ids.length - 300);
+    props.setProperty('NOTIFIED_FAULT_IDS', JSON.stringify(ids));
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function readFsStr(fields, keys) {
+  if (!fields) return '';
+  for (var i = 0; i < keys.length; i++) {
+    var f = fields[keys[i]];
+    if (f && typeof f.stringValue === 'string' && f.stringValue.trim()) {
+      return f.stringValue.trim();
+    }
+  }
+  return '';
+}
+
+function checkNewFaultsAndPush() {
+  var sa = getServiceAccountConfig();
+  if (!sa) return;
+  var projectId = sa.projectId || FIREBASE_PROJECT_ID;
+  var accessToken = getFirebaseAccessToken();
+  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents/arizalar?pageSize=100';
+  var res = UrlFetchApp.fetch(url, {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + accessToken },
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() !== 200) return;
+
+  var json = JSON.parse(res.getContentText() || '{}');
+  var docs = Array.isArray(json.documents) ? json.documents : [];
+
+  var props = PropertiesService.getScriptProperties();
+  var initialized = props.getProperty('NOTIFIED_INITIALIZED') === '1';
+  if (!initialized) {
+    var seedIds = [];
+    for (var s = 0; s < docs.length; s++) {
+      var parts0 = String(docs[s].name || '').split('/');
+      var id0 = parts0[parts0.length - 1];
+      if (id0) seedIds.push(id0);
+    }
+    props.setProperty('NOTIFIED_FAULT_IDS', JSON.stringify(seedIds.slice(-300)));
+    props.setProperty('NOTIFIED_INITIALIZED', '1');
+    return;
+  }
+
+  var tokens = readAllTokenRecords();
+  if (!tokens.length) return;
+
+  for (var i = 0; i < docs.length; i++) {
+    var d = docs[i];
+    var parts = String(d.name || '').split('/');
+    var faultId = parts[parts.length - 1];
+    if (!faultId) continue;
+
+    var f = d.fields || {};
+    var status = readFsStr(f, ['status', 'durum']);
+    var normStatus = normTr(status);
+    if (normStatus && normStatus !== 'ACIK') continue;
+
+    if (!claimFaultNotificationOnce(faultId)) continue;
+
+    var machine = readFsStr(f, ['machine', 'makine', 'isIstekMakine']) || 'Makine';
+    var costCenter = readFsStr(f, ['costCenter', 'maliyetMerkezi', 'bolum']);
+    var jobType = readFsStr(f, ['jobType', 'isTuru', 'tur']);
+    var desc = readFsStr(f, ['description', 'aciklama', 'arizaAciklama']);
+    var userName = readFsStr(f, ['userName', 'bildiren', 'acan']);
+
+    var title = '🚨 YENİ ARIZA • ' + machine + (jobType ? ' (' + jobType + ')' : '');
+    var bodyParts = [];
+    if (costCenter) bodyParts.push('Bölüm: ' + costCenter);
+    if (desc) bodyParts.push(desc);
+    if (userName) bodyParts.push('Bildiren: ' + userName);
+    var body = (bodyParts.length ? bodyParts.join(' | ') : 'Yeni makine arızası açıldı') + ' — Müdahale için dokunun.';
+
+    var targets = tokens.filter(function(r) {
+      return matchesDiscipline(r.discipline, r.role, jobType);
+    });
+    if (targets.length) {
+      sendFcmPushToRecords(targets, title, body, { faultId: faultId, tag: 'ariza-' + faultId });
+    }
+  }
+}
+
+function kurulumBildirimTetikleyici() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'checkNewFaultsAndPush') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger('checkNewFaultsAndPush')
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+  checkNewFaultsAndPush();
+  Logger.log('1 dakikalik kapali-ekran ariza bildirim tetikleyicisi kuruldu.');
 }
 
 function doGet(e) {
   try {
-    var sheet = getTargetSheet((e && e.parameter && e.parameter.sheet) || '${ARCHIVE_SHEET_NAME}');
+    var sheet = getTargetSheet((e && e.parameter && e.parameter.sheet) || ARCHIVE_SHEET);
+    var pushConfigured = Boolean(getServiceAccountConfig());
+    var tokensCount = readAllTokenRecords().length;
     return ContentService.createTextOutput(
-      JSON.stringify({ ok: true, sheet: sheet.getName(), nextRow: findNextEmptyRow(sheet) })
+      JSON.stringify({
+        ok: true,
+        sheet: sheet.getName(),
+        nextRow: findNextEmptyRow(sheet),
+        pushConfigured: pushConfigured,
+        tokensCount: tokensCount
+      })
     ).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(
@@ -77,7 +448,64 @@ function doPost(e) {
   try {
     var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     var data = JSON.parse(raw);
-    var sheet = getTargetSheet(data.sheet || '${ARCHIVE_SHEET_NAME}');
+    var action = String(data.action || '').trim();
+
+    if (action === 'register_push_token') {
+      return ContentService.createTextOutput(
+        JSON.stringify(upsertPushToken(data))
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'notify_new_fault') {
+      if (!claimFaultNotificationOnce(String(data.faultId || ''))) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: true, skipped: true, sent: 0 })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var allTokens = readAllTokenRecords();
+      var targets = allTokens.filter(function(r) {
+        return matchesDiscipline(r.discipline, r.role, data.jobType || '');
+      });
+      var resNew = sendFcmPushToRecords(
+        targets,
+        data.title || ('🚨 YENİ ARIZA • ' + (data.machine || 'Makine')),
+        data.body || 'Müdahale için dokunun.',
+        { faultId: data.faultId || '', tag: 'ariza-' + (data.faultId || 'yeni') }
+      );
+      return ContentService.createTextOutput(JSON.stringify(resNew)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'notify_assignment') {
+      var targetName = normTr(data.targetOperatorName || '');
+      var opTokens = readAllTokenRecords().filter(function(r) {
+        return normTr(r.operatorName) === targetName;
+      });
+      var resAssign = sendFcmPushToRecords(
+        opTokens,
+        data.title || ('🔧 GÖREV ATANDI • ' + (data.machine || 'Makine')),
+        data.body || 'Size yeni arıza atandı. QR okutarak başlayın.',
+        { faultId: data.faultId || '', tag: 'atama-' + (data.faultId || 'yeni') }
+      );
+      return ContentService.createTextOutput(JSON.stringify(resAssign)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'test_push') {
+      var testTokens = readAllTokenRecords();
+      if (data.targetOperatorName) {
+        var normTarget = normTr(data.targetOperatorName);
+        var mine = testTokens.filter(function(r) { return normTr(r.operatorName) === normTarget; });
+        if (mine.length) testTokens = mine;
+      }
+      var resTest = sendFcmPushToRecords(
+        testTokens,
+        data.title || '🔔 Bakım Takip • Test Bildirimi',
+        data.body || 'Kilit ekranı bildirim sistemi aktif!',
+        { faultId: 'test', tag: 'bakim-test' }
+      );
+      return ContentService.createTextOutput(JSON.stringify(resTest)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var sheet = getTargetSheet(data.sheet || ARCHIVE_SHEET);
     var rows = Array.isArray(data.rows) ? data.rows : (Array.isArray(data.row) ? [data.row] : []);
     var nextRow = findNextEmptyRow(sheet);
     rows.forEach(function(r) {

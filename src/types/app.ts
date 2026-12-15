@@ -192,6 +192,11 @@ export interface LogDurationSettings {
   primaryMinLogMinutes: number;
 }
 
+export interface PushNotificationSettings {
+  vapidKey: string;
+  enabled: boolean;
+}
+
 export interface MachineQrMapping {
   id: string;
   machine: string;

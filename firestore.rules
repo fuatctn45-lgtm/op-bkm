@@ -36,11 +36,14 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasOnly([
-          'sheetsWebhookUrl', 'helperMinLogMinutes', 'primaryMinLogMinutes', 'updatedAt'
+          'sheetsWebhookUrl', 'helperMinLogMinutes', 'primaryMinLogMinutes',
+          'vapidKey', 'enabled', 'updatedAt'
         ]) &&
         isOptionalString(data, 'sheetsWebhookUrl', 500) &&
         isOptionalNumberRange(data, 'helperMinLogMinutes', 0, 1440) &&
-        isOptionalNumberRange(data, 'primaryMinLogMinutes', 0, 1440);
+        isOptionalNumberRange(data, 'primaryMinLogMinutes', 0, 1440) &&
+        isOptionalString(data, 'vapidKey', 256) &&
+        (!('enabled' in data) || data.enabled is bool);
     }
 
     function isValidMachineQrMapping(data) {
@@ -220,6 +223,16 @@ service cloud.firestore {
       allow list: if resource.data.machine is string;
       allow create, update: if isValidId(qrId) && isValidMachineQrMapping(incoming());
       allow delete: if isValidId(qrId);
+    }
+
+    // Operator FCM push device tokens
+    match /bildirimTokenlari/{tokenId} {
+      allow get: if isValidId(tokenId);
+      allow list: if resource.data.token is string;
+      allow create, update: if isValidId(tokenId) &&
+        incoming().token is string && incoming().token.size() >= 20 && incoming().token.size() <= 512 &&
+        incoming().operatorName is string && incoming().operatorName.size() >= 1 && incoming().operatorName.size() <= 120;
+      allow delete: if isValidId(tokenId);
     }
   }
 }

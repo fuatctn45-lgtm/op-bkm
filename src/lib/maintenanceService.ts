@@ -2869,6 +2869,83 @@ export async function saveLogDurationSettings(
   return normalized;
 }
 
+export const DEFAULT_PUSH_SETTINGS = {
+  vapidKey: '',
+  enabled: true,
+};
+
+export function subscribePushSettings(
+  onData: (settings: { vapidKey: string; enabled: boolean }) => void,
+) {
+  return onSnapshot(
+    doc(db, 'ayarlar', 'pushConfig'),
+    (snap) => {
+      const data = snap.data() as { vapidKey?: unknown; enabled?: unknown } | undefined;
+      onData({
+        vapidKey: typeof data?.vapidKey === 'string' ? data.vapidKey.trim() : '',
+        enabled: typeof data?.enabled === 'boolean' ? data.enabled : true,
+      });
+    },
+    () => {
+      onData({ ...DEFAULT_PUSH_SETTINGS });
+    },
+  );
+}
+
+export async function savePushSettings(settings: {
+  vapidKey: string;
+  enabled: boolean;
+}): Promise<{ vapidKey: string; enabled: boolean }> {
+  const normalized = {
+    vapidKey: settings.vapidKey.trim(),
+    enabled: Boolean(settings.enabled),
+  };
+  const path = 'ayarlar/pushConfig';
+  try {
+    await setDoc(doc(db, 'ayarlar', 'pushConfig'), {
+      vapidKey: normalized.vapidKey || null,
+      enabled: normalized.enabled,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  return normalized;
+}
+
+export async function saveOperatorPushToken(input: {
+  operatorId: string;
+  operatorName: string;
+  discipline: string;
+  role: string;
+  token: string;
+  platform: string;
+}): Promise<void> {
+  const cleanToken = input.token.trim();
+  if (!cleanToken) return;
+  // Deterministic safe doc ID per operator+token suffix
+  const safeOp = input.operatorId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const tokenTail = cleanToken.replace(/[^a-zA-Z0-9_-]/g, '').slice(-32);
+  const docId = `${safeOp}_${tokenTail || 'dev'}`;
+  try {
+    await setDoc(
+      doc(db, 'bildirimTokenlari', docId),
+      {
+        operatorId: input.operatorId,
+        operatorName: input.operatorName,
+        discipline: input.discipline,
+        role: input.role,
+        token: cleanToken,
+        platform: input.platform,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+  } catch {
+    // Fail-soft: Apps Script push-tokens sheet also stores tokens for Option B
+  }
+}
+
 // ==================== FULL FACTORY MACHINE CATALOG (ayarlar/machineMap + ayarlar/machines) ====================
 
 export function subscribeFactoryMachines(
