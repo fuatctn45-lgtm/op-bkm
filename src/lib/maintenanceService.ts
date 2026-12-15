@@ -1309,6 +1309,7 @@ export async function leaveFaultAsHelper(
   mins: number;
   logged: boolean;
   alreadyClosed?: boolean;
+  exitedDuringBreak?: boolean;
   updatedFault?: FaultRecord;
 }> {
   const now = new Date();
@@ -1320,6 +1321,7 @@ export async function leaveFaultAsHelper(
     mins: number;
     logged: boolean;
     alreadyClosed: boolean;
+    exitedDuringBreak?: boolean;
     updatedFault?: FaultRecord;
   };
 
@@ -1337,12 +1339,6 @@ export async function leaveFaultAsHelper(
         return { mins: 0, logged: false, alreadyClosed: true, updatedFault: liveFault };
       }
 
-      if (liveFault.status === 'Duraklatıldı') {
-        throw new Error(
-          `Bu arıza şu an "${liveFault.breakReason || 'Mola'}" nedeniyle DURAKLATILDI durumunda. Ana bakımcı QR okutup devam ettirmeden yardımcılıktan çıkış yapılamaz.`,
-        );
-      }
-
       if (sameOperatorName(liveFault.assignedTo, operator.name)) {
         throw new Error(
           'Bu arızada ana bakımcı sizsiniz; yardımcılıktan çıkış yapılamaz.',
@@ -1353,6 +1349,36 @@ export async function leaveFaultAsHelper(
       if (!isCurrentlyHelper) {
         // Already removed (e.g. primary paused/handed over or double tap): unlock cleanly without bogus log
         return { mins: 0, logged: false, alreadyClosed: true, updatedFault: liveFault };
+      }
+
+      const nextHelpers = liveFault.helpers.filter((h) => !sameOperatorName(h, operator.name));
+      const nextHelperJoinedAt: Record<string, string> = {};
+      for (const [k, v] of Object.entries(liveFault.helperJoinedAt)) {
+        if (!sameOperatorName(k, operator.name)) {
+          nextHelperJoinedAt[k] = v;
+        }
+      }
+
+      // During break pause ('Duraklatıldı'), pre-break work was already saved when the break started.
+      // Remove only this helper cleanly without adding any break time as work duration.
+      if (liveFault.status === 'Duraklatıldı') {
+        tx.update(faultRef, {
+          helpers: nextHelpers,
+          helperJoinedAt: nextHelperJoinedAt,
+          updatedAt: serverTimestamp(),
+        });
+
+        return {
+          mins: 0,
+          logged: false,
+          alreadyClosed: false,
+          exitedDuringBreak: true,
+          updatedFault: {
+            ...liveFault,
+            helpers: nextHelpers,
+            helperJoinedAt: nextHelperJoinedAt,
+          },
+        };
       }
 
       const joinedAt =
@@ -1374,14 +1400,6 @@ export async function leaveFaultAsHelper(
         pendingPerformanceLog: true,
       };
 
-      const nextHelpers = liveFault.helpers.filter((h) => !sameOperatorName(h, operator.name));
-      const nextHelperJoinedAt: Record<string, string> = {};
-      for (const [k, v] of Object.entries(liveFault.helperJoinedAt)) {
-        if (!sameOperatorName(k, operator.name)) {
-          nextHelperJoinedAt[k] = v;
-        }
-      }
-
       const nextInterventions = shouldHold
         ? [...liveFault.interventions, entry]
         : [...liveFault.interventions];
@@ -1399,6 +1417,7 @@ export async function leaveFaultAsHelper(
         mins,
         logged: shouldHold,
         alreadyClosed: false,
+        exitedDuringBreak: false,
         updatedFault: {
           ...liveFault,
           helpers: nextHelpers,
@@ -1409,10 +1428,7 @@ export async function leaveFaultAsHelper(
       };
     });
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes('DURAKLATILDI') || error.message.includes('ana bakımcı'))
-    ) {
+    if (error instanceof Error && error.message.includes('ana bakımcı')) {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, path);

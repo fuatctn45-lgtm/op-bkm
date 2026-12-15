@@ -870,13 +870,14 @@ export default function App() {
     if (!currentOperator) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     setSelectedActiveFaultId(liveTarget.id);
-    if (isFaultBreakPaused(liveTarget)) {
-      setActiveTab('active');
-      return;
-    }
     const isHelperOnFault =
       !sameOperatorName(liveTarget.assignedTo, currentOperator.name) &&
       liveTarget.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+
+    if (isFaultBreakPaused(liveTarget) && !isHelperOnFault) {
+      setActiveTab('active');
+      return;
+    }
 
     if (canBypassQr || secondQrUnlockedFaultId === liveTarget.id) {
       setSecondQrUnlockedFaultId(liveTarget.id);
@@ -960,12 +961,8 @@ export default function App() {
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     helperExitInFlightRef.current = true;
     try {
-      const { mins, logged, alreadyClosed, updatedFault } = await leaveFaultAsHelper(
-        liveTarget,
-        currentOperator,
-        logSettings,
-        operators,
-      );
+      const { mins, logged, alreadyClosed, exitedDuringBreak, updatedFault } =
+        await leaveFaultAsHelper(liveTarget, currentOperator, logSettings, operators);
       if (updatedFault) {
         setFaults((prev) => prev.map((f) => (f.id === updatedFault.id ? updatedFault : f)));
       } else if (alreadyClosed) {
@@ -985,6 +982,11 @@ export default function App() {
         showToast(
           'success',
           'Arıza daha önce kapatılmış veya devredilmiş; yardımcı iş kilidiniz temizlendi.',
+        );
+      } else if (exitedDuringBreak) {
+        showToast(
+          'success',
+          'Duraklatma sırasında yardımcılıktan çıkıldı. Mola öncesi süreniz saklandı (arıza kapatıldığında işlenecek); yalnızca sizin kilidiniz açıldı.',
         );
       } else {
         showToast(
@@ -1806,7 +1808,9 @@ export default function App() {
           : isResumeBreak
             ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri aynı anda kaldığı yerden yeniden başlayacaktır.'
             : isHelperExit
-              ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalıştığınız süre tutulacak (arıza kapatıldığında işlenecek) ve yalnızca sizin iş kilidiniz açılacaktır.'
+              ? isFaultBreakPaused(target)
+                ? 'Makine QR kodu doğrulandı. Mola öncesi çalıştığınız süre saklandı (arıza kapatıldığında işlenecek); aşağıdaki butona bastığınızda arızadan çıkacak ve yalnızca sizin kilidiniz açılacaktır.'
+                : 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalıştığınız süre tutulacak (arıza kapatıldığında işlenecek) ve yalnızca sizin iş kilidiniz açılacaktır.'
               : isJoiningHelper
                 ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda bu arızaya yardımcı bakımcı olarak katılacaksınız; desteğiniz bittiğinde çıkış için 2. kez QR okutacaksınız.'
                 : undefined;

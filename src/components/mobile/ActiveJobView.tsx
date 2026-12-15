@@ -329,7 +329,7 @@ export function ActiveJobView({
             <p className="text-xs leading-relaxed text-amber-100/85">
               {isPrimary
                 ? 'Çay / yemek molası nedeniyle çalışma süreniz ve tüm yardımcı operatörlerin süreleri durduruldu. Dönüşte makine QR kodunu okutarak kaldığınız yerden devam edin.'
-                : `Ana bakımcı (${formatShortOperatorName(activeFault.assignedTo) || 'Ana Bakımcı'}) arızayı molada duraklattı. Süreniz aynı anda durduruldu; ana bakımcı dönüşte QR okuttuğunda süreniz otomatik yeniden başlayacaktır.`}
+                : `Ana bakımcı (${formatShortOperatorName(activeFault.assignedTo) || 'Ana Bakımcı'}) arızayı molada duraklattı. Mola öncesi süreniz kaydedildi; isterseniz bekleyebilir ya da aşağıdan yardımcılıktan çıkabilirsiniz.`}
             </p>
           </div>
 
@@ -357,12 +357,20 @@ export function ActiveJobView({
           <div className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-black/35 px-3 py-2.5 text-left text-[11px] text-amber-100/85">
             <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
             <div>
-              <strong className="text-amber-200">Duraklatma Kilidi Aktif:</strong> Mola süresince başka bir arızaya müdahale edilemez.
-              {activeFault.helpers.length > 0 && (
-                <span>
-                  {' '}
-                  Yardımcı operatörler ({activeFault.helpers.map(formatShortOperatorName).join(', ')}) da sizinle birlikte duraklatıldı.
-                </span>
+              {isPrimary ? (
+                <>
+                  <strong className="text-amber-200">Duraklatma Kilidi Aktif:</strong> Mola süresince başka bir arızaya müdahale edilemez.
+                  {activeFault.helpers.length > 0 && (
+                    <span>
+                      {' '}
+                      Yardımcı operatörler ({activeFault.helpers.map(formatShortOperatorName).join(', ')}) da sizinle birlikte duraklatıldı.
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <strong className="text-amber-200">Yardımcı Durumu:</strong> Bu arıza mola boyunca duraklatıldı. Başka bir işe geçmek veya arızadan ayrılmak için yardımcılıktan çıkış yapabilirsiniz; mola öncesi süreniz korunur.
+                </>
               )}
             </div>
           </div>
@@ -386,8 +394,30 @@ export function ActiveJobView({
               )}
             </button>
           ) : (
-            <div className="rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-xs font-semibold text-zinc-300">
-              Ana bakımcı QR okutup devam ettirene kadar bekleyin.
+            <div className="space-y-2.5">
+              <div className="rounded-xl border border-white/10 bg-black/30 px-4 py-2.5 text-xs font-medium text-zinc-300">
+                Beklerseniz ana bakımcı QR okuttuğunda süreniz otomatik devam eder.
+              </div>
+              {canBypassQr || isSecondQrUnlocked ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleHelperExit()}
+                  className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-extrabold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 active:scale-[0.99] disabled:opacity-50"
+                >
+                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                  <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onRequestSecondQr(activeFault)}
+                  className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-extrabold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 active:scale-[0.99]"
+                >
+                  <QrCode className="h-5 w-5" aria-hidden="true" />
+                  <span>2. QR Okut · Yardımcılıktan Çık</span>
+                </button>
+              )}
             </div>
           )}
 

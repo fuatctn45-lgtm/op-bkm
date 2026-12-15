@@ -885,8 +885,17 @@ export function LiveFaultBoard({
                         }}
                         className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400/90 px-3 text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
                       >
-                        <PauseCircle className="h-4 w-4" aria-hidden="true" />
-                        <span>DURAKLATILDI · Aktif İşe Git</span>
+                        {!canBypassQr && secondQrUnlockedFaultId !== fault.id ? (
+                          <>
+                            <QrCode className="h-4 w-4" aria-hidden="true" />
+                            <span>DURAKLATILDI · 2. QR ile Çık</span>
+                          </>
+                        ) : (
+                          <>
+                            <PauseCircle className="h-4 w-4" aria-hidden="true" />
+                            <span>DURAKLATILDI · Detay / Çıkış</span>
+                          </>
+                        )}
                       </button>
                     )
                   ) : isMyActiveJob ? (
