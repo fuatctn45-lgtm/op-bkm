@@ -11,12 +11,16 @@ export default defineConfig(() => {
 
   return {
     base,
+    build: {
+      target: ['es2020', 'chrome80', 'safari14'],
+      cssTarget: ['chrome80', 'safari14'],
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         disable: isCapacitor,
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -60,8 +64,11 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -99,7 +106,7 @@ export default defineConfig(() => {
       }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // in production builds. Also strips unused chat screenshots from dist/.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -112,6 +119,10 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const unusedAistudioDir = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(unusedAistudioDir)) {
+            fs.rmSync(unusedAistudioDir, {recursive: true, force: true});
           }
         },
       },

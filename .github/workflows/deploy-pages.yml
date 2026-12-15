@@ -33,9 +33,11 @@ jobs:
 
       - name: Uygulamayı GitHub Pages için derle
         env:
+          NODE_ENV: production
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
         run: |
           npm run build
+          rm -rf dist/assets/aistudio
           cp dist/index.html dist/404.html
 
       - name: Pages yapılandır

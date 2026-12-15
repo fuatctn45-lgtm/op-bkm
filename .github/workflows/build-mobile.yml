@@ -45,8 +45,11 @@ jobs:
 
       - name: Mobil web paketini derle
         env:
+          NODE_ENV: production
           VITE_CAPACITOR: 'true'
-        run: npm run build
+        run: |
+          npm run build
+          rm -rf dist/assets/aistudio
 
       - name: Capacitor Android paketini hazırla
         run: |
@@ -57,6 +60,7 @@ jobs:
       - name: Android kamera izni, sürüm ve uygulama ikonlarını uygula
         env:
           APP_VERSION: ${{ inputs.version_name || '1.0.0' }}
+          APP_VERSION_CODE: ${{ github.run_number }}
         run: |
           python3 - <<'PY'
           import os, re, shutil
@@ -65,24 +69,37 @@ jobs:
           with open(manifest_path, "r", encoding="utf-8") as f:
               manifest = f.read()
 
-          camera_block = (
-              '    <uses-permission android:name="android.permission.CAMERA" />\n'
-              '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n'
-              '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
-              '    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n'
-          )
+          perms = []
+          if "android.permission.INTERNET" not in manifest:
+              perms.append('    <uses-permission android:name="android.permission.INTERNET" />')
           if "android.permission.CAMERA" not in manifest:
+              perms.append('    <uses-permission android:name="android.permission.CAMERA" />')
+          if "android.permission.ACCESS_NETWORK_STATE" not in manifest:
+              perms.append('    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />')
+          if "android.hardware.camera" not in manifest:
+              perms.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+              perms.append('    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />')
+
+          if perms:
               manifest = manifest.replace(
                   "</manifest>",
-                  camera_block + "</manifest>"
+                  "\n".join(perms) + "\n</manifest>"
               )
-              with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(manifest)
+          if "android:hardwareAccelerated=" not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application android:hardwareAccelerated="true"',
+                  1
+              )
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
 
           gradle_path = "android/app/build.gradle"
           with open(gradle_path, "r", encoding="utf-8") as f:
               gradle = f.read()
           ver = os.environ.get("APP_VERSION", "1.0.0")
+          ver_code = max(1, int(os.environ.get("APP_VERSION_CODE", "1") or "1"))
+          gradle = re.sub(r'versionCode\s+\d+', f'versionCode {ver_code}', gradle)
           gradle = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver}"', gradle)
           with open(gradle_path, "w", encoding="utf-8") as f:
               f.write(gradle)
@@ -134,8 +151,11 @@ jobs:
 
       - name: Mobil web paketini derle
         env:
+          NODE_ENV: production
           VITE_CAPACITOR: 'true'
-        run: npm run build
+        run: |
+          npm run build
+          rm -rf dist/assets/aistudio
 
       - name: Capacitor iOS paketini hazırla
         run: |

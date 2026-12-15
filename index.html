@@ -23,9 +23,210 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
       rel="stylesheet"
     />
+    <style>
+      @keyframes bakimSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+    </style>
+    <script>
+      (function () {
+        // Pure ES5 compatibility shims for older Android WebView / Chrome builds
+        if (typeof globalThis === 'undefined') {
+          window.globalThis = window;
+        }
+        if (typeof Object.hasOwn !== 'function') {
+          Object.hasOwn = function (obj, prop) {
+            return Object.prototype.hasOwnProperty.call(obj, prop);
+          };
+        }
+        if (typeof String.prototype.replaceAll !== 'function') {
+          String.prototype.replaceAll = function (search, replacement) {
+            if (search instanceof RegExp) {
+              if (!search.global) {
+                throw new TypeError('replaceAll must be called with a global RegExp');
+              }
+              return this.replace(search, replacement);
+            }
+            return this.split(String(search)).join(String(replacement));
+          };
+        }
+        if (typeof Array.prototype.at !== 'function') {
+          Array.prototype.at = function (n) {
+            var len = this.length >>> 0;
+            var k = Math.trunc(n) || 0;
+            if (k < 0) k += len;
+            if (k < 0 || k >= len) return undefined;
+            return this[k];
+          };
+        }
+
+        window.__BAKIM_MOUNTED__ = false;
+
+        function clearSwAndReload(force) {
+          var key = 'bakim_boot_sw_reset_v1';
+          if (!force) {
+            try {
+              if (sessionStorage.getItem(key) === '1') return false;
+              sessionStorage.setItem(key, '1');
+            } catch (e) {}
+          }
+          var jobs = [];
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              jobs.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(
+                    regs.map(function (r) {
+                      return r.unregister().catch(function () {});
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          try {
+            if (window.caches && caches.keys) {
+              jobs.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(
+                    keys.map(function (k) {
+                      return caches.delete(k).catch(function () {});
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          var done = function () {
+            try {
+              var url = new URL(window.location.href);
+              url.searchParams.set('_r', String(Date.now()));
+              window.location.replace(url.toString());
+            } catch (e) {
+              window.location.reload();
+            }
+          };
+          if (jobs.length && typeof Promise !== 'undefined') {
+            Promise.all(jobs).then(done, done);
+          } else {
+            done();
+          }
+          return true;
+        }
+
+        window.__bakimHardReset = function () {
+          clearSwAndReload(true);
+        };
+
+        function showBootError(detail) {
+          if (window.__BAKIM_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root) return;
+          while (root.firstChild) root.removeChild(root.firstChild);
+
+          var wrap = document.createElement('div');
+          wrap.style.cssText =
+            'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#070A0D;color:#F4F4F5;font-family:system-ui,-apple-system,sans-serif;';
+
+          var card = document.createElement('div');
+          card.style.cssText =
+            'width:100%;max-width:400px;background:#14171A;border:1px solid #272B30;border-radius:16px;padding:24px;';
+
+          var title = document.createElement('div');
+          title.style.cssText = 'font-size:17px;font-weight:700;color:#FFFFFF;margin-bottom:8px;';
+          title.textContent = 'Uygulama Açılamadı';
+
+          var desc = document.createElement('div');
+          desc.style.cssText = 'font-size:13px;line-height:1.5;color:#A1A1AA;margin-bottom:14px;';
+          desc.textContent =
+            'Android tarayıcı veya önbellek kaynaklı bir sorun algılandı. Aşağıdaki düğmeyle önbelleği temizleyip yeniden başlatabilirsiniz.';
+
+          var msg = document.createElement('div');
+          msg.style.cssText =
+            'font-size:11px;line-height:1.4;color:#F87171;background:#0D1014;border:1px solid #272B30;border-radius:10px;padding:10px;margin-bottom:16px;word-break:break-word;font-family:monospace;';
+          msg.textContent = detail || 'Yükleme zaman aşımına uğradı.';
+
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.style.cssText =
+            'width:100%;min-height:48px;border:none;border-radius:12px;background:#22D3EE;color:#070A0D;font-size:14px;font-weight:700;cursor:pointer;';
+          btn.textContent = 'Önbelleği Temizle & Yeniden Aç';
+          btn.onclick = function () {
+            btn.disabled = true;
+            btn.textContent = 'Temizleniyor...';
+            clearSwAndReload(true);
+          };
+
+          card.appendChild(title);
+          card.appendChild(desc);
+          card.appendChild(msg);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }
+
+        window.addEventListener(
+          'error',
+          function (ev) {
+            if (window.__BAKIM_MOUNTED__) return;
+            var target = ev && ev.target;
+            if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+              if (!clearSwAndReload(false)) {
+                showBootError('Kaynak dosyası yüklenemedi: ' + (target.src || target.href || 'script'));
+              }
+              return;
+            }
+            var errMsg =
+              (ev && ev.message) ||
+              (ev && ev.error && ev.error.message) ||
+              'Başlatma hatası';
+            showBootError(errMsg);
+          },
+          true
+        );
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__BAKIM_MOUNTED__) return;
+          var reason = ev && ev.reason;
+          var text =
+            (reason && reason.message) ||
+            (typeof reason === 'string' ? reason : 'Beklenmeyen başlatma hatası');
+          if (/Loading chunk|Failed to fetch dynamically imported module/i.test(text)) {
+            if (clearSwAndReload(false)) return;
+          }
+          showBootError(text);
+        });
+
+        window.addEventListener('vite:preloadError', function () {
+          if (!clearSwAndReload(false)) {
+            showBootError('Uygulama sürümü güncellendi. Lütfen önbelleği temizleyip yeniden açın.');
+          }
+        });
+
+        window.setTimeout(function () {
+          if (!window.__BAKIM_MOUNTED__) {
+            showBootError(
+              'Uygulama 12 saniye içinde başlatılamadı. İnternet bağlantınızı veya Android Chrome / WebView sürümünüzü kontrol edin.'
+            );
+          }
+        }, 12000);
+      })();
+    </script>
   </head>
   <body class="bg-[#070A0D] text-zinc-100 antialiased selection:bg-[#22D3EE]/25 selection:text-[#22D3EE]">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        id="boot-loader"
+        style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#070A0D;color:#E4E4E7;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;"
+      >
+        <div
+          style="width:36px;height:36px;border-radius:50%;border:3px solid #272B30;border-top-color:#22D3EE;animation:bakimSpin 0.85s linear infinite;"
+        ></div>
+        <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;">Bakım Takip</div>
+        <div style="font-size:12px;color:#A1A1AA;">Sistem yükleniyor...</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

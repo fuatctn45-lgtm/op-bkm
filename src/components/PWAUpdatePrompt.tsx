@@ -15,7 +15,7 @@ export function PWAUpdatePrompt() {
         }
       ).Capacitor?.isNativePlatform?.()
     );
-    if (isNativeCapacitor) {
+    if (isNativeCapacitor || typeof navigator === 'undefined') {
       return;
     }
 
