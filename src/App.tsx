@@ -187,6 +187,7 @@ export default function App() {
   const [operatorsLoaded, setOperatorsLoaded] = useState(false);
   const [selectedActiveFaultId, setSelectedActiveFaultId] = useState<string | null>(null);
   const startInFlightRef = useRef(false);
+  const helperExitInFlightRef = useRef(false);
   const [sessionOperator, setSessionOperator] = useState<MaintenanceOperator | null>(() => {
     try {
       const raw = localStorage.getItem(SAVED_OPERATOR_KEY);
@@ -213,7 +214,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('faults');
   const [qrScanIntent, setQrScanIntent] = useState<{
     fault: FaultRecord;
-    purpose: 'start' | 'unlock-actions' | 'pause-break' | 'resume-break';
+    purpose: 'start' | 'unlock-actions' | 'helper-exit' | 'pause-break' | 'resume-break';
     breakReason?: BreakPauseReason;
   } | null>(null);
   const [secondQrUnlockedFaultId, setSecondQrUnlockedFaultId] = useState<string | null>(null);
@@ -452,8 +453,13 @@ export default function App() {
 
   const currentOperator = useMemo(() => {
     if (!sessionOperator) return null;
-    const liveMatch = operators.find((o) => o.id === sessionOperator.id);
-    return liveMatch ?? sessionOperator;
+    const byId = operators.find((o) => o.id === sessionOperator.id);
+    if (byId) return byId;
+    const byName =
+      operators.find(
+        (o) => sameOperatorName(o.name, sessionOperator.name) && o.id.startsWith('op-'),
+      ) ?? operators.find((o) => sameOperatorName(o.name, sessionOperator.name));
+    return byName ?? sessionOperator;
   }, [operators, sessionOperator]);
 
   // Load persisted per-operator chat read state whenever operator changes
@@ -609,7 +615,7 @@ export default function App() {
     }
     if (operator.role === 'admin' || operator.discipline === 'Admin') {
       setActiveTab('admin');
-    } else if (operator.activeFaultId) {
+    } else if (operator.activeFaultId || findOperatorActiveFault(faults, operator)) {
       setActiveTab('active');
     } else {
       setActiveTab('faults');
@@ -655,51 +661,107 @@ export default function App() {
     }
   };
 
-  const executeStartFault = async (fault: FaultRecord) => {
+  const syncLocalOperatorLock = (
+    lock: {
+      activeFaultId: string | null;
+      activeFaultMachine: string | null;
+      activeRole: 'primary' | 'helper' | null;
+      activeJobKind: 'fault' | 'planned' | null;
+    },
+  ) => {
+    if (!currentOperator) return;
+    setOperators((prev) =>
+      prev.map((op) =>
+        op.id === currentOperator.id || sameOperatorName(op.name, currentOperator.name)
+          ? { ...op, ...lock }
+          : op,
+      ),
+    );
+    setSessionOperator((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, ...lock };
+      try {
+        localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore storage errors
+      }
+      return updated;
+    });
+  };
+
+  const executeStartFault = async (
+    fault: FaultRecord,
+    options?: { rethrowOnError?: boolean },
+  ) => {
     if (!currentOperator || startInFlightRef.current) return;
-    const otherActive = findOperatorActiveFault(faults, currentOperator, fault.id);
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    const otherActive = findOperatorActiveFault(faults, currentOperator, liveTarget.id);
     if (otherActive) {
+      const msg =
+        otherActive.status === 'Duraklatıldı'
+          ? `Duraklatma Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Başka işe bakamazsınız.`
+          : `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`;
+      showToast('error', msg);
+      if (options?.rethrowOnError) {
+        throw new Error(msg);
+      }
       setQrScanIntent(null);
-      showToast(
-        'error',
-        `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
-      );
       return;
     }
     startInFlightRef.current = true;
     try {
-      const outcome = await startOrJoinFaultWithQr(fault, currentOperator, faults);
+      const { outcome, fault: updatedFault } = await startOrJoinFaultWithQr(
+        liveTarget,
+        currentOperator,
+        faults,
+      );
+      setFaults((prev) => prev.map((f) => (f.id === updatedFault.id ? updatedFault : f)));
+      syncLocalOperatorLock({
+        activeFaultId: updatedFault.id,
+        activeFaultMachine: updatedFault.machine,
+        activeRole: outcome === 'joined-helper' ? 'helper' : 'primary',
+        activeJobKind: 'fault',
+      });
       setQrScanIntent(null);
       setSecondQrUnlockedFaultId(null);
-      setSelectedActiveFaultId(fault.id);
+      setSelectedActiveFaultId(updatedFault.id);
       setActiveTab('active');
       if (outcome === 'joined-helper') {
-        showToast('success', `${fault.machine} arızasına Yardımcı olarak katıldınız.`);
+        showToast('success', `${updatedFault.machine} arızasına Yardımcı olarak katıldınız.`);
       } else if (outcome === 'resumed') {
-        showToast('success', `${fault.machine} müdahalesine kaldığınız yerden devam edildi.`);
+        showToast('success', `${updatedFault.machine} müdahalesine kaldığınız yerden devam edildi.`);
       } else {
-        showToast('success', `${fault.machine} için bakım başlatıldı.`);
+        showToast('success', `${updatedFault.machine} için bakım başlatıldı.`);
       }
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Müdahale başlatılamadı.');
+      const msg = err instanceof Error ? err.message : 'Müdahale başlatılamadı.';
+      showToast('error', msg);
+      if (options?.rethrowOnError) {
+        throw err instanceof Error ? err : new Error(msg);
+      }
     } finally {
       startInFlightRef.current = false;
     }
   };
 
-  const executePauseBreak = async (fault: FaultRecord, reason: BreakPauseReason) => {
+  const executePauseBreak = async (
+    fault: FaultRecord,
+    reason: BreakPauseReason,
+    options?: { rethrowOnError?: boolean },
+  ) => {
     if (!currentOperator || startInFlightRef.current) return;
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     startInFlightRef.current = true;
     try {
       const { pausedHelpersCount } = await pauseFaultForBreak(
-        fault,
+        liveTarget,
         currentOperator,
         operators,
         reason,
       );
       setQrScanIntent(null);
       setSecondQrUnlockedFaultId(null);
-      setSelectedActiveFaultId(fault.id);
+      setSelectedActiveFaultId(liveTarget.id);
       setActiveTab('active');
       showToast(
         'success',
@@ -708,33 +770,45 @@ export default function App() {
           : `DURAKLATILDI (${reason}): Süreniz durduruldu. Dönüşte QR okutarak devam edin.`,
       );
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Arıza duraklatılamadı.');
+      const msg = err instanceof Error ? err.message : 'Arıza duraklatılamadı.';
+      showToast('error', msg);
+      if (options?.rethrowOnError) {
+        throw err instanceof Error ? err : new Error(msg);
+      }
     } finally {
       startInFlightRef.current = false;
     }
   };
 
-  const executeResumeBreak = async (fault: FaultRecord) => {
+  const executeResumeBreak = async (
+    fault: FaultRecord,
+    options?: { rethrowOnError?: boolean },
+  ) => {
     if (!currentOperator || startInFlightRef.current) return;
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     startInFlightRef.current = true;
     try {
       const { resumedHelpersCount } = await resumeFaultFromBreak(
-        fault,
+        liveTarget,
         currentOperator,
         operators,
       );
       setQrScanIntent(null);
       setSecondQrUnlockedFaultId(null);
-      setSelectedActiveFaultId(fault.id);
+      setSelectedActiveFaultId(liveTarget.id);
       setActiveTab('active');
       showToast(
         'success',
         resumedHelpersCount > 0
-          ? `${fault.machine} bakımına devam edildi. Sizin ve ${resumedHelpersCount} yardımcı operatörün süreleri yeniden başladı.`
-          : `${fault.machine} bakımına kaldığınız yerden devam edildi.`,
+          ? `${liveTarget.machine} bakımına devam edildi. Sizin ve ${resumedHelpersCount} yardımcı operatörün süreleri yeniden başladı.`
+          : `${liveTarget.machine} bakımına kaldığınız yerden devam edildi.`,
       );
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Bakıma devam edilemedi.');
+      const msg = err instanceof Error ? err.message : 'Bakıma devam edilemedi.';
+      showToast('error', msg);
+      if (options?.rethrowOnError) {
+        throw err instanceof Error ? err : new Error(msg);
+      }
     } finally {
       startInFlightRef.current = false;
     }
@@ -742,18 +816,19 @@ export default function App() {
 
   const handleRequestFaultStart = (fault: FaultRecord) => {
     if (!currentOperator || startInFlightRef.current) return;
-    if (isFaultBreakPaused(fault)) {
-      if (sameOperatorName(fault.assignedTo, currentOperator.name)) {
-        handleRequestBreakResume(fault);
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    if (isFaultBreakPaused(liveTarget)) {
+      if (sameOperatorName(liveTarget.assignedTo, currentOperator.name)) {
+        handleRequestBreakResume(liveTarget);
       } else {
         showToast(
           'error',
-          `Bu arıza şu an "${fault.breakReason || 'Mola'}" nedeniyle duraklatıldı. Ana bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
+          `Bu arıza şu an "${liveTarget.breakReason || 'Mola'}" nedeniyle duraklatıldı. Ana bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
         );
       }
       return;
     }
-    const otherActive = findOperatorActiveFault(faults, currentOperator, fault.id);
+    const otherActive = findOperatorActiveFault(faults, currentOperator, liveTarget.id);
     if (otherActive) {
       showToast(
         'error',
@@ -764,63 +839,81 @@ export default function App() {
       return;
     }
     if (canBypassQr) {
-      void executeStartFault(fault);
+      void executeStartFault(liveTarget);
       return;
     }
-    setQrScanIntent({ fault, purpose: 'start' });
+    setQrScanIntent({ fault: liveTarget, purpose: 'start' });
   };
 
   const handleRequestBreakPause = (fault: FaultRecord, reason: BreakPauseReason) => {
     if (!currentOperator || startInFlightRef.current) return;
-    if (canBypassQr || secondQrUnlockedFaultId === fault.id) {
-      void executePauseBreak(fault, reason);
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    if (canBypassQr || secondQrUnlockedFaultId === liveTarget.id) {
+      void executePauseBreak(liveTarget, reason);
       return;
     }
-    setQrScanIntent({ fault, purpose: 'pause-break', breakReason: reason });
+    setQrScanIntent({ fault: liveTarget, purpose: 'pause-break', breakReason: reason });
   };
 
   const handleRequestBreakResume = (fault: FaultRecord) => {
     if (!currentOperator || startInFlightRef.current) return;
-    setSelectedActiveFaultId(fault.id);
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    setSelectedActiveFaultId(liveTarget.id);
     if (canBypassQr) {
-      void executeResumeBreak(fault);
+      void executeResumeBreak(liveTarget);
       return;
     }
-    setQrScanIntent({ fault, purpose: 'resume-break' });
+    setQrScanIntent({ fault: liveTarget, purpose: 'resume-break' });
   };
 
   const handleRequestSecondQr = (fault: FaultRecord) => {
-    setSelectedActiveFaultId(fault.id);
-    if (isFaultBreakPaused(fault)) {
+    if (!currentOperator) return;
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    setSelectedActiveFaultId(liveTarget.id);
+    if (isFaultBreakPaused(liveTarget)) {
       setActiveTab('active');
       return;
     }
-    if (canBypassQr || secondQrUnlockedFaultId === fault.id) {
-      setSecondQrUnlockedFaultId(fault.id);
+    const isHelperOnFault =
+      !sameOperatorName(liveTarget.assignedTo, currentOperator.name) &&
+      liveTarget.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+
+    if (canBypassQr || secondQrUnlockedFaultId === liveTarget.id) {
+      setSecondQrUnlockedFaultId(liveTarget.id);
       setActiveTab('active');
       return;
     }
-    setQrScanIntent({ fault, purpose: 'unlock-actions' });
+    setQrScanIntent({
+      fault: liveTarget,
+      purpose: isHelperOnFault ? 'helper-exit' : 'unlock-actions',
+    });
   };
 
   const handleQrVerified = async () => {
     if (!qrScanIntent || !currentOperator) return;
+    const liveTarget = faults.find((f) => f.id === qrScanIntent.fault.id) ?? qrScanIntent.fault;
+    if (qrScanIntent.purpose === 'helper-exit') {
+      await handleLeaveAsHelper(liveTarget, { rethrowOnError: true });
+      return;
+    }
     if (qrScanIntent.purpose === 'unlock-actions') {
-      setSecondQrUnlockedFaultId(qrScanIntent.fault.id);
+      setSecondQrUnlockedFaultId(liveTarget.id);
       setQrScanIntent(null);
       setActiveTab('active');
-      showToast('success', `${qrScanIntent.fault.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+      showToast('success', `${liveTarget.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
       return;
     }
     if (qrScanIntent.purpose === 'pause-break') {
-      await executePauseBreak(qrScanIntent.fault, qrScanIntent.breakReason ?? 'Çay Molası');
+      await executePauseBreak(liveTarget, qrScanIntent.breakReason ?? 'Çay Molası', {
+        rethrowOnError: true,
+      });
       return;
     }
     if (qrScanIntent.purpose === 'resume-break') {
-      await executeResumeBreak(qrScanIntent.fault);
+      await executeResumeBreak(liveTarget, { rethrowOnError: true });
       return;
     }
-    await executeStartFault(qrScanIntent.fault);
+    await executeStartFault(liveTarget, { rethrowOnError: true });
   };
 
   const handleApplyVariation = async (
@@ -829,15 +922,22 @@ export default function App() {
     note?: string,
   ) => {
     if (!currentOperator) return;
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     try {
       const { heldHelpersCount } = await applyFaultPauseVariation(
-        fault,
+        liveTarget,
         currentOperator,
         operators,
         variation,
         note,
         logSettings,
       );
+      syncLocalOperatorLock({
+        activeFaultId: null,
+        activeFaultMachine: null,
+        activeRole: null,
+        activeJobKind: null,
+      });
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
@@ -852,35 +952,77 @@ export default function App() {
     }
   };
 
-  const handleLeaveAsHelper = async (fault: FaultRecord) => {
-    if (!currentOperator) return;
+  const handleLeaveAsHelper = async (
+    fault: FaultRecord,
+    options?: { rethrowOnError?: boolean },
+  ) => {
+    if (!currentOperator || helperExitInFlightRef.current) return;
+    const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    helperExitInFlightRef.current = true;
     try {
-      const { mins, logged } = await leaveFaultAsHelper(fault, currentOperator, logSettings);
+      const { mins, logged, alreadyClosed, updatedFault } = await leaveFaultAsHelper(
+        liveTarget,
+        currentOperator,
+        logSettings,
+        operators,
+      );
+      if (updatedFault) {
+        setFaults((prev) => prev.map((f) => (f.id === updatedFault.id ? updatedFault : f)));
+      } else if (alreadyClosed) {
+        setFaults((prev) => prev.filter((f) => f.id !== liveTarget.id));
+      }
+      syncLocalOperatorLock({
+        activeFaultId: null,
+        activeFaultMachine: null,
+        activeRole: null,
+        activeJobKind: null,
+      });
+      setQrScanIntent(null);
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
-      showToast(
-        'success',
-        logged
-          ? `Yardımcılıktan çıkıldı (${mins > 0 ? `${mins} dk` : 'çalışılan süre'} tutuldu, arıza kapatıldığında işlenecektir). Yalnızca sizin kilidiniz açıldı.`
-          : 'Yardımcılıktan çıkıldı. Yalnızca sizin kilidiniz açıldı.',
-      );
+      if (alreadyClosed) {
+        showToast(
+          'success',
+          'Arıza daha önce kapatılmış veya devredilmiş; yardımcı iş kilidiniz temizlendi.',
+        );
+      } else {
+        showToast(
+          'success',
+          logged
+            ? `Yardımcılıktan çıkıldı (${mins > 0 ? `${mins} dk` : 'çalışılan süre'} tutuldu, arıza kapatıldığında işlenecektir). Yalnızca sizin kilidiniz açıldı.`
+            : 'Yardımcılıktan çıkıldı. Yalnızca sizin kilidiniz açıldı.',
+        );
+      }
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Çıkış yapılamadı.');
+      const msg = err instanceof Error ? err.message : 'Yardımcılıktan çıkış yapılamadı.';
+      showToast('error', msg);
+      if (options?.rethrowOnError) {
+        throw err instanceof Error ? err : new Error(msg);
+      }
+    } finally {
+      helperExitInFlightRef.current = false;
     }
   };
 
   const handleConfirmCloseFault = async (input: CloseFaultInput) => {
     if (!closingFault || !currentOperator) return;
+    const liveTarget = faults.find((f) => f.id === closingFault.id) ?? closingFault;
     const { sheetSynced, sheetError, closedHelpersCount, processedHelpersCount } =
       await closeFaultArchiveToSheetsAndDelete(
-        closingFault,
+        liveTarget,
         currentOperator,
         operators,
         input,
         sheetsWebhookUrl || null,
         logSettings,
       );
+    syncLocalOperatorLock({
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+    });
     setClosingFault(null);
     setSecondQrUnlockedFaultId(null);
     setSelectedActiveFaultId(null);
@@ -1607,11 +1749,12 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Real Mobile Camera QR Scanner Modal (1st Scan / 2nd Scan / Break Pause / Break Resume) */}
+      {/* Real Mobile Camera QR Scanner Modal (1st Scan / 2nd Scan / Helper Exit / Break Pause / Break Resume) */}
       {qrScanIntent && (() => {
-        const target = qrScanIntent.fault;
+        const target = faults.find((f) => f.id === qrScanIntent.fault.id) ?? qrScanIntent.fault;
         const isPauseBreak = qrScanIntent.purpose === 'pause-break';
         const isResumeBreak = qrScanIntent.purpose === 'resume-break';
+        const isHelperExit = qrScanIntent.purpose === 'helper-exit';
         const isJoiningHelper =
           qrScanIntent.purpose === 'start' &&
           target.status === 'Müdahalede' &&
@@ -1624,37 +1767,49 @@ export default function App() {
           ? `QR Okutma — Molada Duraklat (${qrScanIntent.breakReason ?? 'Mola'})`
           : isResumeBreak
             ? 'QR Okutma — Moladan Dönüş · Bakıma Devam Et'
-            : qrScanIntent.purpose === 'unlock-actions'
-              ? '2. QR Okutma — İşlem Seçeneklerini Aç'
-              : isJoiningHelper
-                ? '1. QR Okutma — Yardımcı Olarak Katıl'
-                : isResuming
-                  ? '1. QR Okutma — Bakıma Devam Et'
-                  : '1. QR Okutma — Bakıma Başla';
+            : isHelperExit
+              ? '2. QR Okutma — Yardımcılıktan Çık'
+              : qrScanIntent.purpose === 'unlock-actions'
+                ? '2. QR Okutma — İşlem Seçeneklerini Aç'
+                : isJoiningHelper
+                  ? '1. QR Okutma — Yardımcı Olarak Katıl'
+                  : isResuming
+                    ? '1. QR Okutma — Bakıma Devam Et'
+                    : '1. QR Okutma — Bakıma Başla';
 
         const confirmButtonLabel = isPauseBreak
           ? `Duraklat · ${qrScanIntent.breakReason ?? 'Mola'}`
           : isResumeBreak
             ? 'Bakıma Devam Et'
-            : qrScanIntent.purpose === 'unlock-actions'
-              ? undefined
-              : isJoiningHelper
-                ? 'Yardımcı Olarak Başla'
-                : isResuming
-                  ? 'Bakıma Devam Et'
-                  : 'Bakıma Başla';
+            : isHelperExit
+              ? 'Yardımcılıktan Çık & Süremi Kaydet'
+              : qrScanIntent.purpose === 'unlock-actions'
+                ? undefined
+                : isJoiningHelper
+                  ? 'Yardımcı Olarak Başla'
+                  : isResuming
+                    ? 'Bakıma Devam Et'
+                    : 'Bakıma Başla';
 
         const verifiedHeading = isPauseBreak
           ? 'QR DOĞRULANDI · MOLA DURAKLATMA'
           : isResumeBreak
             ? 'QR DOĞRULANDI · MOLADAN DÖNÜŞ'
-            : undefined;
+            : isHelperExit
+              ? '2. QR DOĞRULANDI · YARDIMCI ÇIKIŞI'
+              : isJoiningHelper
+                ? '1. QR DOĞRULANDI · YARDIMCI KATILIMI'
+                : undefined;
 
         const verifiedDescription = isPauseBreak
           ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri durdurulacak ve ekranda DURAKLATILDI yazacaktır.'
           : isResumeBreak
             ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri aynı anda kaldığı yerden yeniden başlayacaktır.'
-            : undefined;
+            : isHelperExit
+              ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalıştığınız süre tutulacak (arıza kapatıldığında işlenecek) ve yalnızca sizin iş kilidiniz açılacaktır.'
+              : isJoiningHelper
+                ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda bu arızaya yardımcı bakımcı olarak katılacaksınız; desteğiniz bittiğinde çıkış için 2. kez QR okutacaksınız.'
+                : undefined;
 
         return (
           <QrScannerModal
@@ -1674,17 +1829,21 @@ export default function App() {
                 qrCode: scannedCode,
                 pairedBy: currentOperator.name,
               });
-              if (qrScanIntent.purpose === 'unlock-actions') {
+              if (qrScanIntent.purpose === 'helper-exit') {
+                await handleLeaveAsHelper(target, { rethrowOnError: true });
+              } else if (qrScanIntent.purpose === 'unlock-actions') {
                 setSecondQrUnlockedFaultId(target.id);
                 setQrScanIntent(null);
                 setActiveTab('active');
                 showToast('success', `${target.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
               } else if (qrScanIntent.purpose === 'pause-break') {
-                await executePauseBreak(target, qrScanIntent.breakReason ?? 'Çay Molası');
+                await executePauseBreak(target, qrScanIntent.breakReason ?? 'Çay Molası', {
+                  rethrowOnError: true,
+                });
               } else if (qrScanIntent.purpose === 'resume-break') {
-                await executeResumeBreak(target);
+                await executeResumeBreak(target, { rethrowOnError: true });
               } else {
-                await executeStartFault(target);
+                await executeStartFault(target, { rethrowOnError: true });
               }
             }}
             onClose={() => setQrScanIntent(null)}
@@ -1695,7 +1854,7 @@ export default function App() {
       {/* Mandatory Closing Form + Confirmation Sheet (Zero Google Sign-In) */}
       {closingFault && (
         <CloseFaultSheet
-          fault={closingFault}
+          fault={faults.find((f) => f.id === closingFault.id) ?? closingFault}
           operator={currentOperator}
           referenceLists={referenceLists}
           hasSheetsWebhook={!!sheetsWebhookUrl}

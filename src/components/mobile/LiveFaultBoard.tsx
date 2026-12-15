@@ -901,12 +901,20 @@ export function LiveFaultBoard({
                       {!canBypassQr && secondQrUnlockedFaultId !== fault.id ? (
                         <>
                           <QrCode className="h-4 w-4" aria-hidden="true" />
-                          <span>2. QR Okut · İşlemleri Aç</span>
+                          <span>
+                            {isMyHelper
+                              ? '2. QR Okut · Yardımcılıktan Çık'
+                              : '2. QR Okut · İşlemleri Aç'}
+                          </span>
                         </>
                       ) : (
                         <>
                           <Wrench className="h-4 w-4" aria-hidden="true" />
-                          <span>Aktif Müdahaleyi Yönet</span>
+                          <span>
+                            {isMyHelper
+                              ? 'Yardımcı Görevini Yönet / Çık'
+                              : 'Aktif Müdahaleyi Yönet'}
+                          </span>
                         </>
                       )}
                     </button>

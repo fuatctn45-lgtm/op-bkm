@@ -8,11 +8,18 @@ on:
         required: false
         default: '1.0.0'
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
 
 permissions:
   contents: read
+
+concurrency:
+  group: mobile-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   android-apk:

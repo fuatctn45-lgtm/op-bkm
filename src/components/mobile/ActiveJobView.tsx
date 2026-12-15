@@ -25,6 +25,7 @@ import {
   formatShortOperatorName,
   getOperatorAccumulatedWorkMinutes,
   isFaultBreakPaused,
+  resolveHelperJoinedAt,
   sameOperatorName,
   type PauseVariationKey,
 } from '../../lib/maintenanceService';
@@ -140,10 +141,11 @@ export function ActiveJobView({
   const isBreakPaused = isFaultBreakPaused(activeFault);
 
   useEffect(() => {
+    setNowMs(Date.now());
     const intervalMs = isBreakPaused ? 1000 : 15000;
     const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [isBreakPaused]);
+  }, [isBreakPaused, activeFault?.id, activeFault?.status]);
 
   if (!activeFault) {
     return (
@@ -169,17 +171,14 @@ export function ActiveJobView({
   }
 
   const isPrimary = sameOperatorName(activeFault.assignedTo, currentOperator.name);
-  const isHelper =
-    !isPrimary && activeFault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
-  const helperJoinedKey = Object.keys(activeFault.helperJoinedAt).find((k) =>
-    sameOperatorName(k, currentOperator.name),
-  );
+  const isHelper = !isPrimary;
+  const helperJoinedDate = isHelper
+    ? resolveHelperJoinedAt(activeFault.helperJoinedAt, currentOperator.name)
+    : null;
   const startRef = isBreakPaused
     ? null
     : isHelper
-      ? helperJoinedKey && activeFault.helperJoinedAt[helperJoinedKey]
-        ? new Date(activeFault.helperJoinedAt[helperJoinedKey])
-        : activeFault.activeStartedAt
+      ? helperJoinedDate ?? new Date(nowMs)
       : activeFault.activeStartedAt ?? activeFault.startedAt;
 
   const priorWorkedMins = getOperatorAccumulatedWorkMinutes(activeFault, currentOperator.name);
@@ -451,7 +450,7 @@ export function ActiveJobView({
             Arızalar Listesine Dön
           </button>
         </section>
-      ) : isHelper ? (
+      ) : !isPrimary ? (
         <section className="rounded-xl border border-white/10 bg-[#14171A] p-5">
           <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
           <p className="mt-1 text-xs leading-relaxed text-zinc-400">
