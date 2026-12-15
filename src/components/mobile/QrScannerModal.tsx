@@ -20,6 +20,8 @@ interface QrScannerModalProps {
   pairOnly?: boolean;
   /** When set (e.g. "Bakıma Başla"), after QR verifies show this confirmation button before starting */
   confirmButtonLabel?: string;
+  verifiedHeading?: string;
+  verifiedDescription?: string;
   onVerified: (scannedCode: string) => Promise<void>;
   onPairAndVerify?: (scannedCode: string) => Promise<void>;
   onClose: () => void;
@@ -33,6 +35,8 @@ export function QrScannerModal({
   isAdmin = false,
   pairOnly = false,
   confirmButtonLabel,
+  verifiedHeading,
+  verifiedDescription,
   onVerified,
   onPairAndVerify,
   onClose,
@@ -296,11 +300,12 @@ export function QrScannerModal({
             </div>
             <div>
               <div className="font-mono text-[11px] font-semibold tracking-[0.06em] text-emerald-300">
-                1. QR DOĞRULANDI
+                {verifiedHeading || '1. QR DOĞRULANDI'}
               </div>
               <div className="mt-1 text-base font-bold text-white">{machine}</div>
               <p className="mt-1 text-xs text-emerald-100/80">
-                Makine QR kodu doğrulandı. Müdahaleyi başlatmak için aşağıdaki butona basın; işlemi kapatmak veya seçenekleri görmek için 2. kez QR okutacaksınız.
+                {verifiedDescription ||
+                  'Makine QR kodu doğrulandı. Müdahaleyi başlatmak için aşağıdaki butona basın; işlemi kapatmak veya seçenekleri görmek için 2. kez QR okutacaksınız.'}
               </p>
             </div>
             <button
@@ -310,7 +315,7 @@ export function QrScannerModal({
               className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 text-base font-bold text-[#070A0D] transition-colors hover:bg-emerald-300 active:scale-[0.99] disabled:opacity-50"
             >
               <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-              <span>{verifying ? 'Başlatılıyor...' : confirmButtonLabel}</span>
+              <span>{verifying ? 'İşleniyor...' : confirmButtonLabel}</span>
             </button>
           </div>
         )}

@@ -18,6 +18,8 @@ import {
 } from 'firebase/firestore';
 import type {
   ArchivedFaultRecord,
+  BreakLogEntry,
+  BreakPauseReason,
   ChecklistItem,
   Discipline,
   FaultRecord,
@@ -133,10 +135,15 @@ export function isFaultFromToday(createdAt: Date | null): boolean {
   );
 }
 
+export function isFaultBreakPaused(fault: FaultRecord | null | undefined): boolean {
+  return Boolean(fault && fault.status === 'Duraklatıldı');
+}
+
 export function isOverdueFaultOpenedToday(fault: FaultRecord): boolean {
   if (isFaultFromToday(fault.createdAt)) return false;
-  if (fault.status === 'Müdahalede') return true;
+  if (fault.status === 'Müdahalede' || fault.status === 'Duraklatıldı') return true;
   if (isDateToday(fault.activeStartedAt)) return true;
+  if (isDateToday(fault.breakPausedAt)) return true;
   if (isDateToday(fault.startedAt)) return true;
   if (
     fault.interventions.some(
@@ -529,6 +536,54 @@ function normalizeWaitingLogs(raw: unknown): WaitingLogEntry[] {
     });
 }
 
+function normalizeBreakLogs(raw: unknown): BreakLogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .map((item) => {
+      const entry: BreakLogEntry = {
+        reason: typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : 'Mola',
+        startedAt:
+          typeof item.startedAt === 'string' && item.startedAt
+            ? item.startedAt
+            : new Date().toISOString(),
+        resumedAt: typeof item.resumedAt === 'string' ? item.resumedAt : null,
+        pausedBy: typeof item.pausedBy === 'string' ? item.pausedBy : '',
+      };
+      if (typeof item.minutes === 'number' && !Number.isNaN(item.minutes)) {
+        entry.minutes = item.minutes;
+      }
+      return entry;
+    });
+}
+
+function getTotalBreakDurationMs(breakLogs: BreakLogEntry[], now: Date = new Date()): number {
+  let totalMs = 0;
+  for (const b of breakLogs) {
+    const startMs = Date.parse(b.startedAt);
+    const endMs = b.resumedAt ? Date.parse(b.resumedAt) : now.getTime();
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs) {
+      totalMs += endMs - startMs;
+    } else if (typeof b.minutes === 'number' && b.minutes > 0) {
+      totalMs += b.minutes * 60000;
+    }
+  }
+  return totalMs;
+}
+
+export function getOperatorAccumulatedWorkMinutes(
+  fault: FaultRecord,
+  operatorName: string | null | undefined,
+): number {
+  if (!operatorName) return 0;
+  let totalMs = 0;
+  for (const entry of fault.interventions) {
+    if (!sameOperatorName(entry.operator, operatorName)) continue;
+    totalMs += getEntryDurationMs(entry);
+  }
+  return Math.max(0, Math.round(totalMs / 60000));
+}
+
 function computeOperatorSummary(entries: InterventionEntry[]): Record<string, number> {
   const msByOp = new Map<string, { label: string; totalMs: number }>();
   for (const e of entries) {
@@ -548,7 +603,14 @@ function computeOperatorSummary(entries: InterventionEntry[]): Record<string, nu
 export function normalizeFaultDoc(id: string, data: Record<string, unknown>): FaultRecord {
   const createdAt = toDateOrNull(data.createdAt);
   const startedAt = toDateOrNull(data.startedAt);
-  const activeStartedAt = toDateOrNull(data.activeStartedAt) ?? startedAt;
+  const status = String(data.status ?? 'Açık');
+  const activeStartedAt =
+    status === 'Duraklatıldı' ? null : toDateOrNull(data.activeStartedAt) ?? startedAt;
+  const breakPausedAt = toDateOrNull(data.breakPausedAt);
+  const breakReason =
+    typeof data.breakReason === 'string' && data.breakReason.trim()
+      ? data.breakReason.trim()
+      : null;
   const helpers = Array.isArray(data.helpers)
     ? data.helpers.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
     : [];
@@ -564,6 +626,7 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
 
   const interventions = normalizeInterventions(data.interventions);
   const waitingLogs = normalizeWaitingLogs(data.waitingLogs);
+  const breakLogs = normalizeBreakLogs(data.breakLogs);
 
   return {
     id,
@@ -575,7 +638,7 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
     description: String(data.description ?? ''),
     photoUrl: String(data.photoUrl ?? ''),
     photoUploadStatus: String(data.photoUploadStatus ?? 'none'),
-    status: String(data.status ?? 'Açık'),
+    status,
     createdAt,
     startedAt,
     activeStartedAt,
@@ -596,6 +659,9 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
     helperJoinedAt,
     interventions,
     waitingLogs,
+    breakLogs,
+    breakPausedAt,
+    breakReason,
     operatorDurationSummary:
       typeof data.operatorDurationSummary === 'object' && data.operatorDurationSummary !== null
         ? (data.operatorDurationSummary as Record<string, number>)
@@ -891,10 +957,13 @@ export function findOperatorActiveFault(
 ): FaultRecord | null {
   if (!operator) return null;
 
+  const isLockedStatus = (status: string) =>
+    status === 'Müdahalede' || status === 'Duraklatıldı';
+
   const byAssignment = faults.find(
     (f) =>
       f.id !== excludeFaultId &&
-      f.status === 'Müdahalede' &&
+      isLockedStatus(f.status) &&
       (sameOperatorName(f.assignedTo, operator.name) ||
         f.helpers.some((h) => sameOperatorName(h, operator.name))),
   );
@@ -902,7 +971,7 @@ export function findOperatorActiveFault(
 
   if (operator.activeFaultId && operator.activeFaultId !== excludeFaultId) {
     const byLock = faults.find(
-      (f) => f.id === operator.activeFaultId && f.status === 'Müdahalede',
+      (f) => f.id === operator.activeFaultId && isLockedStatus(f.status),
     );
     if (byLock) return byLock;
   }
@@ -915,10 +984,21 @@ export async function startOrJoinFaultWithQr(
   operator: MaintenanceOperator,
   liveFaults?: FaultRecord[],
 ): Promise<'started' | 'resumed' | 'joined-helper'> {
+  if (fault.status === 'Duraklatıldı') {
+    throw new Error(
+      `Bu arıza şu an "${fault.breakReason || 'Mola'}" nedeniyle duraklatıldı (${formatShortOperatorName(fault.assignedTo) || 'Ana Bakımcı'}). Ana bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
+    );
+  }
+
   // 1. Immediate client-state check against live faults (applies equally to operators AND admins)
   if (liveFaults) {
     const otherActive = findOperatorActiveFault(liveFaults, operator, fault.id);
     if (otherActive) {
+      if (otherActive.status === 'Duraklatıldı') {
+        throw new Error(
+          `Tek Aktif İş Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka işe bakamazsınız; önce duraklatılan arızaya QR okutup devam edin.`,
+        );
+      }
       throw new Error(
         `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni bir arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
       );
@@ -929,10 +1009,10 @@ export async function startOrJoinFaultWithQr(
     );
   }
 
-  // 2. Authoritative live Firestore check: guarantee neither operator nor admin can hold 2 active interventions
+  // 2. Authoritative live Firestore check: guarantee neither operator nor admin can hold 2 active/paused interventions
   try {
     const activeSnap = await getDocs(
-      query(collection(db, 'arizalar'), where('status', '==', 'Müdahalede')),
+      query(collection(db, 'arizalar'), where('status', 'in', ['Müdahalede', 'Duraklatıldı'])),
     );
     for (const d of activeSnap.docs) {
       if (d.id === fault.id) continue;
@@ -946,6 +1026,12 @@ export async function startOrJoinFaultWithQr(
         helpers.some((h) => sameOperatorName(h, operator.name))
       ) {
         const machineName = String(data.machine ?? 'başka bir makine');
+        const statusStr = String(data.status ?? '');
+        if (statusStr === 'Duraklatıldı') {
+          throw new Error(
+            `Tek Aktif İş Kilidi: "${machineName}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
+          );
+        }
         throw new Error(
           `Tek Aktif İş Kilidi: Şu an "${machineName}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
         );
@@ -1097,6 +1183,186 @@ export async function leaveFaultAsHelper(
   return { mins, logged: shouldHold };
 }
 
+/**
+ * Tea / Meal break pause triggered by the primary technician.
+ * - Stops both the primary technician's timer AND all active helper timers at the exact same instant.
+ * - Saves elapsed segments up to the break into `interventions` (pendingPerformanceLog: true) so zero work time is lost and break time is never counted.
+ * - Keeps primary & helpers locked (`activeFaultId = fault.id`) so nobody can switch to another job while paused.
+ */
+export async function pauseFaultForBreak(
+  fault: FaultRecord,
+  operator: MaintenanceOperator,
+  allOperators: MaintenanceOperator[],
+  reason: BreakPauseReason,
+): Promise<{ pausedHelpersCount: number }> {
+  if (fault.status !== 'Müdahalede') {
+    throw new Error('Yalnızca aktif müdahaledeki arızalar mola için duraklatılabilir.');
+  }
+  if (!sameOperatorName(fault.assignedTo, operator.name)) {
+    throw new Error('Arızayı mola için yalnızca ana bakımcı duraklatabilir.');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? now;
+  const primaryElapsedMs = Math.max(0, now.getTime() - primaryStart.getTime());
+  const primaryMins = Math.round(primaryElapsedMs / 60000);
+
+  const newEntries: InterventionEntry[] = [];
+  if (primaryElapsedMs > 0) {
+    newEntries.push({
+      operator: operator.name,
+      role: 'Ana Operatör',
+      action: reason === 'Yemek Molası' ? 'YEMEK MOLASI DURAKLATILDI' : 'ÇAY MOLASI DURAKLATILDI',
+      minutes: primaryMins,
+      startedAt: primaryStart.toISOString(),
+      endedAt: nowIso,
+      pendingPerformanceLog: true,
+    });
+  }
+
+  let pausedHelpersCount = 0;
+  for (const helperName of fault.helpers) {
+    pausedHelpersCount += 1;
+    const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName) ?? primaryStart;
+    const helperElapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+    if (helperElapsedMs <= 0) continue;
+    newEntries.push({
+      operator: helperName,
+      role: 'Yardımcı',
+      action: 'YARDIMCI OLDU',
+      minutes: Math.round(helperElapsedMs / 60000),
+      startedAt: joinedAt.toISOString(),
+      endedAt: nowIso,
+      pendingPerformanceLog: true,
+    });
+  }
+
+  const nextInterventions = [...fault.interventions, ...newEntries];
+  const nextSummary = computeOperatorSummary(nextInterventions);
+  const nextBreakLogs: BreakLogEntry[] = [
+    ...fault.breakLogs,
+    {
+      reason,
+      startedAt: nowIso,
+      resumedAt: null,
+      pausedBy: operator.name,
+    },
+  ];
+
+  const path = `arizalar/${fault.id}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', fault.id), {
+      status: 'Duraklatıldı',
+      activeStartedAt: null,
+      helperJoinedAt: {},
+      breakPausedAt: nowIso,
+      breakReason: reason,
+      breakLogs: nextBreakLogs,
+      interventions: nextInterventions,
+      operatorDurationSummary: nextSummary,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Ensure primary and all active helpers remain strictly locked to this fault during break
+  await setOperatorLock(operator.id, {
+    activeFaultId: fault.id,
+    activeFaultMachine: fault.machine,
+    activeRole: 'primary',
+    activeJobKind: 'fault',
+  });
+  for (const helperName of fault.helpers) {
+    const helperOp = allOperators.find((op) => sameOperatorName(op.name, helperName));
+    if (helperOp) {
+      await setOperatorLock(helperOp.id, {
+        activeFaultId: fault.id,
+        activeFaultMachine: fault.machine,
+        activeRole: 'helper',
+        activeJobKind: 'fault',
+      });
+    }
+  }
+
+  return { pausedHelpersCount };
+}
+
+/**
+ * Resumes a break-paused fault after QR verification by the primary technician.
+ * - Restarts the primary technician's timer AND all paused helper timers simultaneously.
+ * - Closes the open break log so break minutes are excluded from active work time.
+ */
+export async function resumeFaultFromBreak(
+  fault: FaultRecord,
+  operator: MaintenanceOperator,
+  allOperators: MaintenanceOperator[],
+): Promise<{ resumedHelpersCount: number }> {
+  if (fault.status !== 'Duraklatıldı') {
+    throw new Error('Bu arıza şu an duraklatılmış durumda değil.');
+  }
+  if (!sameOperatorName(fault.assignedTo, operator.name)) {
+    throw new Error('Duraklatılan arızayı yalnızca ana bakımcı QR okutarak devam ettirebilir.');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  const nextBreakLogs = fault.breakLogs.map((b) => {
+    if (!b.resumedAt) {
+      const startDate = toDateOrNull(b.startedAt);
+      return {
+        ...b,
+        resumedAt: nowIso,
+        minutes: diffMinutes(startDate, now),
+      };
+    }
+    return b;
+  });
+
+  const nextHelperJoinedAt: Record<string, string> = {};
+  for (const helperName of fault.helpers) {
+    nextHelperJoinedAt[helperName] = nowIso;
+  }
+
+  const path = `arizalar/${fault.id}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', fault.id), {
+      status: 'Müdahalede',
+      activeStartedAt: serverTimestamp(),
+      helperJoinedAt: nextHelperJoinedAt,
+      breakPausedAt: null,
+      breakReason: null,
+      breakLogs: nextBreakLogs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Reconfirm active locks for primary and all helpers
+  await setOperatorLock(operator.id, {
+    activeFaultId: fault.id,
+    activeFaultMachine: fault.machine,
+    activeRole: 'primary',
+    activeJobKind: 'fault',
+  });
+  for (const helperName of fault.helpers) {
+    const helperOp = allOperators.find((op) => sameOperatorName(op.name, helperName));
+    if (helperOp) {
+      await setOperatorLock(helperOp.id, {
+        activeFaultId: fault.id,
+        activeFaultMachine: fault.machine,
+        activeRole: 'helper',
+        activeJobKind: 'fault',
+      });
+    }
+  }
+
+  return { resumedHelpersCount: fault.helpers.length };
+}
+
 export type PauseVariationKey = 'urgent' | 'part' | 'external' | 'shift' | 'handover';
 
 const VARIATION_META: Record<
@@ -1138,10 +1404,25 @@ export async function applyFaultPauseVariation(
   const now = new Date();
   const meta = VARIATION_META[variation];
   const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? now;
-  const primaryMins = diffMinutes(primaryStart, now);
+  const currentPrimaryMs = Math.max(0, now.getTime() - primaryStart.getTime());
+  const primaryMins = Math.round(currentPrimaryMs / 60000);
+
+  // Flush any previously held pending break-pause primary segments for this operator into the performance total
+  let pendingPrimaryMs = 0;
+  const settledInterventions = fault.interventions.map((entry) => {
+    if (
+      entry.role === 'Ana Operatör' &&
+      entry.pendingPerformanceLog === true &&
+      sameOperatorName(entry.operator, operator.name)
+    ) {
+      pendingPrimaryMs += getEntryDurationMs(entry);
+      return { ...entry, pendingPerformanceLog: false };
+    }
+    return entry;
+  });
 
   const primaryEntries: InterventionEntry[] = [];
-  if (primaryMins > 0) {
+  if (currentPrimaryMs > 0) {
     primaryEntries.push({
       operator: operator.name,
       role: 'Ana Operatör',
@@ -1153,6 +1434,23 @@ export async function applyFaultPauseVariation(
       ...(note?.trim() ? { note: note.trim() } : {}),
     });
   }
+
+  const totalPrimaryPerfMins = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
+  const primaryPerfEntries: InterventionEntry[] =
+    totalPrimaryPerfMins > 0
+      ? [
+          {
+            operator: operator.name,
+            role: 'Ana Operatör',
+            action: meta.actionText,
+            minutes: totalPrimaryPerfMins,
+            startedAt: primaryStart.toISOString(),
+            endedAt: now.toISOString(),
+            pendingPerformanceLog: false,
+            ...(note?.trim() ? { note: note.trim() } : {}),
+          },
+        ]
+      : [];
 
   // Hold EVERY active helper's worked duration on the fault (even across urgent/part/external/shift/handover)
   // so it is preserved and processed cleanly when the fault is finally closed.
@@ -1173,7 +1471,7 @@ export async function applyFaultPauseVariation(
     });
   }
 
-  const nextInterventions = [...fault.interventions, ...primaryEntries, ...heldHelperEntries];
+  const nextInterventions = [...settledInterventions, ...primaryEntries, ...heldHelperEntries];
   const nextSummary = computeOperatorSummary(nextInterventions);
   const nextWaitingLogs: WaitingLogEntry[] = meta.waitingType
     ? [
@@ -1193,6 +1491,8 @@ export async function applyFaultPauseVariation(
       status: meta.status,
       assignedTo: null,
       activeStartedAt: null,
+      breakPausedAt: null,
+      breakReason: null,
       helpers: [],
       helperJoinedAt: {},
       interventions: nextInterventions,
@@ -1223,9 +1523,9 @@ export async function applyFaultPauseVariation(
   }
 
   // Only log primary operator pause immediately; helper durations are processed upon fault closure.
-  if (primaryEntries.length > 0) {
+  if (primaryPerfEntries.length > 0) {
     await recordPerformanceEntries(
-      primaryEntries,
+      primaryPerfEntries,
       {
         machine: fault.machine,
         costCenter: fault.costCenter,
@@ -1283,7 +1583,25 @@ export function buildClosingEntriesPreview(
 ) {
   const now = new Date();
   const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
-  const primaryMins = diffMinutes(primaryStart, now);
+  const currentPrimaryMs = fault.activeStartedAt
+    ? Math.max(0, now.getTime() - primaryStart.getTime())
+    : fault.status === 'Duraklatıldı'
+      ? 0
+      : Math.max(0, now.getTime() - primaryStart.getTime());
+  const primaryMins = Math.round(currentPrimaryMs / 60000);
+
+  // Sum any held pending primary break-pause segments for this closing operator so performansLoglari gets exact combined minutes
+  let pendingPrimaryMs = 0;
+  for (const seg of fault.interventions) {
+    if (
+      seg.role === 'Ana Operatör' &&
+      seg.pendingPerformanceLog === true &&
+      sameOperatorName(seg.operator, primaryOperatorName)
+    ) {
+      pendingPrimaryMs += getEntryDurationMs(seg);
+    }
+  }
+  const primaryCombinedPerfMinutes = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
 
   const primaryClosingEntry: InterventionEntry = {
     operator: primaryOperatorName,
@@ -1295,17 +1613,28 @@ export function buildClosingEntriesPreview(
     pendingPerformanceLog: true,
   };
 
+  const primaryPerformanceEntry: InterventionEntry = {
+    operator: primaryOperatorName,
+    role: 'Ana Operatör',
+    action: 'ARIZAYI KAPATTI',
+    minutes: primaryCombinedPerfMinutes,
+    startedAt: primaryStart.toISOString(),
+    endedAt: now.toISOString(),
+  };
+
   // Capture currently active helper sessions at fault close
   const activeHelperSegments: InterventionEntry[] = [];
   for (const helperName of fault.helpers) {
-    const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName) ?? primaryStart;
-    const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+    const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName);
+    if (!joinedAt && fault.status === 'Duraklatıldı') continue;
+    const effectiveStart = joinedAt ?? primaryStart;
+    const elapsedMs = Math.max(0, now.getTime() - effectiveStart.getTime());
     activeHelperSegments.push({
       operator: helperName,
       role: 'Yardımcı',
       action: 'YARDIMCI OLDU',
       minutes: Math.round(elapsedMs / 60000),
-      startedAt: joinedAt.toISOString(),
+      startedAt: effectiveStart.toISOString(),
       endedAt: now.toISOString(),
       pendingPerformanceLog: true,
     });
@@ -1391,19 +1720,21 @@ export function buildClosingEntriesPreview(
     }
   }
 
-  const closingEntries: InterventionEntry[] = [primaryClosingEntry, ...helperPerformanceEntries];
+  const closingEntries: InterventionEntry[] = [primaryPerformanceEntry, ...helperPerformanceEntries];
   const finalInterventions: InterventionEntry[] = [
     ...nonHelperInterventions,
     ...qualifyingHelperSegments,
     primaryClosingEntry,
   ];
+  const totalBreakMs = getTotalBreakDurationMs(fault.breakLogs, now);
   const totalMinutes = fault.startedAt
-    ? diffMinutes(fault.startedAt, now)
+    ? Math.max(0, Math.round((now.getTime() - fault.startedAt.getTime() - totalBreakMs) / 60000))
     : finalInterventions.reduce((acc, item) => acc + item.minutes, 0);
 
   return {
     now,
     primaryClosingEntry,
+    primaryPerformanceEntry,
     helperPerformanceEntries,
     closingEntries,
     finalInterventions,
@@ -1427,7 +1758,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
 }> {
   const {
     now,
-    primaryClosingEntry,
+    primaryPerformanceEntry,
     helperPerformanceEntries,
     finalInterventions,
     totalMinutes,
@@ -1475,7 +1806,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
     jobType: fault.jobType,
     shift: fault.shift,
   };
-  await recordPerformanceEntries([primaryClosingEntry], perfMeta, logSettings);
+  await recordPerformanceEntries([primaryPerformanceEntry], perfMeta, logSettings);
   if (helperPerformanceEntries.length > 0) {
     await recordPerformanceEntries(helperPerformanceEntries, perfMeta, {
       ...logSettings,

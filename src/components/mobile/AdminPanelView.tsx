@@ -399,7 +399,7 @@ export function AdminPanelView({
       const queuedFaults: FaultRecord[] = [];
 
       for (const f of faults) {
-        if (f.status === 'Müdahalede') {
+        if (f.status === 'Müdahalede' || f.status === 'Duraklatıldı') {
           if (sameOperatorName(f.assignedTo, op.name)) {
             activeFaults.push({ fault: f, role: 'Ana' });
             activeIds.add(f.id);
@@ -501,7 +501,7 @@ export function AdminPanelView({
       if (w.totalOpenCount > maxOpenLoad) maxOpenLoad = w.totalOpenCount;
     }
     const unassignedFaultCount = faults.filter(
-      (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
+      (f) => f.status !== 'Müdahalede' && f.status !== 'Duraklatıldı' && !f.preAssignedTo,
     ).length;
     return { idleCount, busyCount, assignedOnlyCount, maxOpenLoad, unassignedFaultCount };
   }, [teamWorkloadList, faults]);
@@ -524,8 +524,14 @@ export function AdminPanelView({
       .map(([jobTypeKey, list]) => {
         // Unassigned open faults first, already-assigned & in-intervention faults below
         const sortedList = [...list].sort((a, b) => {
-          const aAssigned = a.status === 'Müdahalede' || Boolean(a.preAssignedTo) ? 1 : 0;
-          const bAssigned = b.status === 'Müdahalede' || Boolean(b.preAssignedTo) ? 1 : 0;
+          const aAssigned =
+            a.status === 'Müdahalede' || a.status === 'Duraklatıldı' || Boolean(a.preAssignedTo)
+              ? 1
+              : 0;
+          const bAssigned =
+            b.status === 'Müdahalede' || b.status === 'Duraklatıldı' || Boolean(b.preAssignedTo)
+              ? 1
+              : 0;
           if (aAssigned !== bAssigned) return aAssigned - bAssigned;
           return (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
         });
@@ -969,24 +975,35 @@ export function AdminPanelView({
                         </p>
                       ) : (
                         <div className="space-y-1.5">
-                          {selectedWorkloadOperator.activeFaults.map(({ fault, role }) => (
-                            <div
-                              key={`wl-act-${fault.id}`}
-                              className="flex items-center justify-between gap-2 rounded-md border border-cyan-500/25 bg-cyan-950/30 px-2.5 py-1.5 text-[11px]"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-bold text-white">{fault.machine}</span>
-                                <span className="ml-1.5 font-mono text-[10px] text-cyan-300">
-                                  · Müdahalede ({role})
-                                </span>
-                                {fault.jobType && (
-                                  <span className="ml-1.5 text-[10px] text-zinc-400">
-                                    · {fault.jobType}
+                          {selectedWorkloadOperator.activeFaults.map(({ fault, role }) => {
+                            const isPaused = fault.status === 'Duraklatıldı';
+                            return (
+                              <div
+                                key={`wl-act-${fault.id}`}
+                                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                                  isPaused
+                                    ? 'border-amber-400/35 bg-amber-950/35'
+                                    : 'border-cyan-500/25 bg-cyan-950/30'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold text-white">{fault.machine}</span>
+                                  <span
+                                    className={`ml-1.5 font-mono text-[10px] ${
+                                      isPaused ? 'text-amber-300' : 'text-cyan-300'
+                                    }`}
+                                  >
+                                    · {isPaused ? `DURAKLATILDI (${role})` : `Müdahalede (${role})`}
                                   </span>
-                                )}
+                                  {fault.jobType && (
+                                    <span className="ml-1.5 text-[10px] text-zinc-400">
+                                      · {fault.jobType}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                           {selectedWorkloadOperator.queuedFaults.map((fault) => (
                             <div
                               key={`wl-q-${fault.id}`}
@@ -1102,7 +1119,9 @@ export function AdminPanelView({
                       <div className="divide-y divide-white/10 border-t border-black/25">
                         {groupFaults.map((fault) => {
                           const isUnderIntervention = fault.status === 'Müdahalede';
-                          const isAssigned = isUnderIntervention || Boolean(fault.preAssignedTo);
+                          const isBreakPaused = fault.status === 'Duraklatıldı';
+                          const isLockedByOperator = isUnderIntervention || isBreakPaused;
+                          const isAssigned = isLockedByOperator || Boolean(fault.preAssignedTo);
                           const selectedOpValue =
                             assignableOperators.find((op) =>
                               sameOperatorName(op.name, fault.preAssignedTo),
@@ -1113,15 +1132,23 @@ export function AdminPanelView({
                             return (
                               <div
                                 key={fault.id}
-                                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-3.5 opacity-55 hover:opacity-95 transition-opacity ${
-                                  isUnderIntervention ? 'bg-[#09231B]/70 text-zinc-200' : groupTheme.rowBgClass
+                                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-3.5 opacity-60 hover:opacity-95 transition-opacity ${
+                                  isBreakPaused
+                                    ? 'bg-[#221608]/80 text-zinc-200'
+                                    : isUnderIntervention
+                                      ? 'bg-[#09231B]/70 text-zinc-200'
+                                      : groupTheme.rowBgClass
                                 }`}
                               >
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                     <span
                                       className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                                        isUnderIntervention ? 'bg-emerald-400' : 'bg-amber-300'
+                                        isBreakPaused
+                                          ? 'bg-amber-400'
+                                          : isUnderIntervention
+                                            ? 'bg-emerald-400'
+                                            : 'bg-amber-300'
                                       }`}
                                       aria-hidden="true"
                                     />
@@ -1130,12 +1157,18 @@ export function AdminPanelView({
                                     </span>
                                     <span
                                       className={`font-mono text-[10px] font-semibold ${
-                                        isUnderIntervention ? 'text-emerald-300' : 'text-amber-300'
+                                        isBreakPaused
+                                          ? 'text-amber-300'
+                                          : isUnderIntervention
+                                            ? 'text-emerald-300'
+                                            : 'text-amber-300'
                                       }`}
                                     >
-                                      · {isUnderIntervention
-                                        ? `Müdahalede: ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
-                                        : `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`}
+                                      · {isBreakPaused
+                                        ? `DURAKLATILDI (${fault.breakReason || 'Mola'}): ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
+                                        : isUnderIntervention
+                                          ? `Müdahalede: ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
+                                          : `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`}
                                     </span>
                                     {fault.createdAt && (
                                       <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
@@ -1146,7 +1179,7 @@ export function AdminPanelView({
                                 </div>
 
                                 <div className="flex shrink-0 items-center gap-1.5">
-                                  {!isUnderIntervention && (
+                                  {!isLockedByOperator && (
                                     <select
                                       aria-label={`${fault.machine} için görevli değiştir`}
                                       value={selectedOpValue}

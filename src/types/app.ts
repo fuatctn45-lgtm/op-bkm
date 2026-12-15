@@ -4,6 +4,7 @@ export type OperatorRole = 'operator' | 'admin';
 export type FaultStatus =
   | 'Açık'
   | 'Müdahalede'
+  | 'Duraklatıldı'
   | 'Parça Bekliyor'
   | 'Yedek Parça Geldi'
   | 'Dış Servis Bekliyor'
@@ -12,6 +13,16 @@ export type FaultStatus =
   | 'Arıza Devri'
   | 'Acil Geçiş / Duraklatıldı'
   | 'Kapandı';
+
+export type BreakPauseReason = 'Çay Molası' | 'Yemek Molası';
+
+export interface BreakLogEntry {
+  reason: BreakPauseReason | string;
+  startedAt: string;
+  resumedAt?: string | null;
+  minutes?: number;
+  pausedBy: string;
+}
 
 export interface InterventionEntry {
   operator: string;
@@ -74,6 +85,9 @@ export interface FaultRecord {
   helperJoinedAt: Record<string, string>;
   interventions: InterventionEntry[];
   waitingLogs: WaitingLogEntry[];
+  breakLogs: BreakLogEntry[];
+  breakPausedAt: Date | null;
+  breakReason: string | null;
   operatorDurationSummary: Record<string, number>;
   responseMinutes: number | null;
   totalDowntimeMinutes: number;

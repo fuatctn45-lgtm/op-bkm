@@ -11,6 +11,7 @@ import {
   Home,
   KeyRound,
   MessageSquare,
+  PauseCircle,
   RefreshCw,
   ShieldCheck,
   Wrench,
@@ -52,14 +53,17 @@ import {
   findOperatorActiveFault,
   forceUnlockOperator,
   formatShortOperatorName,
+  isFaultBreakPaused,
   isJobTypeVisibleForDiscipline,
   isOperatorQrBypassActive,
   leaveFaultAsHelper,
   manualRefreshAllData,
   markWaitingTriggerArrived,
   mergeMachineQrMappings,
+  pauseFaultForBreak,
   rejectFaultMachineChangeByAdmin,
   requestFaultMachineChange,
+  resumeFaultFromBreak,
   runDailyFirestoreCleanup,
   sameOperatorName,
   saveLogDurationSettings,
@@ -89,6 +93,7 @@ import {
 import type {
   AppTab,
   ArchivedFaultRecord,
+  BreakPauseReason,
   FaultRecord,
   LogDurationSettings,
   MachineQrMapping,
@@ -208,7 +213,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('faults');
   const [qrScanIntent, setQrScanIntent] = useState<{
     fault: FaultRecord;
-    purpose: 'start' | 'unlock-actions';
+    purpose: 'start' | 'unlock-actions' | 'pause-break' | 'resume-break';
+    breakReason?: BreakPauseReason;
   } | null>(null);
   const [secondQrUnlockedFaultId, setSecondQrUnlockedFaultId] = useState<string | null>(null);
   const [closingFault, setClosingFault] = useState<FaultRecord | null>(null);
@@ -544,7 +550,7 @@ export default function App() {
     if (!currentOperator) return [];
     return faults.filter(
       (f) =>
-        f.status === 'Müdahalede' &&
+        (f.status === 'Müdahalede' || f.status === 'Duraklatıldı') &&
         (sameOperatorName(f.assignedTo, currentOperator.name) ||
           f.helpers.some((h) => sameOperatorName(h, currentOperator.name))),
     );
@@ -681,13 +687,79 @@ export default function App() {
     }
   };
 
+  const executePauseBreak = async (fault: FaultRecord, reason: BreakPauseReason) => {
+    if (!currentOperator || startInFlightRef.current) return;
+    startInFlightRef.current = true;
+    try {
+      const { pausedHelpersCount } = await pauseFaultForBreak(
+        fault,
+        currentOperator,
+        operators,
+        reason,
+      );
+      setQrScanIntent(null);
+      setSecondQrUnlockedFaultId(null);
+      setSelectedActiveFaultId(fault.id);
+      setActiveTab('active');
+      showToast(
+        'success',
+        pausedHelpersCount > 0
+          ? `DURAKLATILDI (${reason}): Sizin ve ${pausedHelpersCount} yardımcı operatörün süreleri durduruldu.`
+          : `DURAKLATILDI (${reason}): Süreniz durduruldu. Dönüşte QR okutarak devam edin.`,
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Arıza duraklatılamadı.');
+    } finally {
+      startInFlightRef.current = false;
+    }
+  };
+
+  const executeResumeBreak = async (fault: FaultRecord) => {
+    if (!currentOperator || startInFlightRef.current) return;
+    startInFlightRef.current = true;
+    try {
+      const { resumedHelpersCount } = await resumeFaultFromBreak(
+        fault,
+        currentOperator,
+        operators,
+      );
+      setQrScanIntent(null);
+      setSecondQrUnlockedFaultId(null);
+      setSelectedActiveFaultId(fault.id);
+      setActiveTab('active');
+      showToast(
+        'success',
+        resumedHelpersCount > 0
+          ? `${fault.machine} bakımına devam edildi. Sizin ve ${resumedHelpersCount} yardımcı operatörün süreleri yeniden başladı.`
+          : `${fault.machine} bakımına kaldığınız yerden devam edildi.`,
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Bakıma devam edilemedi.');
+    } finally {
+      startInFlightRef.current = false;
+    }
+  };
+
   const handleRequestFaultStart = (fault: FaultRecord) => {
     if (!currentOperator || startInFlightRef.current) return;
+    if (isFaultBreakPaused(fault)) {
+      if (sameOperatorName(fault.assignedTo, currentOperator.name)) {
+        handleRequestBreakResume(fault);
+      } else {
+        showToast(
+          'error',
+          `Bu arıza şu an "${fault.breakReason || 'Mola'}" nedeniyle duraklatıldı. Ana bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
+        );
+      }
+      return;
+    }
     const otherActive = findOperatorActiveFault(faults, currentOperator, fault.id);
     if (otherActive) {
       showToast(
         'error',
-        `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
+        otherActive.status === 'Duraklatıldı'
+          ? `Duraklatma Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Başka işe bakamazsınız.`
+          : `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
       );
       return;
     }
@@ -698,8 +770,31 @@ export default function App() {
     setQrScanIntent({ fault, purpose: 'start' });
   };
 
+  const handleRequestBreakPause = (fault: FaultRecord, reason: BreakPauseReason) => {
+    if (!currentOperator || startInFlightRef.current) return;
+    if (canBypassQr || secondQrUnlockedFaultId === fault.id) {
+      void executePauseBreak(fault, reason);
+      return;
+    }
+    setQrScanIntent({ fault, purpose: 'pause-break', breakReason: reason });
+  };
+
+  const handleRequestBreakResume = (fault: FaultRecord) => {
+    if (!currentOperator || startInFlightRef.current) return;
+    setSelectedActiveFaultId(fault.id);
+    if (canBypassQr) {
+      void executeResumeBreak(fault);
+      return;
+    }
+    setQrScanIntent({ fault, purpose: 'resume-break' });
+  };
+
   const handleRequestSecondQr = (fault: FaultRecord) => {
     setSelectedActiveFaultId(fault.id);
+    if (isFaultBreakPaused(fault)) {
+      setActiveTab('active');
+      return;
+    }
     if (canBypassQr || secondQrUnlockedFaultId === fault.id) {
       setSecondQrUnlockedFaultId(fault.id);
       setActiveTab('active');
@@ -715,6 +810,14 @@ export default function App() {
       setQrScanIntent(null);
       setActiveTab('active');
       showToast('success', `${qrScanIntent.fault.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+      return;
+    }
+    if (qrScanIntent.purpose === 'pause-break') {
+      await executePauseBreak(qrScanIntent.fault, qrScanIntent.breakReason ?? 'Çay Molası');
+      return;
+    }
+    if (qrScanIntent.purpose === 'resume-break') {
+      await executeResumeBreak(qrScanIntent.fault);
       return;
     }
     await executeStartFault(qrScanIntent.fault);
@@ -1148,6 +1251,51 @@ export default function App() {
         );
       })()}
 
+      {/* Persistent Global "DURAKLATILDI" Banner whenever current operator's active fault is on Tea/Meal break */}
+      {activeFaultForCurrentOp && isFaultBreakPaused(activeFaultForCurrentOp) && (() => {
+        const pausedFault = activeFaultForCurrentOp;
+        const isPrimaryOnPaused = sameOperatorName(pausedFault.assignedTo, currentOperator.name);
+        return (
+          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/70 bg-amber-400 text-[#070A0D] shadow-lg">
+            <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 md:px-6">
+              <button
+                type="button"
+                onClick={() => setActiveTab('active')}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                <PauseCircle className="h-4 w-4 shrink-0 text-[#070A0D]" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-1.5 text-xs font-black tracking-wide">
+                    <span>DURAKLATILDI</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-bold">{pausedFault.breakReason || 'Mola'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate font-bold">{pausedFault.machine}</span>
+                  </div>
+                </div>
+              </button>
+              {isPrimaryOnPaused ? (
+                <button
+                  type="button"
+                  onClick={() => handleRequestBreakResume(pausedFault)}
+                  className="shrink-0 rounded-lg bg-[#070A0D] px-2.5 py-1 text-[11px] font-extrabold text-amber-300 hover:bg-zinc-900"
+                >
+                  {canBypassQr ? 'Devam Et' : 'QR · Devam Et'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('active')}
+                  className="shrink-0 rounded-lg bg-[#070A0D]/15 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D] hover:bg-[#070A0D]/25"
+                >
+                  Detay
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Toast Feedback Banner */}
       {toast && (
         <div className="mx-auto w-full max-w-6xl px-2 sm:px-4 pt-2 md:px-6">
@@ -1189,6 +1337,7 @@ export default function App() {
             canBypassQr={canBypassQr}
             secondQrUnlockedFaultId={secondQrUnlockedFaultId}
             onRequestQrStart={handleRequestFaultStart}
+            onRequestBreakResume={handleRequestBreakResume}
             onOpenActiveFault={handleRequestSecondQr}
             onMarkWaitingArrived={handleMarkWaitingArrived}
             onOpenFaultChat={(fault) => {
@@ -1203,8 +1352,11 @@ export default function App() {
           <ActiveJobView
             currentOperator={currentOperator}
             activeFault={activeFaultForCurrentOp}
+            canBypassQr={canBypassQr}
             isSecondQrUnlocked={isSecondQrUnlocked}
             onRequestSecondQr={handleRequestSecondQr}
+            onRequestBreakPause={handleRequestBreakPause}
+            onRequestBreakResume={handleRequestBreakResume}
             onOpenCloseSheet={(fault, mode = 'fault') => {
               setClosingMode(mode);
               setClosingFault(fault);
@@ -1455,9 +1607,11 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Real Mobile Camera QR Scanner Modal (1st Scan: Bakıma Başla / 2nd Scan: İşlem Seçenekleri) */}
+      {/* Real Mobile Camera QR Scanner Modal (1st Scan / 2nd Scan / Break Pause / Break Resume) */}
       {qrScanIntent && (() => {
         const target = qrScanIntent.fault;
+        const isPauseBreak = qrScanIntent.purpose === 'pause-break';
+        const isResumeBreak = qrScanIntent.purpose === 'resume-break';
         const isJoiningHelper =
           qrScanIntent.purpose === 'start' &&
           target.status === 'Müdahalede' &&
@@ -1466,23 +1620,41 @@ export default function App() {
         const isResuming =
           qrScanIntent.purpose === 'start' && !isJoiningHelper && target.interventions.length > 0;
 
-        const modeLabel =
-          qrScanIntent.purpose === 'unlock-actions'
-            ? '2. QR Okutma — İşlem Seçeneklerini Aç'
-            : isJoiningHelper
-              ? '1. QR Okutma — Yardımcı Olarak Katıl'
-              : isResuming
-                ? '1. QR Okutma — Bakıma Devam Et'
-                : '1. QR Okutma — Bakıma Başla';
+        const modeLabel = isPauseBreak
+          ? `QR Okutma — Molada Duraklat (${qrScanIntent.breakReason ?? 'Mola'})`
+          : isResumeBreak
+            ? 'QR Okutma — Moladan Dönüş · Bakıma Devam Et'
+            : qrScanIntent.purpose === 'unlock-actions'
+              ? '2. QR Okutma — İşlem Seçeneklerini Aç'
+              : isJoiningHelper
+                ? '1. QR Okutma — Yardımcı Olarak Katıl'
+                : isResuming
+                  ? '1. QR Okutma — Bakıma Devam Et'
+                  : '1. QR Okutma — Bakıma Başla';
 
-        const confirmButtonLabel =
-          qrScanIntent.purpose === 'unlock-actions'
-            ? undefined
-            : isJoiningHelper
-              ? 'Yardımcı Olarak Başla'
-              : isResuming
-                ? 'Bakıma Devam Et'
-                : 'Bakıma Başla';
+        const confirmButtonLabel = isPauseBreak
+          ? `Duraklat · ${qrScanIntent.breakReason ?? 'Mola'}`
+          : isResumeBreak
+            ? 'Bakıma Devam Et'
+            : qrScanIntent.purpose === 'unlock-actions'
+              ? undefined
+              : isJoiningHelper
+                ? 'Yardımcı Olarak Başla'
+                : isResuming
+                  ? 'Bakıma Devam Et'
+                  : 'Bakıma Başla';
+
+        const verifiedHeading = isPauseBreak
+          ? 'QR DOĞRULANDI · MOLA DURAKLATMA'
+          : isResumeBreak
+            ? 'QR DOĞRULANDI · MOLADAN DÖNÜŞ'
+            : undefined;
+
+        const verifiedDescription = isPauseBreak
+          ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri durdurulacak ve ekranda DURAKLATILDI yazacaktır.'
+          : isResumeBreak
+            ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri aynı anda kaldığı yerden yeniden başlayacaktır.'
+            : undefined;
 
         return (
           <QrScannerModal
@@ -1490,6 +1662,8 @@ export default function App() {
             costCenter={target.costCenter}
             modeLabel={modeLabel}
             confirmButtonLabel={confirmButtonLabel}
+            verifiedHeading={verifiedHeading}
+            verifiedDescription={verifiedDescription}
             machineQrMappings={machineQrMappings}
             isAdmin={isAdmin}
             onVerified={handleQrVerified}
@@ -1505,6 +1679,10 @@ export default function App() {
                 setQrScanIntent(null);
                 setActiveTab('active');
                 showToast('success', `${target.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+              } else if (qrScanIntent.purpose === 'pause-break') {
+                await executePauseBreak(target, qrScanIntent.breakReason ?? 'Çay Molası');
+              } else if (qrScanIntent.purpose === 'resume-break') {
+                await executeResumeBreak(target);
               } else {
                 await executeStartFault(target);
               }

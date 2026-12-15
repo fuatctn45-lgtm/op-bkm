@@ -8,6 +8,8 @@ import {
   Lock,
   MessageSquare,
   PackageCheck,
+  PauseCircle,
+  Play,
   QrCode,
   UserCheck,
   Users,
@@ -22,6 +24,7 @@ import {
   findOperatorActiveFault,
   formatShortOperatorName,
   getJobTypeSortRank,
+  isFaultBreakPaused,
   isFaultFromToday,
   isFaultInTodayList,
   isJobTypeVisibleForDiscipline,
@@ -38,6 +41,7 @@ interface LiveFaultBoardProps {
   canBypassQr: boolean;
   secondQrUnlockedFaultId?: string | null;
   onRequestQrStart: (fault: FaultRecord) => void;
+  onRequestBreakResume: (fault: FaultRecord) => void;
   onOpenActiveFault: (fault: FaultRecord) => void;
   onMarkWaitingArrived: (
     fault: FaultRecord,
@@ -56,6 +60,7 @@ export function LiveFaultBoard({
   canBypassQr,
   secondQrUnlockedFaultId = null,
   onRequestQrStart,
+  onRequestBreakResume,
   onOpenActiveFault,
   onMarkWaitingArrived,
   onOpenFaultChat,
@@ -124,8 +129,8 @@ export function LiveFaultBoard({
     return Array.from(map.entries())
       .map(([jobTypeKey, list]) => {
         const sortedList = [...list].sort((a, b) => {
-          const aActive = a.status === 'Müdahalede' ? 0 : 1;
-          const bActive = b.status === 'Müdahalede' ? 0 : 1;
+          const aActive = a.status === 'Müdahalede' || a.status === 'Duraklatıldı' ? 0 : 1;
+          const bActive = b.status === 'Müdahalede' || b.status === 'Duraklatıldı' ? 0 : 1;
           if (aActive !== bActive) return aActive - bActive;
           return (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0);
         });
@@ -161,16 +166,23 @@ export function LiveFaultBoard({
 
   const renderFaultRow = (fault: FaultRecord) => {
     const isUnderIntervention = fault.status === 'Müdahalede';
+    const isBreakPaused = isFaultBreakPaused(fault);
     const theme = getJobTypeCardTheme(fault.jobType);
     const durationMins = isUnderIntervention
       ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
-      : diffMinutes(fault.createdAt);
+      : isBreakPaused
+        ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
+        : diffMinutes(fault.createdAt);
 
     return (
       <div
         key={fault.id}
         className={`px-3.5 py-2.5 sm:px-4 transition-colors ${
-          isUnderIntervention ? 'bg-[#09231B] text-white' : theme.rowBgClass
+          isBreakPaused
+            ? 'bg-[#221608] text-white'
+            : isUnderIntervention
+              ? 'bg-[#09231B] text-white'
+              : theme.rowBgClass
         }`}
       >
         <button
@@ -182,14 +194,34 @@ export function LiveFaultBoard({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span
                 className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${
-                  isUnderIntervention ? 'bg-emerald-400' : theme.squareClass
+                  isBreakPaused
+                    ? 'bg-amber-400'
+                    : isUnderIntervention
+                      ? 'bg-emerald-400'
+                      : theme.squareClass
                 }`}
                 aria-hidden="true"
               />
               <span className="truncate text-sm sm:text-[15px] font-bold leading-snug text-white">
                 {fault.machine}
               </span>
-              {isUnderIntervention ? (
+              {isBreakPaused ? (
+                <>
+                  <span className="inline-flex items-center gap-1 rounded-sm bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black tracking-wide text-[#070A0D]">
+                    <PauseCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>DURAKLATILDI</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-200">
+                    <span>
+                      {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                      {fault.helpers.length > 0
+                        ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+                        : ''}
+                      {fault.breakReason ? ` · ${fault.breakReason}` : ''}
+                    </span>
+                  </span>
+                </>
+              ) : isUnderIntervention ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
                   <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>
@@ -206,7 +238,7 @@ export function LiveFaultBoard({
                   </span>
                 )
               )}
-              {!isUnderIntervention && fault.preAssignedTo && (
+              {!isUnderIntervention && !isBreakPaused && fault.preAssignedTo && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
                   <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{formatShortOperatorName(fault.preAssignedTo)}</span>
@@ -225,7 +257,7 @@ export function LiveFaultBoard({
               )}
             </div>
 
-            {!isUnderIntervention && (
+            {!isUnderIntervention && !isBreakPaused && (
               <p className="mt-1 pl-4 text-xs leading-snug text-zinc-400 line-clamp-1">
                 {fault.description || 'Açıklama girilmemiş'}
               </p>
@@ -235,14 +267,24 @@ export function LiveFaultBoard({
           <div className="flex shrink-0 items-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium tabular-nums ${
-                isUnderIntervention ? 'text-emerald-200' : 'text-zinc-400'
+                isBreakPaused
+                  ? 'text-amber-300'
+                  : isUnderIntervention
+                    ? 'text-emerald-200'
+                    : 'text-zinc-400'
               }`}
             >
               <Clock className="h-3 w-3 opacity-75" aria-hidden="true" />
-              <span>{formatTrDuration(durationMins)}</span>
+              <span>{isBreakPaused ? `Mola ${formatTrDuration(durationMins)}` : formatTrDuration(durationMins)}</span>
             </span>
             <ChevronRight
-              className={`h-4 w-4 ${isUnderIntervention ? 'text-emerald-300' : 'text-zinc-400'}`}
+              className={`h-4 w-4 ${
+                isBreakPaused
+                  ? 'text-amber-300'
+                  : isUnderIntervention
+                    ? 'text-emerald-300'
+                    : 'text-zinc-400'
+              }`}
               aria-hidden="true"
             />
           </div>
@@ -362,6 +404,9 @@ export function LiveFaultBoard({
                 const activeInGroupCount = groupFaults.filter(
                   (f) => f.status === 'Müdahalede',
                 ).length;
+                const pausedInGroupCount = groupFaults.filter(
+                  (f) => f.status === 'Duraklatıldı',
+                ).length;
                 return (
                   <div
                     key={`${filterMode}::focus::${jobTypeKey}`}
@@ -385,6 +430,12 @@ export function LiveFaultBoard({
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
+                        {pausedInGroupCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-xl border border-amber-400/70 bg-[#070A0D] px-2 py-0.5 font-mono text-[11px] font-bold text-amber-300 tabular-nums">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                            <span>{pausedInGroupCount} duraklatıldı</span>
+                          </span>
+                        )}
                         {activeInGroupCount > 0 && (
                           <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
@@ -441,6 +492,9 @@ export function LiveFaultBoard({
                       const activeInGroupCount = groupFaults.filter(
                         (f) => f.status === 'Müdahalede',
                       ).length;
+                      const pausedInGroupCount = groupFaults.filter(
+                        (f) => f.status === 'Duraklatıldı',
+                      ).length;
 
                       if (focusedEntry) {
                         return (
@@ -464,6 +518,12 @@ export function LiveFaultBoard({
                                 className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
                               />
                               <div className="flex items-center gap-1">
+                                {pausedInGroupCount > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-[#070A0D] px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300 tabular-nums">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                                    {pausedInGroupCount}
+                                  </span>
+                                )}
                                 {activeInGroupCount > 0 && (
                                   <span className="inline-flex items-center gap-0.5 rounded bg-[#070A0D] px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300 tabular-nums">
                                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
@@ -522,6 +582,12 @@ export function LiveFaultBoard({
                                   arıza
                                 </span>
                               </div>
+                              {pausedInGroupCount > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-[#070A0D]/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                                  <span>{pausedInGroupCount} duraklatıldı</span>
+                                </span>
+                              )}
                               {activeInGroupCount > 0 && (
                                 <span className="inline-flex items-center gap-1 rounded-md bg-[#070A0D]/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
                                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
@@ -557,21 +623,27 @@ export function LiveFaultBoard({
       {/* Focused Machine Fault Detail Modal (Hides other faults; tap machine or backdrop to return to list) */}
       {selectedFault && (() => {
         const fault = selectedFault;
-        const isMyActiveJob =
-          fault.status === 'Müdahalede' &&
-          (sameOperatorName(fault.assignedTo, currentOperator.name) ||
-            fault.helpers.some((h) => sameOperatorName(h, currentOperator.name)));
-        const isLockedElsewhere =
-          !isMyActiveJob && Boolean(findOperatorActiveFault(faults, currentOperator, fault.id));
-        const isSomeoneElseWorking =
-          fault.status === 'Müdahalede' &&
-          fault.assignedTo !== null &&
-          !sameOperatorName(fault.assignedTo, currentOperator.name);
+        const isBreakPaused = isFaultBreakPaused(fault);
         const isUnderIntervention = fault.status === 'Müdahalede';
+        const isMyPrimary = sameOperatorName(fault.assignedTo, currentOperator.name);
+        const isMyHelper = fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+        const isMyActiveJob =
+          (isUnderIntervention || isBreakPaused) && (isMyPrimary || isMyHelper);
+        const otherLockedFault = !isMyActiveJob
+          ? findOperatorActiveFault(faults, currentOperator, fault.id)
+          : null;
+        const isLockedElsewhere = Boolean(otherLockedFault);
+        const isSomeoneElseWorking =
+          isUnderIntervention &&
+          fault.assignedTo !== null &&
+          !isMyPrimary;
+        const isPausedBySomeoneElse = isBreakPaused && !isMyActiveJob;
         const theme = getJobTypeCardTheme(fault.jobType);
         const durationMins = isUnderIntervention
           ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
-          : diffMinutes(fault.createdAt);
+          : isBreakPaused
+            ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
+            : diffMinutes(fault.createdAt);
 
         return (
           <div
@@ -584,29 +656,43 @@ export function LiveFaultBoard({
             <div
               onClick={(e) => e.stopPropagation()}
               className={`flex min-h-[60dvh] max-h-full w-full max-w-lg flex-col overflow-hidden overflow-y-auto rounded-2xl border shadow-2xl backdrop-blur-md ${
-                isUnderIntervention
-                  ? 'border-emerald-400/50 bg-[#09231B]/92 text-white'
-                  : `${theme.cardClass} bg-[#111518]/92 text-zinc-100`
+                isBreakPaused
+                  ? 'border-amber-400/60 bg-[#1D1407]/95 text-white'
+                  : isUnderIntervention
+                    ? 'border-emerald-400/50 bg-[#09231B]/92 text-white'
+                    : `${theme.cardClass} bg-[#111518]/92 text-zinc-100`
               }`}
             >
               {/* Top Solid Job-Type Strip */}
               <div
                 className={`flex items-center justify-between gap-2 px-3.5 py-2 ${
-                  isUnderIntervention ? 'bg-emerald-400 text-[#070A0D]' : theme.headerBgClass
+                  isBreakPaused
+                    ? 'bg-amber-400 text-[#070A0D]'
+                    : isUnderIntervention
+                      ? 'bg-emerald-400 text-[#070A0D]'
+                      : theme.headerBgClass
                 }`}
               >
                 <span
                   className={`truncate font-sans text-xs font-black tracking-tight uppercase ${
-                    isUnderIntervention ? 'text-[#070A0D]' : theme.headerTextClass
+                    isBreakPaused || isUnderIntervention
+                      ? 'text-[#070A0D]'
+                      : theme.headerTextClass
                   }`}
                 >
-                  {isUnderIntervention ? 'MÜDAHALEDE · ' : ''}
+                  {isBreakPaused
+                    ? `DURAKLATILDI (${fault.breakReason || 'MOLA'}) · `
+                    : isUnderIntervention
+                      ? 'MÜDAHALEDE · '
+                      : ''}
                   {fault.jobType || 'ARIZA DETAYI'}
                 </span>
                 <div className="flex shrink-0 items-center gap-2">
                   <span
                     className={`inline-flex items-center gap-1 font-mono text-xs font-extrabold tabular-nums ${
-                      isUnderIntervention ? 'text-[#070A0D]' : theme.headerTextClass
+                      isBreakPaused || isUnderIntervention
+                        ? 'text-[#070A0D]'
+                        : theme.headerTextClass
                     }`}
                   >
                     <Clock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -617,7 +703,7 @@ export function LiveFaultBoard({
                     onClick={() => setSelectedFaultId(null)}
                     aria-label="Listeye dön"
                     className={`flex h-7 w-7 items-center justify-center rounded-sm transition-colors ${
-                      isUnderIntervention
+                      isBreakPaused || isUnderIntervention
                         ? 'bg-black/15 text-[#070A0D] hover:bg-black/25'
                         : `bg-black/15 ${theme.headerTextClass} hover:bg-black/25`
                     }`}
@@ -632,9 +718,11 @@ export function LiveFaultBoard({
                 type="button"
                 onClick={() => setSelectedFaultId(null)}
                 className={`flex w-full items-start justify-between gap-2 border-b px-4 py-3 text-left transition-colors ${
-                  isUnderIntervention
-                    ? 'border-emerald-400/20 hover:bg-black/15'
-                    : 'border-white/10 hover:bg-white/5'
+                  isBreakPaused
+                    ? 'border-amber-400/25 hover:bg-black/15'
+                    : isUnderIntervention
+                      ? 'border-emerald-400/20 hover:bg-black/15'
+                      : 'border-white/10 hover:bg-white/5'
                 }`}
               >
                 <div className="min-w-0 flex-1">
@@ -648,7 +736,18 @@ export function LiveFaultBoard({
                   >
                     {fault.machine}
                   </h2>
-                  {isUnderIntervention ? (
+                  {isBreakPaused ? (
+                    <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs font-bold text-amber-300">
+                      <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        DURAKLATILDI · {fault.breakReason || 'Mola'} ·{' '}
+                        {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                        {fault.helpers.length > 0
+                          ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+                          : ''}
+                      </span>
+                    </div>
+                  ) : isUnderIntervention ? (
                     <div className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-300">
                       <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
@@ -755,7 +854,42 @@ export function LiveFaultBoard({
 
                 {/* Primary Action Buttons */}
                 <div className="flex items-center gap-2 pt-1">
-                  {isMyActiveJob ? (
+                  {isMyActiveJob && isBreakPaused ? (
+                    isMyPrimary ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFaultId(null);
+                          onRequestBreakResume(fault);
+                        }}
+                        className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
+                      >
+                        {canBypassQr ? (
+                          <>
+                            <Play className="h-4 w-4" aria-hidden="true" />
+                            <span>DURAKLATILDI · Devam Et</span>
+                          </>
+                        ) : (
+                          <>
+                            <QrCode className="h-4 w-4" aria-hidden="true" />
+                            <span>QR Okut & Devam Et</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFaultId(null);
+                          onOpenActiveFault(fault);
+                        }}
+                        className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400/90 px-3 text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
+                      >
+                        <PauseCircle className="h-4 w-4" aria-hidden="true" />
+                        <span>DURAKLATILDI · Aktif İşe Git</span>
+                      </button>
+                    )
+                  ) : isMyActiveJob ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -779,23 +913,34 @@ export function LiveFaultBoard({
                   ) : (
                     <button
                       type="button"
-                      disabled={isLockedElsewhere}
+                      disabled={isLockedElsewhere || isPausedBySomeoneElse}
                       onClick={() => {
                         setSelectedFaultId(null);
                         onRequestQrStart(fault);
                       }}
-                      className={`flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-bold disabled:opacity-40 ${
-                        isUnderIntervention
-                          ? 'border border-emerald-400/40 bg-emerald-950/70 text-emerald-100 hover:bg-emerald-900/70'
-                          : isSomeoneElseWorking
-                            ? theme.helperButtonClass
-                            : theme.primaryButtonClass
+                      className={`flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-bold disabled:opacity-45 ${
+                        isPausedBySomeoneElse
+                          ? 'border border-amber-400/40 bg-amber-950/60 text-amber-200'
+                          : isUnderIntervention
+                            ? 'border border-emerald-400/40 bg-emerald-950/70 text-emerald-100 hover:bg-emerald-900/70'
+                            : isSomeoneElseWorking
+                              ? theme.helperButtonClass
+                              : theme.primaryButtonClass
                       }`}
                     >
                       {isLockedElsewhere ? (
                         <>
                           <Lock className="h-4 w-4" aria-hidden="true" />
-                          <span>Başka İşte Kilitlisiniz</span>
+                          <span>
+                            {otherLockedFault?.status === 'Duraklatıldı'
+                              ? 'Duraklatılmış İşiniz Var'
+                              : 'Başka İşte Kilitlisiniz'}
+                          </span>
+                        </>
+                      ) : isPausedBySomeoneElse ? (
+                        <>
+                          <PauseCircle className="h-4 w-4" aria-hidden="true" />
+                          <span>DURAKLATILDI · Molada</span>
                         </>
                       ) : isSomeoneElseWorking ? (
                         <>
