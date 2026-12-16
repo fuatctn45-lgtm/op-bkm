@@ -3,6 +3,7 @@ import type {
   Discipline,
   FaultRecord,
   InterventionEntry,
+  MachineQrMapping,
   OperatorRole,
   ReferenceLists,
   SheetOperatorSeed,
@@ -11,6 +12,11 @@ import type {
 export const DEFAULT_SPREADSHEET_ID = '17SimRKvaSCkCSTQcW8rQzn-xgJX9lpYE0t6FME_qANA';
 export const ARCHIVE_SHEET_NAME = 'ariza-giris';
 export const REFERENCE_SHEET_NAME = 'veri';
+export const ETIKET_SPREADSHEET_ID = '13pjcli1vFeM_DuHk7y5HV1DBpqXE_IlaQtdhMsvf_6U';
+export const ETIKET_BATKOD_GID = '1078561341';
+const ETIKET_CACHE_STORAGE_KEY = 'bakim_takip_etiket_qr_cache_v1';
+const FACTORY_APPSHEET_BASE_URL =
+  'https://www.appsheet.com/start/40b79839-494a-418a-a67f-8f1c8e84d57f#view=batkod_Detail&row=';
 
 // Exact operator roster fallback from ariza-takip-sistemi -> veri (A: OP İSİLERİ, B: şifre, C: YETKİ, D: FOTO)
 export const DEFAULT_VERI_OPERATORS: SheetOperatorSeed[] = [
@@ -992,5 +998,104 @@ export async function fetchLiveVeriSheet(
     return parseVeriMatrix(rows, fallback);
   } catch {
     return fallback;
+  }
+}
+
+function cleanSheetCell(value: string | undefined): string {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed || /^#(N\/A|REF!|VALUE!|NAME\?|DIV\/0!)/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+export function loadCachedEtiketQrMappings(): MachineQrMapping[] {
+  try {
+    const raw = localStorage.getItem(ETIKET_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is MachineQrMapping =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as MachineQrMapping).id === 'string' &&
+            typeof (item as MachineQrMapping).machine === 'string' &&
+            typeof (item as MachineQrMapping).qrToken === 'string',
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchLiveEtiketQrMappings(
+  spreadsheetId: string = ETIKET_SPREADSHEET_ID,
+  gid: string = ETIKET_BATKOD_GID,
+): Promise<MachineQrMapping[]> {
+  try {
+    const csvUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+      spreadsheetId,
+    )}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid)}&_t=${Date.now()}`;
+    const res = await fetch(csvUrl, { cache: 'no-store' });
+    if (!res.ok) return loadCachedEtiketQrMappings();
+    const text = await res.text();
+    if (!text || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
+      return loadCachedEtiketQrMappings();
+    }
+    const rows = parseCsvRows(text);
+    if (rows.length < 2) return loadCachedEtiketQrMappings();
+
+    const headers = rows[0].map((h) => h.trim().toLocaleUpperCase('tr-TR'));
+    const findCol = (patterns: string[], fallbackIdx: number) => {
+      const idx = headers.findIndex((h) => patterns.some((p) => h.includes(p)));
+      return idx >= 0 ? idx : fallbackIdx;
+    };
+
+    const idCol = findCol(['ID', 'İD', 'ID'], 0);
+    const machineCol = findCol(['MAKİNE', 'MAKINE', 'TEZGAH'], 1);
+    const costCol = findCol(['MALİYET', 'MALIYET'], 2);
+    const urlCol = findCol(['URL', 'LINK', 'QR'], 3);
+
+    const mappings: MachineQrMapping[] = [];
+    const seenTokens = new Set<string>();
+
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      const rawId = cleanSheetCell(row[idCol]);
+      const machine = cleanSheetCell(row[machineCol]);
+      if (!rawId || !machine) continue;
+
+      const costCenter = cleanSheetCell(row[costCol]);
+      const rawUrl = cleanSheetCell(row[urlCol]);
+      const rowMatch = rawUrl.match(/(?:[&#?]|^)row=([^&#\s]+)/i);
+      const tokenRaw = (rowMatch?.[1] || rawId).trim();
+      const qrToken = tokenRaw.toUpperCase();
+      if (!qrToken || seenTokens.has(qrToken)) continue;
+      seenTokens.add(qrToken);
+
+      mappings.push({
+        id: `etiket-${qrToken.toLowerCase()}`,
+        machine,
+        costCenter,
+        qrCode: rawUrl || `${FACTORY_APPSHEET_BASE_URL}${encodeURIComponent(tokenRaw)}`,
+        qrToken,
+        pairedBy: 'ETİKET Tablosu',
+      });
+    }
+
+    if (mappings.length > 0) {
+      try {
+        localStorage.setItem(ETIKET_CACHE_STORAGE_KEY, JSON.stringify(mappings));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return mappings;
+    }
+
+    return loadCachedEtiketQrMappings();
+  } catch {
+    return loadCachedEtiketQrMappings();
   }
 }

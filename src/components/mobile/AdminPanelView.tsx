@@ -2717,7 +2717,9 @@ export function AdminPanelView({
 
             <div className="max-h-[540px] divide-y divide-white/10 overflow-y-auto">
               {mergedQrMappings.map((item) => {
-                const isStoredInFirestore = machineQrMappings.some((m) => m.id === item.id);
+                const isStoredInFirestore =
+                  !item.id.startsWith('etiket-') &&
+                  machineQrMappings.some((m) => m.id === item.id);
                 return (
                   <div
                     key={item.id}

@@ -387,17 +387,56 @@ export function isFactoryAppSheetQr(rawQr: string): boolean {
   return lower.includes(FACTORY_APPSHEET_APP_ID) || /[&#?]row=[^&#\s]+/i.test(lower);
 }
 
+export function normalizeMachineNameKey(value: string): string {
+  return normalizeQrToken(value)
+    .replace(/\s*\(\s*/g, '(')
+    .replace(/\s*\)\s*/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function mergeMachineQrMappings(
   firestoreMappings: MachineQrMapping[],
+  sheetMappings: MachineQrMapping[] = [],
 ): MachineQrMapping[] {
+  const combined = [...firestoreMappings, ...sheetMappings];
+  const authoritative = combined.filter((item) => item.id.startsWith('etiket-'));
+  const manual = combined.filter((item) => !item.id.startsWith('etiket-'));
+
+  const sheetTokens = new Set<string>();
+  const sheetMachines = new Set<string>();
+  for (const item of authoritative) {
+    const tok = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
+    const mKey = normalizeMachineNameKey(item.machine);
+    if (tok) sheetTokens.add(tok);
+    if (mKey) sheetMachines.add(mKey);
+  }
+
   const byMachine = new Map<string, MachineQrMapping>();
+
+  // 1. Built-in fallback only when not covered by official ETİKET sheet
   for (const item of BUILTIN_MACHINE_QR_MAPPINGS) {
-    byMachine.set(normalizeQrToken(item.machine), item);
+    const tok = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
+    const mKey = normalizeMachineNameKey(item.machine);
+    if (!mKey || sheetMachines.has(mKey) || (tok && sheetTokens.has(tok))) continue;
+    byMachine.set(mKey, item);
   }
-  for (const item of firestoreMappings) {
-    const key = normalizeQrToken(item.machine);
-    if (key) byMachine.set(key, item);
+
+  // 2. Manual Firestore pairings only when neither machine nor QR token conflicts with official ETİKET sheet
+  for (const item of manual) {
+    const tok = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
+    const mKey = normalizeMachineNameKey(item.machine);
+    if (!mKey) continue;
+    if (sheetMachines.has(mKey) || (tok && sheetTokens.has(tok))) continue;
+    byMachine.set(mKey, item);
   }
+
+  // 3. Official ETİKET (batkod) Google Sheet mappings always win as single source of truth
+  for (const item of authoritative) {
+    const mKey = normalizeMachineNameKey(item.machine);
+    if (mKey) byMachine.set(mKey, item);
+  }
+
   return Array.from(byMachine.values()).sort((a, b) =>
     a.machine.localeCompare(b.machine, 'tr'),
   );
@@ -418,13 +457,17 @@ export function matchesMachineQr(
   const scanned = normalizeQrToken(scannedText);
   if (!scanned) return false;
   const normMachine = normalizeQrToken(machine);
+  const normMachineCompact = normalizeMachineNameKey(machine);
+  const scannedCompact = normalizeMachineNameKey(scannedText);
   const normCost = normalizeQrToken(costCenter);
   const expected = normalizeQrToken(buildExpectedQrCode(machine, costCenter));
 
   if (scanned === expected) return true;
   if (normMachine && scanned === normMachine) return true;
+  if (normMachineCompact && scannedCompact === normMachineCompact) return true;
   if (normCost && normCost.length >= 4 && scanned === normCost) return true;
   if (normMachine && scanned.includes(normMachine)) return true;
+  if (normMachineCompact && scannedCompact.includes(normMachineCompact)) return true;
 
   // Match costCenter code prefix (e.g. 351321-4 inside 22-351321-AL TALASLI İMALAT)
   const numericCost = normCost.match(/\d{5,}(?:-\d+)?/)?.[0];
@@ -449,9 +492,10 @@ export function evaluateMachineQrScan(
   const merged = mergeMachineQrMappings(firestoreMappings);
   const scannedNorm = normalizeQrToken(scannedText);
   const scannedToken = extractQrToken(scannedText);
-  const normMachine = normalizeQrToken(machine);
+  const targetMachineKey = normalizeMachineNameKey(machine);
 
-  const qrOwner = merged.find((item) => {
+  // Check if any mapping matches both the scanned QR AND the target machine first
+  const matchingOwners = merged.filter((item) => {
     const itemToken = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
     const itemCode = normalizeQrToken(item.qrCode);
     return (
@@ -460,18 +504,23 @@ export function evaluateMachineQrScan(
     );
   });
 
-  if (qrOwner) {
-    if (normalizeQrToken(qrOwner.machine) === normMachine) {
+  if (matchingOwners.length > 0) {
+    const exactOwner = matchingOwners.find(
+      (item) => normalizeMachineNameKey(item.machine) === targetMachineKey,
+    );
+    if (exactOwner) {
       return { status: 'matched', matchedVia: 'mapping' };
     }
-    return { status: 'wrong-machine', conflictMachine: qrOwner.machine };
+    return { status: 'wrong-machine', conflictMachine: matchingOwners[0].machine };
   }
 
   if (matchesMachineQr(scannedText, machine, costCenter)) {
     return { status: 'matched', matchedVia: 'label' };
   }
 
-  const targetMapping = merged.find((item) => normalizeQrToken(item.machine) === normMachine);
+  const targetMapping = merged.find(
+    (item) => normalizeMachineNameKey(item.machine) === targetMachineKey,
+  );
   if (targetMapping) {
     return {
       status: 'mismatch',

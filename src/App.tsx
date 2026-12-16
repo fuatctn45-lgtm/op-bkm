@@ -38,8 +38,10 @@ import { hashPin, testFirestoreConnection } from './lib/firebase';
 import {
   DEFAULT_SPREADSHEET_ID,
   DEFAULT_VERI_OPERATORS,
+  fetchLiveEtiketQrMappings,
   fetchLiveVeriSheet,
   formatTrTimeWithSeconds,
+  loadCachedEtiketQrMappings,
 } from './lib/googleSheets';
 import {
   applyFaultPauseVariation,
@@ -201,6 +203,9 @@ export default function App() {
     ...DEFAULT_LOG_DURATION_SETTINGS,
   });
   const [machineQrMappings, setMachineQrMappings] = useState<MachineQrMapping[]>([]);
+  const [etiketQrMappings, setEtiketQrMappings] = useState<MachineQrMapping[]>(() =>
+    loadCachedEtiketQrMappings(),
+  );
   const [archivedFaults, setArchivedFaults] = useState<ArchivedFaultRecord[]>([]);
 
   const [operators, setOperators] = useState<MaintenanceOperator[]>([]);
@@ -269,6 +274,11 @@ export default function App() {
   );
   const [enablingPush, setEnablingPush] = useState(false);
 
+  const effectiveMachineQrMappings = useMemo(
+    () => mergeMachineQrMappings(machineQrMappings, etiketQrMappings),
+    [machineQrMappings, etiketQrMappings],
+  );
+
   const knownMachines = useMemo<MachineOption[]>(() => {
     const map = new Map<string, MachineOption>();
     const addMachine = (machine: string, costCenter: string) => {
@@ -283,12 +293,12 @@ export default function App() {
     };
     for (const m of factoryMachines) addMachine(m.machine, m.costCenter);
     for (const m of referenceLists.machines) addMachine(m.machine, m.costCenter);
-    for (const m of mergeMachineQrMappings(machineQrMappings)) addMachine(m.machine, m.costCenter);
+    for (const m of effectiveMachineQrMappings) addMachine(m.machine, m.costCenter);
     for (const f of faults) addMachine(f.machine, f.costCenter);
     for (const a of archivedFaults) addMachine(a.machine, a.costCenter);
     for (const p of performanceLogs) addMachine(p.machine, p.costCenter);
     return Array.from(map.values()).sort((a, b) => a.machine.localeCompare(b.machine, 'tr'));
-  }, [factoryMachines, referenceLists.machines, machineQrMappings, faults, archivedFaults, performanceLogs]);
+  }, [factoryMachines, referenceLists.machines, effectiveMachineQrMappings, faults, archivedFaults, performanceLogs]);
 
   const pendingMachineRequests = useMemo(
     () => faults.filter((f) => Boolean(f.machineChangeRequest)),
@@ -305,9 +315,30 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  // Connection check on boot
+  // Connection check on boot + live ETİKET (batkod) QR master list sync
   useEffect(() => {
     void testFirestoreConnection();
+
+    let cancelled = false;
+    const refreshEtiketQrs = async () => {
+      const list = await fetchLiveEtiketQrMappings();
+      if (!cancelled && list.length > 0) {
+        setEtiketQrMappings(list);
+      }
+    };
+
+    void refreshEtiketQrs();
+
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshEtiketQrs();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVis);
+    };
   }, []);
 
   // Automatically read live "veri" tab from Google Sheets on startup & foreground return (zero Google login needed)
@@ -782,7 +813,11 @@ export default function App() {
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
-      const refreshed = await manualRefreshAllData();
+      const [refreshed, liveEtiket] = await Promise.all([
+        manualRefreshAllData(),
+        fetchLiveEtiketQrMappings(),
+      ]);
+      if (liveEtiket.length > 0) setEtiketQrMappings(liveEtiket);
       if (refreshed.faults) setFaults(refreshed.faults);
       if (refreshed.operators) {
         setOperators(refreshed.operators);
@@ -1807,7 +1842,7 @@ export default function App() {
             spreadsheetId={DEFAULT_SPREADSHEET_ID}
             sheetsWebhookUrl={sheetsWebhookUrl}
             logSettings={logSettings}
-            machineQrMappings={machineQrMappings}
+            machineQrMappings={effectiveMachineQrMappings}
             onAssignFault={async (faultId, opName) => {
               await assignFaultByAdmin(faultId, opName, currentOperator.name);
               const targetFault = faults.find((f) => f.id === faultId);
@@ -2095,7 +2130,7 @@ export default function App() {
             confirmButtonLabel={confirmButtonLabel}
             verifiedHeading={verifiedHeading}
             verifiedDescription={verifiedDescription}
-            machineQrMappings={machineQrMappings}
+            machineQrMappings={effectiveMachineQrMappings}
             isAdmin={isAdmin}
             onVerified={handleQrVerified}
             onPairAndVerify={async (scannedCode) => {

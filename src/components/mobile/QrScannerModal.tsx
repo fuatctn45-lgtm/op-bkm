@@ -6,7 +6,7 @@ import {
   evaluateMachineQrScan,
   extractQrToken,
   mergeMachineQrMappings,
-  normalizeQrToken,
+  normalizeMachineNameKey,
 } from '../../lib/maintenanceService';
 import type { MachineQrMapping } from '../../types/app';
 
@@ -59,8 +59,9 @@ export function QrScannerModal({
 
   const currentMapping = useMemo(() => {
     const merged = mergeMachineQrMappings(machineQrMappings);
+    const targetKey = normalizeMachineNameKey(machine);
     return merged.find(
-      (item) => normalizeQrToken(item.machine) === normalizeQrToken(machine),
+      (item) => normalizeMachineNameKey(item.machine) === targetKey,
     );
   }, [machineQrMappings, machine]);
 
@@ -138,7 +139,7 @@ export function QrScannerModal({
 
     if (
       evaluation.status === 'unpaired-can-bind' &&
-      (evaluation.isFactoryAppSheet || isAdmin) &&
+      isAdmin &&
       onPairAndVerify
     ) {
       setError(null);
