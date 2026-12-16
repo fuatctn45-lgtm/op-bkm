@@ -52,6 +52,7 @@ import {
   createOperatorProfile,
   DEFAULT_LOG_DURATION_SETTINGS,
   DEFAULT_PUSH_SETTINGS,
+  deleteAllTeamMessagesByAdmin,
   deleteFaultByAdmin,
   deleteMachineQrMapping,
   deleteOperatorProfile,
@@ -1824,6 +1825,15 @@ export default function App() {
               await deleteTeamMessageByAdmin(msgId);
               showToast('success', 'Mesaj Admin yetkisiyle silindi.');
             }}
+            onDeleteAllMessages={async () => {
+              const count = await deleteAllTeamMessagesByAdmin();
+              showToast(
+                'success',
+                count > 0
+                  ? `${count} ekip mesajı Admin yetkisiyle kalıcı olarak silindi.`
+                  : 'Silinecek ekip mesajı bulunmuyor.',
+              );
+            }}
           />
         )}
 
@@ -1938,6 +1948,15 @@ export default function App() {
             onDeleteMessage={async (msgId) => {
               await deleteTeamMessageByAdmin(msgId);
               showToast('success', 'Mesaj silindi.');
+            }}
+            onDeleteAllMessages={async () => {
+              const count = await deleteAllTeamMessagesByAdmin();
+              showToast(
+                'success',
+                count > 0
+                  ? `${count} ekip mesajı kalıcı olarak silindi.`
+                  : 'Silinecek ekip mesajı bulunmuyor.',
+              );
             }}
             onSyncVeriSheet={handleSyncVeriSheet}
             onSaveSheetsWebhookUrl={handleSaveSheetsWebhookUrl}

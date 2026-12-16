@@ -873,7 +873,7 @@ export function subscribeMessages(
   onError?: (err: Error) => void,
 ) {
   const path = 'mesajlar';
-  const q = query(collection(db, path), where('text', '>=', ''), limit(150));
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -2836,6 +2836,26 @@ export async function deleteTeamMessageByAdmin(messageId: string): Promise<void>
   }
 }
 
+export async function deleteAllTeamMessagesByAdmin(): Promise<number> {
+  const path = 'mesajlar';
+  let totalDeleted = 0;
+  try {
+    // Delete in batches of 300 until collection is empty
+    for (let round = 0; round < 20; round += 1) {
+      const snap = await getDocs(query(collection(db, path), limit(300)));
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        await deleteDoc(doc(db, path, d.id));
+        totalDeleted += 1;
+      }
+      if (snap.size < 300) break;
+    }
+    return totalDeleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 // ==================== SHEETS WEBHOOK & ARCHIVE BACKUP ====================
 
 export function subscribeSheetsWebhookUrl(onData: (url: string) => void) {
@@ -3560,8 +3580,9 @@ export function subscribeDailyCleanupStatus(
 
 /**
  * Automatically purges previous-day closed archives (already synced to Sheets),
- * previous-day performance logs, previous-day chat messages, and any stray closed faults
+ * previous-day performance logs, and any stray closed faults
  * so Firestore stays lightweight without keeping old history.
+ * Team chat messages (mesajlar) are intentionally preserved and only deleted manually by Admin.
  */
 export async function runDailyFirestoreCleanup(options?: {
   force?: boolean;
@@ -3667,23 +3688,7 @@ export async function runDailyFirestoreCleanup(options?: {
     // Non-blocking cleanup step
   }
 
-  // 3. Clean previous-day team chat messages (mesajlar)
-  try {
-    const msgSnap = await getDocs(query(collection(db, 'mesajlar'), limit(300)));
-    for (const d of msgSnap.docs) {
-      const data = d.data() as Record<string, unknown>;
-      const createdAt = toDateOrNull(data.createdAt);
-      if (!createdAt || createdAt.getTime() >= startOfTodayMs) continue;
-      try {
-        await deleteDoc(doc(db, 'mesajlar', d.id));
-        deletedMessages += 1;
-      } catch {
-        // Non-blocking per-doc delete
-      }
-    }
-  } catch {
-    // Non-blocking cleanup step
-  }
+  // 3. Team chat messages (mesajlar) are NOT auto-deleted; only Admin can delete them manually.
 
   // 4. Clean any stray closed faults left in arizalar collection
   try {

@@ -12,6 +12,19 @@ interface TeamChatViewProps {
   onClearLinkedFault: () => void;
   onSendMessage: (text: string, linkedFault?: FaultRecord | null) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
+  onDeleteAllMessages?: () => Promise<void>;
+}
+
+function formatChatTimestamp(date: Date): string {
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (isToday) return formatTrTime(date);
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  return `${dd}.${mm} ${formatTrTime(date)}`;
 }
 
 export function TeamChatView({
@@ -22,10 +35,13 @@ export function TeamChatView({
   onClearLinkedFault,
   onSendMessage,
   onDeleteMessage,
+  onDeleteAllMessages,
 }: TeamChatViewProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -60,9 +76,20 @@ export function TeamChatView({
     }
   };
 
+  const handleClearAll = async () => {
+    if (!onDeleteAllMessages || clearingAll) return;
+    setClearingAll(true);
+    try {
+      await onDeleteAllMessages();
+      setConfirmClearAll(false);
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-2.5 sm:gap-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="flex items-center gap-2 text-base sm:text-lg font-bold tracking-tight text-white">
             <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
@@ -72,14 +99,50 @@ export function TeamChatView({
           </h2>
           <p className="mt-0.5 text-[11px] sm:text-xs text-zinc-400">
             {isAdmin
-              ? 'Admin yetkisiyle tüm ekip mesajlarını görebilir ve silebilirsiniz'
+              ? 'Admin yetkisiyle mesajları tek tek veya toplu olarak silebilirsiniz'
               : 'Operatörler arası canlı mesajlaşma'}
           </p>
         </div>
-        <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400">
-          {messages.length} mesaj
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400">
+            {messages.length} mesaj
+          </span>
+          {isAdmin && onDeleteAllMessages && messages.length > 0 && !confirmClearAll && (
+            <button
+              type="button"
+              onClick={() => setConfirmClearAll(true)}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-950/40 px-2.5 text-xs font-semibold text-red-300 transition-colors hover:bg-red-900/50"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tümünü Sil</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {isAdmin && confirmClearAll && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-100">
+          <span>Tüm ekip sohbet mesajları kalıcı olarak silinsin mi?</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={clearingAll}
+              onClick={() => setConfirmClearAll(false)}
+              className="min-h-[34px] rounded-lg border border-white/15 bg-white/5 px-3 font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+            >
+              Vazgeç
+            </button>
+            <button
+              type="button"
+              disabled={clearingAll}
+              onClick={() => void handleClearAll()}
+              className="min-h-[34px] rounded-lg bg-red-600 px-3 font-bold text-white hover:bg-red-500 disabled:opacity-50"
+            >
+              {clearingAll ? 'Siliniyor...' : 'Evet, Tümünü Sil'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-1 min-h-[calc(100dvh-13.5rem)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14171A] sm:h-[68vh] sm:min-h-[420px]">
         <div
@@ -116,7 +179,7 @@ export function TeamChatView({
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span className="font-mono tabular-nums text-zinc-400">
-                          {msg.createdAt ? formatTrTime(msg.createdAt) : ''}
+                          {msg.createdAt ? formatChatTimestamp(msg.createdAt) : ''}
                         </span>
                         {isAdmin && (
                           <button

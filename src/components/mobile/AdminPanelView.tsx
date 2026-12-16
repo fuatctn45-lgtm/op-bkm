@@ -97,6 +97,7 @@ interface AdminPanelViewProps {
   onDeleteMachineQrMapping: (id: string) => Promise<void>;
   onBulkImportMachineQr: (rawText: string) => Promise<number>;
   onDeleteMessage: (msgId: string) => Promise<void>;
+  onDeleteAllMessages: () => Promise<void>;
   onSyncVeriSheet: () => Promise<void>;
   onSaveSheetsWebhookUrl: (url: string) => Promise<void>;
   onPushPendingArchives: () => Promise<void>;
@@ -203,6 +204,7 @@ export function AdminPanelView({
   onDeleteMachineQrMapping,
   onBulkImportMachineQr,
   onDeleteMessage,
+  onDeleteAllMessages,
   onSyncVeriSheet,
   onSaveSheetsWebhookUrl,
   onPushPendingArchives,
@@ -227,6 +229,8 @@ export function AdminPanelView({
   const [pendingDeleteFault, setPendingDeleteFault] = useState<FaultRecord | null>(null);
   const [deletingFault, setDeletingFault] = useState(false);
   const [runningCleanup, setRunningCleanup] = useState(false);
+  const [confirmClearAllMessages, setConfirmClearAllMessages] = useState(false);
+  const [clearingAllMessages, setClearingAllMessages] = useState(false);
 
   const pendingMachineRequests = useMemo(
     () => faults.filter((f) => Boolean(f.machineChangeRequest)),
@@ -1992,50 +1996,106 @@ export function AdminPanelView({
       {subTab === 'messages' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">
-                Ekip Mesajları Denetimi (Gör & Sil)
-              </h3>
-              <span className="font-mono text-xs tabular-nums text-zinc-400">
-                {messages.length} mesaj
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Ekip Mesajları Denetimi (Gör & Sil)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-zinc-400">
+                  Sohbet mesajları otomatik silinmez; yalnızca Admin tek tek veya toplu silebilir.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs tabular-nums text-zinc-400">
+                  {messages.length} mesaj
+                </span>
+                {messages.length > 0 && !confirmClearAllMessages && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAllMessages(true)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-950/40 px-2.5 text-xs font-semibold text-red-300 hover:bg-red-900/50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Tüm Sohbeti Sil</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {confirmClearAllMessages && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/40 px-3 py-2.5 text-xs text-red-100">
+                <span>Tüm ekip sohbet mesajları kalıcı olarak silinsin mi?</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={clearingAllMessages}
+                    onClick={() => setConfirmClearAllMessages(false)}
+                    className="min-h-[32px] rounded-lg border border-white/15 bg-white/5 px-2.5 font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    Vazgeç
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingAllMessages}
+                    onClick={async () => {
+                      setClearingAllMessages(true);
+                      try {
+                        await onDeleteAllMessages();
+                        setConfirmClearAllMessages(false);
+                      } finally {
+                        setClearingAllMessages(false);
+                      }
+                    }}
+                    className="min-h-[32px] rounded-lg bg-red-600 px-3 font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                  >
+                    {clearingAllMessages ? 'Siliniyor...' : 'Evet, Tümünü Sil'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {messages.length === 0 ? (
               <p className="py-6 text-center text-xs text-zinc-400">
                 Kayıtlı ekip mesajı bulunmuyor.
               </p>
             ) : (
               <div className="max-h-[420px] divide-y divide-white/10 overflow-y-auto">
-                {[...messages].reverse().map((msg) => (
-                  <div
-                    key={msg.id}
-                    className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">
-                        {formatShortOperatorName(msg.senderName)}{' '}
-                        <span className="font-normal text-zinc-400">
-                          · {msg.senderDiscipline} ·{' '}
-                          {msg.createdAt ? formatTrTime(msg.createdAt) : ''}
-                        </span>
-                      </div>
-                      {msg.machine && (
-                        <div className="font-mono text-[11px] text-[#22D3EE]">
-                          {msg.machine}
-                        </div>
-                      )}
-                      <p className="mt-1 text-xs text-zinc-300 break-words">{msg.text}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteMessage(msg.id)}
-                      aria-label="Mesajı sil"
-                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-red-500/35 bg-red-950/40 text-red-400 hover:bg-red-900/50"
+                {[...messages].reverse().map((msg) => {
+                  const datePrefix =
+                    msg.createdAt && !isSameLocalDay(msg.createdAt, new Date())
+                      ? `${String(msg.createdAt.getDate()).padStart(2, '0')}.${String(msg.createdAt.getMonth() + 1).padStart(2, '0')} `
+                      : '';
+                  return (
+                    <div
+                      key={msg.id}
+                      className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
                     >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white">
+                          {formatShortOperatorName(msg.senderName)}{' '}
+                          <span className="font-normal text-zinc-400">
+                            · {msg.senderDiscipline} ·{' '}
+                            {msg.createdAt ? `${datePrefix}${formatTrTime(msg.createdAt)}` : ''}
+                          </span>
+                        </div>
+                        {msg.machine && (
+                          <div className="font-mono text-[11px] text-[#22D3EE]">
+                            {msg.machine}
+                          </div>
+                        )}
+                        <p className="mt-1 text-xs text-zinc-300 break-words">{msg.text}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteMessage(msg.id)}
+                        aria-label="Mesajı sil"
+                        className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border border-red-500/35 bg-red-950/40 text-red-400 hover:bg-red-900/50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -2512,7 +2572,7 @@ export function AdminPanelView({
                       Otomatik Günlük Firestore Temizliği
                     </div>
                     <p className="mt-0.5 text-[11px] text-zinc-400">
-                      Kapanan arıza logları (Sheets’e aktarıldıktan sonra), önceki günün performans logları ve eski sohbet mesajları ertesi gün otomatik silinir.
+                      Kapanan arıza logları (Sheets’e aktarıldıktan sonra) ve önceki günün performans logları ertesi gün otomatik silinir. Ekip sohbeti otomatik silinmez, yalnızca Admin tarafından silinir.
                     </p>
                   </div>
                   <span className="shrink-0 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
