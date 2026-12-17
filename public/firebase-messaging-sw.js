@@ -26,6 +26,9 @@ messaging.onBackgroundMessage(function (payload) {
   var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
   var iconUrl = baseScope + 'pwa-192x192.png';
 
+  var targetTab = data.tab || '';
+  var targetUrl = data.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);
+
   return self.registration.showNotification(title, {
     body: body,
     icon: iconUrl,
@@ -35,8 +38,10 @@ messaging.onBackgroundMessage(function (payload) {
     requireInteraction: true,
     vibrate: [250, 100, 250, 100, 400],
     data: {
-      url: data.url || baseScope,
+      url: targetUrl,
       faultId: data.faultId || '',
+      tab: targetTab,
+      type: data.type || '',
     },
   });
 });
@@ -44,14 +49,18 @@ messaging.onBackgroundMessage(function (payload) {
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
-  var targetUrl =
-    (event.notification && event.notification.data && event.notification.data.url) || baseScope;
+  var notifData = (event.notification && event.notification.data) || {};
+  var targetTab = notifData.tab || '';
+  var targetUrl = notifData.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (windowClients) {
       for (var i = 0; i < windowClients.length; i++) {
         var client = windowClients[i];
         if (client.url && client.url.indexOf(baseScope) === 0 && 'focus' in client) {
+          if (targetTab && typeof client.postMessage === 'function') {
+            client.postMessage({ type: 'OPEN_TAB', tab: targetTab });
+          }
           return client.focus();
         }
       }

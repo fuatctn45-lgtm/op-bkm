@@ -102,6 +102,20 @@ export function formatAssignmentPushMessage(
   return { title, body };
 }
 
+export function formatTeamChatPushMessage(input: {
+  senderName: string;
+  text: string;
+  machine?: string | null;
+}): { title: string; body: string } {
+  const shortSender = formatShortOperatorName(input.senderName);
+  const title = '💬 Ekip Sohbeti • Yeni Mesaj';
+  const cleaned = input.text.trim().replace(/\s+/g, ' ');
+  const preview = cleaned.length > 120 ? `${cleaned.slice(0, 117)}...` : cleaned;
+  const machinePrefix = input.machine ? `[${input.machine}] ` : '';
+  const body = `${shortSender}: ${machinePrefix}${preview || 'Yeni ekip mesajı var.'}`;
+  return { title, body };
+}
+
 export async function showLocalFaultNotification(
   title: string,
   body: string,
@@ -375,7 +389,13 @@ export async function registerPushForOperator(options: {
 }
 
 export async function subscribeForegroundPushMessages(
-  onPayload: (payload: { title: string; body: string; faultId?: string }) => void,
+  onPayload: (payload: {
+    title: string;
+    body: string;
+    faultId?: string;
+    type?: string;
+    tab?: string;
+  }) => void,
 ): Promise<() => void> {
   if (isNativeCapacitorApp()) return () => {};
   try {
@@ -386,7 +406,9 @@ export async function subscribeForegroundPushMessages(
       const title = payload.notification?.title || payload.data?.title || 'Yeni Arıza Bildirimi';
       const body = payload.notification?.body || payload.data?.body || '';
       const faultId = payload.data?.faultId;
-      onPayload({ title, body, faultId });
+      const type = payload.data?.type;
+      const tab = payload.data?.tab;
+      onPayload({ title, body, faultId, type, tab });
     });
   } catch {
     return () => {};
@@ -424,6 +446,29 @@ export async function triggerAssignmentPushViaWebhook(
     faultId: fault.id,
     targetOperatorName: operatorName,
     machine: fault.machine,
+    title,
+    body,
+  });
+}
+
+export async function triggerTeamChatPushViaWebhook(
+  sheetsWebhookUrl: string,
+  input: {
+    messageId: string;
+    senderName: string;
+    senderDiscipline?: string;
+    text: string;
+    machine?: string | null;
+  },
+): Promise<void> {
+  if (!sheetsWebhookUrl.trim()) return;
+  const { title, body } = formatTeamChatPushMessage(input);
+  await postToPushWebhook(sheetsWebhookUrl, {
+    action: 'notify_team_chat',
+    messageId: input.messageId,
+    senderName: input.senderName,
+    senderDiscipline: input.senderDiscipline || '',
+    machine: input.machine || '',
     title,
     body,
   });

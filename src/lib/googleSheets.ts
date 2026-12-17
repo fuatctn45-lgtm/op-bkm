@@ -268,7 +268,9 @@ function sendFcmPushToRecords(records, title, body, extraData) {
           title: String(title || 'Yeni Arıza'),
           body: String(body || ''),
           faultId: String((extraData && extraData.faultId) || ''),
-          tag: String((extraData && extraData.tag) || 'bakim-takip-ariza')
+          tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
+          type: String((extraData && extraData.type) || ''),
+          tab: String((extraData && extraData.tab) || '')
         },
         android: {
           priority: 'HIGH',
@@ -329,6 +331,27 @@ function claimFaultNotificationOnce(faultId) {
     ids.push(faultId);
     if (ids.length > 300) ids = ids.slice(ids.length - 300);
     props.setProperty('NOTIFIED_FAULT_IDS', JSON.stringify(ids));
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function claimChatNotificationOnce(messageId) {
+  if (!messageId) return true;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var raw = props.getProperty('NOTIFIED_CHAT_IDS') || '[]';
+    var ids = [];
+    try { ids = JSON.parse(raw); } catch (e) { ids = []; }
+    if (ids.indexOf(messageId) !== -1) {
+      return false;
+    }
+    ids.push(messageId);
+    if (ids.length > 300) ids = ids.slice(ids.length - 300);
+    props.setProperty('NOTIFIED_CHAT_IDS', JSON.stringify(ids));
     return true;
   } finally {
     lock.releaseLock();
@@ -493,6 +516,26 @@ function doPost(e) {
         { faultId: data.faultId || '', tag: 'atama-' + (data.faultId || 'yeni') }
       );
       return ContentService.createTextOutput(JSON.stringify(resAssign)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'notify_team_chat') {
+      var msgId = String(data.messageId || '').trim();
+      if (msgId && !claimChatNotificationOnce(msgId)) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: true, skipped: true, sent: 0 })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var senderNorm = normTr(data.senderName || '');
+      var chatTargets = readAllTokenRecords().filter(function(r) {
+        return !senderNorm || normTr(r.operatorName) !== senderNorm;
+      });
+      var resChat = sendFcmPushToRecords(
+        chatTargets,
+        data.title || '💬 Ekip Sohbeti • Yeni Mesaj',
+        data.body || 'Ekip sohbetinde yeni mesaj var.',
+        { faultId: '', tag: 'ekip-sohbeti', type: 'team_chat', tab: 'chat' }
+      );
+      return ContentService.createTextOutput(JSON.stringify(resChat)).setMimeType(ContentService.MimeType.JSON);
     }
 
     if (action === 'test_push') {

@@ -2810,10 +2810,10 @@ export async function sendTeamMessage(input: {
   text: string;
   machine?: string | null;
   faultId?: string | null;
-}): Promise<void> {
+}): Promise<string> {
   const path = 'mesajlar';
   try {
-    await addDoc(collection(db, path), {
+    const docRef = await addDoc(collection(db, path), {
       senderName: input.senderName,
       senderDiscipline: input.senderDiscipline,
       senderUid: input.senderUid,
@@ -2822,6 +2822,7 @@ export async function sendTeamMessage(input: {
       faultId: input.faultId || null,
       createdAt: serverTimestamp(),
     });
+    return docRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

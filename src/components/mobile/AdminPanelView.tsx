@@ -15,6 +15,7 @@ import {
   MessageSquare,
   QrCode,
   RefreshCw,
+  Search,
   Send,
   Trash2,
   Upload,
@@ -23,7 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import {
   APPS_SCRIPT_BRIDGE_CODE,
   ARCHIVE_SHEET_NAME,
@@ -179,6 +180,103 @@ function formatOperatorSelectOption(op: MaintenanceOperator, load?: OperatorWork
   return `${base} — ${queuedCount} atanan${minsSuffix}`;
 }
 
+function normalizeTrSearchChar(ch: string): string {
+  switch (ch) {
+    case 'İ':
+    case 'I':
+    case 'ı':
+    case 'i':
+      return 'i';
+    case 'Ş':
+    case 'ş':
+      return 's';
+    case 'Ğ':
+    case 'ğ':
+      return 'g';
+    case 'Ü':
+    case 'ü':
+      return 'u';
+    case 'Ö':
+    case 'ö':
+      return 'o';
+    case 'Ç':
+    case 'ç':
+      return 'c';
+    default:
+      return ch.toLowerCase();
+  }
+}
+
+function normalizeTrSearchText(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) === 0x0307) continue; // skip combining dot above
+    out += normalizeTrSearchChar(value[i]);
+  }
+  return out;
+}
+
+function renderHighlightedMatch(text: string, rawQuery: string): ReactNode {
+  const tokens = rawQuery
+    .trim()
+    .split(/\s+/)
+    .map((t) => normalizeTrSearchText(t))
+    .filter(Boolean);
+  if (tokens.length === 0 || !text) return text;
+
+  // Build normalized string while tracking original character indices
+  const normChars: string[] = [];
+  const origIndices: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 0x0307) continue;
+    normChars.push(normalizeTrSearchChar(text[i]));
+    origIndices.push(i);
+  }
+  const normStr = normChars.join('');
+  const marked = new Array<boolean>(text.length).fill(false);
+
+  for (const token of tokens) {
+    let from = 0;
+    while (from <= normStr.length - token.length) {
+      const idx = normStr.indexOf(token, from);
+      if (idx === -1) break;
+      for (let k = idx; k < idx + token.length; k += 1) {
+        const origIdx = origIndices[k];
+        marked[origIdx] = true;
+        if (origIdx + 1 < text.length && text.charCodeAt(origIdx + 1) === 0x0307) {
+          marked[origIdx + 1] = true;
+        }
+      }
+      from = idx + 1;
+    }
+  }
+
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const isHit = marked[cursor];
+    let end = cursor + 1;
+    while (end < text.length && marked[end] === isHit) {
+      end += 1;
+    }
+    const segment = text.slice(cursor, end);
+    if (isHit) {
+      parts.push(
+        <mark
+          key={cursor}
+          className="rounded-[2px] bg-yellow-400/25 px-[1px] font-bold text-yellow-300"
+        >
+          {segment}
+        </mark>,
+      );
+    } else {
+      parts.push(<span key={cursor}>{segment}</span>);
+    }
+    cursor = end;
+  }
+  return parts;
+}
+
 export function AdminPanelView({
   currentAdmin,
   faults,
@@ -249,10 +347,27 @@ export function AdminPanelView({
     costCenter: string;
   } | null>(null);
 
+  const [qrSearchQuery, setQrSearchQuery] = useState('');
+
   const mergedQrMappings = useMemo(
     () => mergeMachineQrMappings(machineQrMappings),
     [machineQrMappings],
   );
+
+  const filteredQrMappings = useMemo(() => {
+    const tokens = qrSearchQuery
+      .trim()
+      .split(/\s+/)
+      .map((t) => normalizeTrSearchText(t))
+      .filter(Boolean);
+    if (tokens.length === 0) return mergedQrMappings;
+    return mergedQrMappings.filter((item) => {
+      const haystack = normalizeTrSearchText(
+        `${item.machine} ${item.costCenter || ''} ${item.qrToken || ''}`,
+      );
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [mergedQrMappings, qrSearchQuery]);
 
   const knownMachines = useMemo(() => {
     const map = new Map<string, { machine: string; costCenter: string }>();
@@ -2770,65 +2885,102 @@ export function AdminPanelView({
                   Operatör bu makineyi açtığında yalnızca aşağıdaki QR etiketi kabul edilir.
                 </p>
               </div>
-              <span className="font-mono text-xs tabular-nums text-[#22D3EE]">
-                {mergedQrMappings.length} makine
+              <span className="shrink-0 font-mono text-xs tabular-nums text-[#22D3EE]">
+                {qrSearchQuery.trim()
+                  ? `${filteredQrMappings.length} / ${mergedQrMappings.length} makine`
+                  : `${mergedQrMappings.length} makine`}
               </span>
             </div>
 
-            <div className="max-h-[540px] divide-y divide-white/10 overflow-y-auto">
-              {mergedQrMappings.map((item) => {
-                const isStoredInFirestore =
-                  !item.id.startsWith('etiket-') &&
-                  machineQrMappings.some((m) => m.id === item.id);
-                return (
-                  <div
-                    key={item.id}
-                    className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-white truncate">{item.machine}</div>
-                      {item.costCenter && (
-                        <div className="text-[11px] text-zinc-400 truncate">{item.costCenter}</div>
-                      )}
-                      <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                        <span className="rounded bg-[#22D3EE]/15 px-2 py-0.5 font-semibold text-[#22D3EE]">
-                          QR: {item.qrToken}
-                        </span>
-                        {item.pairedBy && (
-                          <span className="text-zinc-500">Eşleştiren: {item.pairedBy}</span>
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={qrSearchQuery}
+                onChange={(e) => setQrSearchQuery(e.target.value)}
+                placeholder="Makine adı, bölüm veya QR kodu ara..."
+                aria-label="Makine QR listesinde ara"
+                className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#0D1013] pl-9 pr-9 text-sm text-white placeholder:text-zinc-500 focus:border-yellow-400/70 focus:outline-none focus:ring-2 focus:ring-yellow-400/15"
+              />
+              {qrSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setQrSearchQuery('')}
+                  aria-label="Aramayı temizle"
+                  className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            {filteredQrMappings.length === 0 ? (
+              <div className="py-8 text-center text-xs text-zinc-400">
+                “<span className="font-semibold text-yellow-300">{qrSearchQuery}</span>” ile eşleşen makine QR kaydı bulunamadı.
+              </div>
+            ) : (
+              <div className="max-h-[540px] divide-y divide-white/10 overflow-y-auto">
+                {filteredQrMappings.map((item) => {
+                  const isStoredInFirestore =
+                    !item.id.startsWith('etiket-') &&
+                    machineQrMappings.some((m) => m.id === item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">
+                          {renderHighlightedMatch(item.machine, qrSearchQuery)}
+                        </div>
+                        {item.costCenter && (
+                          <div className="text-[11px] text-zinc-400 truncate">
+                            {renderHighlightedMatch(item.costCenter, qrSearchQuery)}
+                          </div>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                          <span className="rounded bg-[#22D3EE]/15 px-2 py-0.5 font-semibold text-[#22D3EE]">
+                            QR: {renderHighlightedMatch(item.qrToken, qrSearchQuery)}
+                          </span>
+                          {item.pairedBy && (
+                            <span className="text-zinc-500">Eşleştiren: {item.pairedBy}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPairScanTarget({
+                              machine: item.machine,
+                              costCenter: item.costCenter,
+                            })
+                          }
+                          title="Kamerayla yeni QR okut"
+                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/10 bg-[#0D1013] text-zinc-300 hover:border-[#22D3EE]/40 hover:text-[#22D3EE]"
+                        >
+                          <Camera className="h-4 w-4" />
+                        </button>
+                        {isStoredInFirestore && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteMachineQrMapping(item.id)}
+                            aria-label={`${item.machine} QR eşleştirmesini sil`}
+                            className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-400"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         )}
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPairScanTarget({
-                            machine: item.machine,
-                            costCenter: item.costCenter,
-                          })
-                        }
-                        title="Kamerayla yeni QR okut"
-                        className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/10 bg-[#0D1013] text-zinc-300 hover:border-[#22D3EE]/40 hover:text-[#22D3EE]"
-                      >
-                        <Camera className="h-4 w-4" />
-                      </button>
-                      {isStoredInFirestore && (
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteMachineQrMapping(item.id)}
-                          aria-label={`${item.machine} QR eşleştirmesini sil`}
-                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-400"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         </div>
       )}

@@ -101,6 +101,7 @@ import {
 } from './lib/maintenanceService';
 import {
   formatNewFaultPushMessage,
+  formatTeamChatPushMessage,
   getNotificationPermissionState,
   playFaultAlertTone,
   registerPushForOperator,
@@ -109,6 +110,7 @@ import {
   subscribeForegroundPushMessages,
   triggerAssignmentPushViaWebhook,
   triggerNewFaultPushViaWebhook,
+  triggerTeamChatPushViaWebhook,
   vibrateFaultAlert,
   type PushPermissionState,
 } from './lib/pushNotificationService';
@@ -237,7 +239,15 @@ export default function App() {
     source: 'default',
   });
 
-  const [activeTab, setActiveTab] = useState<AppTab>('faults');
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    try {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'chat') return 'chat';
+    } catch {
+      // Ignore URL parse issues
+    }
+    return 'faults';
+  });
   const [qrScanIntent, setQrScanIntent] = useState<{
     fault: FaultRecord;
     purpose: 'start' | 'unlock-actions' | 'helper-exit' | 'pause-break' | 'resume-break';
@@ -580,8 +590,10 @@ export default function App() {
       .reverse()
       .find((m) => !sameOperatorName(m.senderName, currentOperator?.name));
 
-    if (latestOther && activeTab !== 'chat') {
-      setIncomingMessageBanner(latestOther);
+    if (latestOther && (activeTab !== 'chat' || document.visibilityState !== 'visible')) {
+      if (activeTab !== 'chat') {
+        setIncomingMessageBanner(latestOther);
+      }
       playChatAlertTone();
       try {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -590,8 +602,16 @@ export default function App() {
       } catch {
         // Ignore vibrate errors
       }
+      if (pushSettings.enabled) {
+        const chatPush = formatTeamChatPushMessage({
+          senderName: latestOther.senderName,
+          text: latestOther.text,
+          machine: latestOther.machine,
+        });
+        void showLocalFaultNotification(chatPush.title, chatPush.body, 'ekip-sohbeti');
+      }
     }
-  }, [messages, activeTab, currentOperator?.name]);
+  }, [messages, activeTab, currentOperator?.name, pushSettings.enabled]);
 
   // Mark all current messages read while operator is viewing Sohbet
   useEffect(() => {
@@ -690,12 +710,34 @@ export default function App() {
     sheetsWebhookUrl,
   ]);
 
-  // Listen for foreground FCM messages (e.g., Admin assignment push or test push while app is open)
+  // Listen for Service Worker notification click deep-links (e.g., tapping "Ekip Sohbeti" push)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const payload = event.data as { type?: string; tab?: string } | null;
+      if (payload?.type === 'OPEN_TAB' && payload.tab === 'chat') {
+        setActiveTab('chat');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
+
+  // Listen for foreground FCM messages (e.g., Admin assignment push, team chat push, or test push while app is open)
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     let active = true;
-    void subscribeForegroundPushMessages(({ title, body, faultId }) => {
+    void subscribeForegroundPushMessages(({ title, body, faultId, type, tab }) => {
       if (!active) return;
+      if (type === 'team_chat' || tab === 'chat') {
+        // Live Firestore listener already plays chat tone & shows banner when app is active; avoid fault siren duplication
+        if (document.visibilityState !== 'visible') {
+          void showLocalFaultNotification(title, body, 'ekip-sohbeti');
+        }
+        return;
+      }
       playFaultAlertTone();
       vibrateFaultAlert();
       showToast('success', `${title}${body ? ` — ${body}` : ''}`);
@@ -1812,7 +1854,7 @@ export default function App() {
             linkedFault={chatLinkedFault}
             onClearLinkedFault={() => setChatLinkedFault(null)}
             onSendMessage={async (text, linked) => {
-              await sendTeamMessage({
+              const messageId = await sendTeamMessage({
                 senderName: currentOperator.name,
                 senderDiscipline: currentOperator.discipline,
                 senderUid: currentOperator.id,
@@ -1820,6 +1862,15 @@ export default function App() {
                 machine: linked?.machine ?? null,
                 faultId: linked?.id ?? null,
               });
+              if (pushSettings.enabled && sheetsWebhookUrl) {
+                void triggerTeamChatPushViaWebhook(sheetsWebhookUrl, {
+                  messageId,
+                  senderName: currentOperator.name,
+                  senderDiscipline: currentOperator.discipline,
+                  text,
+                  machine: linked?.machine ?? null,
+                }).catch(() => {});
+              }
             }}
             onDeleteMessage={async (msgId) => {
               await deleteTeamMessageByAdmin(msgId);
