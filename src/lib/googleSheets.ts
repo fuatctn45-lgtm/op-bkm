@@ -286,6 +286,9 @@ function sendFcmPushToRecords(records, title, body, extraData) {
           notification: {
             title: String(title || 'Yeni Arıza'),
             body: String(body || ''),
+            icon: 'pwa-192x192.png',
+            badge: 'pwa-192x192.png',
+            tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
             requireInteraction: true
           }
         }

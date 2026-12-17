@@ -608,7 +608,13 @@ export default function App() {
       } catch {
         // Ignore vibrate errors
       }
-      if (pushSettings.enabled) {
+      // If FCM push is active via Sheets webhook, FCM delivers the notification to the lock screen.
+      // Only fall back to local notification if FCM webhook is NOT configured AND document is hidden.
+      if (
+        pushSettings.enabled &&
+        !sheetsWebhookUrl.trim() &&
+        document.visibilityState !== 'visible'
+      ) {
         const chatPush = formatTeamChatPushMessage({
           senderName: latestOther.senderName,
           text: latestOther.text,
@@ -617,7 +623,7 @@ export default function App() {
         void showLocalFaultNotification(chatPush.title, chatPush.body, 'ekip-sohbeti');
       }
     }
-  }, [messages, activeTab, currentOperator?.name, pushSettings.enabled]);
+  }, [messages, activeTab, currentOperator?.name, pushSettings.enabled, sheetsWebhookUrl]);
 
   // Mark all current messages read while operator is viewing Sohbet
   useEffect(() => {
@@ -738,10 +744,8 @@ export default function App() {
     void subscribeForegroundPushMessages(({ title, body, faultId, type, tab }) => {
       if (!active) return;
       if (type === 'team_chat' || tab === 'chat') {
-        // Live Firestore listener already plays chat tone & shows banner when app is active; avoid fault siren duplication
-        if (document.visibilityState !== 'visible') {
-          void showLocalFaultNotification(title, body, 'ekip-sohbeti');
-        }
+        // Foreground team chat message: the live Firestore snapshot listener already handles
+        // audio chime, banner, and unread badge. Never show duplicate local notification here!
         return;
       }
       playFaultAlertTone();

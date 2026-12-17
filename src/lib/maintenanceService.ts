@@ -877,21 +877,24 @@ export function subscribeMessages(
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: TeamMessage[] = snapshot.docs
-        .map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            senderName: String(data.senderName ?? ''),
-            senderDiscipline: String(data.senderDiscipline ?? ''),
-            senderUid: String(data.senderUid ?? ''),
-            text: String(data.text ?? ''),
-            machine: typeof data.machine === 'string' ? data.machine : null,
-            faultId: typeof data.faultId === 'string' ? data.faultId : null,
-            createdAt: toDateOrNull(data.createdAt),
-          };
-        })
-        .sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+      const seenIds = new Set<string>();
+      const list: TeamMessage[] = [];
+      for (const d of snapshot.docs) {
+        if (seenIds.has(d.id)) continue;
+        seenIds.add(d.id);
+        const data = d.data() as Record<string, unknown>;
+        list.push({
+          id: d.id,
+          senderName: String(data.senderName ?? ''),
+          senderDiscipline: String(data.senderDiscipline ?? ''),
+          senderUid: String(data.senderUid ?? ''),
+          text: String(data.text ?? ''),
+          machine: typeof data.machine === 'string' ? data.machine : null,
+          faultId: typeof data.faultId === 'string' ? data.faultId : null,
+          createdAt: toDateOrNull(data.createdAt),
+        });
+      }
+      list.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
       onData(list);
     },
     (error) => {

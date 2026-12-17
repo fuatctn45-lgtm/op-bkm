@@ -15,11 +15,16 @@ firebase.initializeApp({
 var messaging = firebase.messaging();
 
 messaging.onBackgroundMessage(function (payload) {
-  var notif = (payload && payload.notification) || {};
-  var data = (payload && payload.data) || {};
+  // If payload contains a 'notification' object, the FCM Web SDK / browser
+  // already automatically displays it. Calling showNotification here causes
+  // duplicate (double) notifications on screen.
+  if (payload && payload.notification && (payload.notification.title || payload.notification.body)) {
+    return Promise.resolve();
+  }
 
-  var title = notif.title || data.title || 'Yeni Arıza Bildirimi';
-  var body = notif.body || data.body || 'Müdahale etmek için uygulamayı açın.';
+  var data = (payload && payload.data) || {};
+  var title = data.title || 'Yeni Arıza Bildirimi';
+  var body = data.body || 'Müdahale etmek için uygulamayı açın.';
   var tag = data.tag || data.faultId || 'bakim-takip-ariza';
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)
@@ -34,7 +39,7 @@ messaging.onBackgroundMessage(function (payload) {
     icon: iconUrl,
     badge: iconUrl,
     tag: tag,
-    renotify: true,
+    renotify: false,
     requireInteraction: true,
     vibrate: [250, 100, 250, 100, 400],
     data: {
