@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   getDocsFromServer,
@@ -38,6 +39,11 @@ import type {
   WaitingLogEntry,
 } from '../types/app';
 import { db, handleFirestoreError, hashPin, OperationType } from './firebase';
+import {
+  recordFirestoreErrorIfQuota,
+  recordFirestoreReads,
+  type QuotaReadSource,
+} from './quotaTracker';
 import { DEFAULT_ETIKET_QR_CATALOG } from '../data/defaultEtiketCatalog';
 import {
   buildArizaGirisRow,
@@ -823,15 +829,30 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
   };
 }
 
+function trackSnapshotReads(
+  snapshot: { size: number; docChanges: () => unknown[]; metadata?: { fromCache?: boolean } },
+  source: QuotaReadSource,
+  isFirstRef: { current: boolean },
+) {
+  const fromCache = Boolean(snapshot.metadata?.fromCache);
+  const count = isFirstRef.current ? snapshot.size : snapshot.docChanges().length;
+  isFirstRef.current = false;
+  if (count > 0) {
+    recordFirestoreReads(count, source, fromCache);
+  }
+}
+
 export function subscribeFaults(
   onData: (faults: FaultRecord[]) => void,
   onError?: (err: Error) => void,
 ) {
   const path = 'arizalar';
   const q = query(collection(db, path), where('machine', '>=', ''), limit(200));
+  const isFirst = { current: true };
   return onSnapshot(
     q,
     (snapshot) => {
+      trackSnapshotReads(snapshot, 'arizalar', isFirst);
       const list = snapshot.docs
         .map((d) => normalizeFaultDoc(d.id, d.data() as Record<string, unknown>))
         .filter((f) => f.status !== 'Kapandı')
@@ -839,6 +860,7 @@ export function subscribeFaults(
       onData(list);
     },
     (error) => {
+      recordFirestoreErrorIfQuota(error);
       if (onError) {
         onError(error);
       } else {
@@ -854,9 +876,11 @@ export function subscribeOperators(
 ) {
   const path = 'bakimOplari';
   const q = query(collection(db, path), where('name', '>=', ''), limit(100));
+  const isFirst = { current: true };
   return onSnapshot(
     q,
     (snapshot) => {
+      trackSnapshotReads(snapshot, 'bakimOplari', isFirst);
       const list: MaintenanceOperator[] = snapshot.docs
         .map((d) => {
           const data = d.data() as Record<string, unknown>;
@@ -892,6 +916,7 @@ export function subscribeOperators(
       onData(list);
     },
     (error) => {
+      recordFirestoreErrorIfQuota(error);
       if (onError) {
         onError(error);
       } else {
@@ -948,10 +973,12 @@ export function subscribeMessages(
   onError?: (err: Error) => void,
 ) {
   const path = 'mesajlar';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(60));
+  const isFirst = { current: true };
   return onSnapshot(
     q,
     (snapshot) => {
+      trackSnapshotReads(snapshot, 'mesajlar', isFirst);
       const seenIds = new Set<string>();
       const list: TeamMessage[] = [];
       for (const d of snapshot.docs) {
@@ -973,6 +1000,7 @@ export function subscribeMessages(
       onData(list);
     },
     (error) => {
+      recordFirestoreErrorIfQuota(error);
       if (onError) {
         onError(error);
       } else {
@@ -991,11 +1019,13 @@ export function subscribePerformanceLogs(
     collection(db, path),
     where('operator', '>=', ''),
     orderBy('operator'),
-    limit(200),
+    limit(80),
   );
+  const isFirst = { current: true };
   return onSnapshot(
     q,
     (snapshot) => {
+      trackSnapshotReads(snapshot, 'loglar', isFirst);
       const list: PerformanceLogRecord[] = snapshot.docs
         .map((d) => {
           const data = d.data() as Record<string, unknown>;
@@ -1016,6 +1046,7 @@ export function subscribePerformanceLogs(
       onData(list);
     },
     (error) => {
+      recordFirestoreErrorIfQuota(error);
       if (onError) {
         onError(error);
       } else {
@@ -2935,19 +2966,62 @@ export async function deleteAllTeamMessagesByAdmin(): Promise<number> {
   }
 }
 
+// ==================== QUOTA-FRIENDLY TTL CACHE HELPERS ====================
+
+function readLocalTtlCache<T>(key: string, ttlMs: number): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ts?: number; data?: T };
+    if (typeof parsed?.ts === 'number' && Date.now() - parsed.ts < ttlMs && 'data' in parsed) {
+      return parsed.data as T;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalTtlCache<T>(key: string, data: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+const CONFIG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min
+const FACTORY_MACHINES_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+const webhookSubscribers = new Set<(url: string) => void>();
+const logConfigSubscribers = new Set<(settings: LogDurationSettings) => void>();
+const pushConfigSubscribers = new Set<(settings: { vapidKey: string; enabled: boolean }) => void>();
+const manualQrSubscribers = new Set<(mappings: MachineQrMapping[]) => void>();
+let cachedManualQrsInMemory: MachineQrMapping[] | null = null;
+
 // ==================== SHEETS WEBHOOK & ARCHIVE BACKUP ====================
 
 export function subscribeSheetsWebhookUrl(onData: (url: string) => void) {
-  return onSnapshot(
-    doc(db, 'ayarlar', 'sheetsConfig'),
-    (snap) => {
-      const data = snap.data() as { sheetsWebhookUrl?: string } | undefined;
-      onData(typeof data?.sheetsWebhookUrl === 'string' ? data.sheetsWebhookUrl : '');
-    },
-    () => {
-      onData('');
-    },
-  );
+  webhookSubscribers.add(onData);
+  const cacheKey = 'bakim_cache_sheets_webhook_v1';
+  const cached = readLocalTtlCache<string>(cacheKey, CONFIG_CACHE_TTL_MS);
+  if (cached !== null) {
+    onData(cached);
+  } else {
+    void getDoc(doc(db, 'ayarlar', 'sheetsConfig'))
+      .then((snap) => {
+        const data = snap.data() as { sheetsWebhookUrl?: string } | undefined;
+        const url = typeof data?.sheetsWebhookUrl === 'string' ? data.sheetsWebhookUrl : '';
+        writeLocalTtlCache(cacheKey, url);
+        onData(url);
+      })
+      .catch(() => {
+        onData('');
+      });
+  }
+  return () => {
+    webhookSubscribers.delete(onData);
+  };
 }
 
 export async function saveSheetsWebhookUrl(webhookUrl: string): Promise<void> {
@@ -2958,6 +3032,8 @@ export async function saveSheetsWebhookUrl(webhookUrl: string): Promise<void> {
       sheetsWebhookUrl: cleaned || null,
       updatedAt: serverTimestamp(),
     });
+    writeLocalTtlCache('bakim_cache_sheets_webhook_v1', cleaned);
+    for (const cb of webhookSubscribers) cb(cleaned);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2966,29 +3042,39 @@ export async function saveSheetsWebhookUrl(webhookUrl: string): Promise<void> {
 export function subscribeLogDurationSettings(
   onData: (settings: LogDurationSettings) => void,
 ) {
-  return onSnapshot(
-    doc(db, 'ayarlar', 'logConfig'),
-    (snap) => {
-      const data = snap.data() as
-        | { helperMinLogMinutes?: unknown; primaryMinLogMinutes?: unknown }
-        | undefined;
-      const helperRaw =
-        typeof data?.helperMinLogMinutes === 'number' && !Number.isNaN(data.helperMinLogMinutes)
-          ? Math.max(0, Math.min(1440, Math.round(data.helperMinLogMinutes)))
-          : DEFAULT_LOG_DURATION_SETTINGS.helperMinLogMinutes;
-      const primaryRaw =
-        typeof data?.primaryMinLogMinutes === 'number' && !Number.isNaN(data.primaryMinLogMinutes)
-          ? Math.max(0, Math.min(1440, Math.round(data.primaryMinLogMinutes)))
-          : DEFAULT_LOG_DURATION_SETTINGS.primaryMinLogMinutes;
-      onData({
-        helperMinLogMinutes: helperRaw,
-        primaryMinLogMinutes: primaryRaw,
+  logConfigSubscribers.add(onData);
+  const cacheKey = 'bakim_cache_log_config_v1';
+  const cached = readLocalTtlCache<LogDurationSettings>(cacheKey, CONFIG_CACHE_TTL_MS);
+  if (cached !== null) {
+    onData(cached);
+  } else {
+    void getDoc(doc(db, 'ayarlar', 'logConfig'))
+      .then((snap) => {
+        const data = snap.data() as
+          | { helperMinLogMinutes?: unknown; primaryMinLogMinutes?: unknown }
+          | undefined;
+        const helperRaw =
+          typeof data?.helperMinLogMinutes === 'number' && !Number.isNaN(data.helperMinLogMinutes)
+            ? Math.max(0, Math.min(1440, Math.round(data.helperMinLogMinutes)))
+            : DEFAULT_LOG_DURATION_SETTINGS.helperMinLogMinutes;
+        const primaryRaw =
+          typeof data?.primaryMinLogMinutes === 'number' && !Number.isNaN(data.primaryMinLogMinutes)
+            ? Math.max(0, Math.min(1440, Math.round(data.primaryMinLogMinutes)))
+            : DEFAULT_LOG_DURATION_SETTINGS.primaryMinLogMinutes;
+        const resolved = {
+          helperMinLogMinutes: helperRaw,
+          primaryMinLogMinutes: primaryRaw,
+        };
+        writeLocalTtlCache(cacheKey, resolved);
+        onData(resolved);
+      })
+      .catch(() => {
+        onData({ ...DEFAULT_LOG_DURATION_SETTINGS });
       });
-    },
-    () => {
-      onData({ ...DEFAULT_LOG_DURATION_SETTINGS });
-    },
-  );
+  }
+  return () => {
+    logConfigSubscribers.delete(onData);
+  };
 }
 
 export async function saveLogDurationSettings(
@@ -3011,6 +3097,8 @@ export async function saveLogDurationSettings(
       primaryMinLogMinutes: normalized.primaryMinLogMinutes,
       updatedAt: serverTimestamp(),
     });
+    writeLocalTtlCache('bakim_cache_log_config_v1', normalized);
+    for (const cb of logConfigSubscribers) cb(normalized);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -3025,19 +3113,32 @@ export const DEFAULT_PUSH_SETTINGS = {
 export function subscribePushSettings(
   onData: (settings: { vapidKey: string; enabled: boolean }) => void,
 ) {
-  return onSnapshot(
-    doc(db, 'ayarlar', 'pushConfig'),
-    (snap) => {
-      const data = snap.data() as { vapidKey?: unknown; enabled?: unknown } | undefined;
-      onData({
-        vapidKey: typeof data?.vapidKey === 'string' ? data.vapidKey.trim() : '',
-        enabled: typeof data?.enabled === 'boolean' ? data.enabled : true,
-      });
-    },
-    () => {
-      onData({ ...DEFAULT_PUSH_SETTINGS });
-    },
+  pushConfigSubscribers.add(onData);
+  const cacheKey = 'bakim_cache_push_config_v1';
+  const cached = readLocalTtlCache<{ vapidKey: string; enabled: boolean }>(
+    cacheKey,
+    CONFIG_CACHE_TTL_MS,
   );
+  if (cached !== null) {
+    onData(cached);
+  } else {
+    void getDoc(doc(db, 'ayarlar', 'pushConfig'))
+      .then((snap) => {
+        const data = snap.data() as { vapidKey?: unknown; enabled?: unknown } | undefined;
+        const resolved = {
+          vapidKey: typeof data?.vapidKey === 'string' ? data.vapidKey.trim() : '',
+          enabled: typeof data?.enabled === 'boolean' ? data.enabled : true,
+        };
+        writeLocalTtlCache(cacheKey, resolved);
+        onData(resolved);
+      })
+      .catch(() => {
+        onData({ ...DEFAULT_PUSH_SETTINGS });
+      });
+  }
+  return () => {
+    pushConfigSubscribers.delete(onData);
+  };
 }
 
 export async function savePushSettings(settings: {
@@ -3055,6 +3156,8 @@ export async function savePushSettings(settings: {
       enabled: normalized.enabled,
       updatedAt: serverTimestamp(),
     });
+    writeLocalTtlCache('bakim_cache_push_config_v1', normalized);
+    for (const cb of pushConfigSubscribers) cb(normalized);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -3099,22 +3202,45 @@ export async function saveOperatorPushToken(input: {
 export function subscribeFactoryMachines(
   onData: (machines: { machine: string; costCenter: string }[]) => void,
 ) {
-  let mapEntries: { machine: string; costCenter: string }[] = [];
-  let listEntries: string[] = [];
+  const cacheKey = 'bakim_cache_factory_machines_v1';
+  const cached = readLocalTtlCache<{ machine: string; costCenter: string }[]>(
+    cacheKey,
+    FACTORY_MACHINES_CACHE_TTL_MS,
+  );
+  if (cached !== null) {
+    onData(cached);
+    return () => {};
+  }
 
-  const emitMerged = () => {
+  let cancelled = false;
+  void Promise.all([
+    getDoc(doc(db, 'ayarlar', 'machineMap')).catch(() => null),
+    getDoc(doc(db, 'ayarlar', 'machines')).catch(() => null),
+  ]).then(([mapSnap, listSnap]) => {
+    if (cancelled) return;
     const byKey = new Map<string, { machine: string; costCenter: string }>();
 
-    for (const item of mapEntries) {
-      const m = item.machine.trim();
-      const c = item.costCenter.trim();
-      if (!m) continue;
-      const key = m.toLocaleUpperCase('tr-TR');
-      if (!byKey.has(key) || (!byKey.get(key)!.costCenter && c)) {
-        byKey.set(key, { machine: m, costCenter: c });
+    const mapData = mapSnap?.data() as Record<string, unknown> | undefined;
+    if (mapData) {
+      for (const [costCenter, rawVal] of Object.entries(mapData)) {
+        if (!Array.isArray(rawVal)) continue;
+        for (const entry of rawVal) {
+          if (typeof entry === 'string' && entry.trim()) {
+            const m = entry.trim();
+            const c = costCenter.trim();
+            const key = m.toLocaleUpperCase('tr-TR');
+            if (!byKey.has(key) || (!byKey.get(key)!.costCenter && c)) {
+              byKey.set(key, { machine: m, costCenter: c });
+            }
+          }
+        }
       }
     }
 
+    const listData = listSnap?.data() as { list?: unknown } | undefined;
+    const listEntries = Array.isArray(listData?.list)
+      ? listData.list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
     for (const rawName of listEntries) {
       const m = rawName.trim();
       if (!m) continue;
@@ -3127,63 +3253,48 @@ export function subscribeFactoryMachines(
     const sorted = Array.from(byKey.values()).sort((a, b) =>
       a.machine.localeCompare(b.machine, 'tr'),
     );
+    if (sorted.length > 0) {
+      writeLocalTtlCache(cacheKey, sorted);
+    }
     onData(sorted);
-  };
-
-  const unsubMap = onSnapshot(
-    doc(db, 'ayarlar', 'machineMap'),
-    (snap) => {
-      const next: { machine: string; costCenter: string }[] = [];
-      const data = snap.data() as Record<string, unknown> | undefined;
-      if (data) {
-        for (const [costCenter, rawVal] of Object.entries(data)) {
-          if (!Array.isArray(rawVal)) continue;
-          for (const entry of rawVal) {
-            if (typeof entry === 'string' && entry.trim()) {
-              next.push({ machine: entry.trim(), costCenter: costCenter.trim() });
-            }
-          }
-        }
-      }
-      mapEntries = next;
-      emitMerged();
-    },
-    () => {
-      mapEntries = [];
-      emitMerged();
-    },
-  );
-
-  const unsubList = onSnapshot(
-    doc(db, 'ayarlar', 'machines'),
-    (snap) => {
-      const data = snap.data() as { list?: unknown } | undefined;
-      listEntries = Array.isArray(data?.list)
-        ? data.list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-        : [];
-      emitMerged();
-    },
-    () => {
-      listEntries = [];
-      emitMerged();
-    },
-  );
+  });
 
   return () => {
-    unsubMap();
-    unsubList();
+    cancelled = true;
   };
 }
 
 // ==================== MACHINE PHYSICAL QR STICKER REGISTRY ====================
 
+const MANUAL_QR_CACHE_KEY = 'bakim_cache_manual_qrs_v1';
+
 export function subscribeMachineQrMappings(
   onData: (mappings: MachineQrMapping[]) => void,
 ) {
-  const q = query(collection(db, 'makineQrKodlari'), where('machine', '>=', ''), limit(600));
-  return onSnapshot(
-    q,
-    (snapshot) => {
+  manualQrSubscribers.add(onData);
+  const cached =
+    cachedManualQrsInMemory ??
+    readLocalTtlCache<MachineQrMapping[]>(MANUAL_QR_CACHE_KEY, CONFIG_CACHE_TTL_MS);
+  if (cached !== null) {
+    cachedManualQrsInMemory = cached;
+    onData(cached);
+    return () => {
+      manualQrSubscribers.delete(onData);
+    };
+  }
+
+  let cancelled = false;
+  // Quota-optimized: official 261 ETİKET machines are bundled + synced from Google Sheets (0 Firestore reads).
+  // Only fetch manual Firestore overrides (mqr-*) once per TTL instead of reading all 289 docs on every app load!
+  const q = query(
+    collection(db, 'makineQrKodlari'),
+    where(documentId(), '>=', 'mqr-'),
+    where(documentId(), '<=', 'mqr-\uf8ff'),
+    limit(100),
+  );
+  void getDocs(q)
+    .then((snapshot) => {
+      if (cancelled) return;
       const list: MachineQrMapping[] = snapshot.docs.map((d) => {
         const data = d.data() as Record<string, unknown>;
         const qrCode = String(data.qrCode ?? '');
@@ -3197,12 +3308,18 @@ export function subscribeMachineQrMappings(
           pairedBy: typeof data.pairedBy === 'string' ? data.pairedBy : undefined,
         };
       });
+      cachedManualQrsInMemory = list;
+      writeLocalTtlCache(MANUAL_QR_CACHE_KEY, list);
       onData(list);
-    },
-    () => {
-      onData([]);
-    },
-  );
+    })
+    .catch(() => {
+      if (!cancelled) onData([]);
+    });
+
+  return () => {
+    cancelled = true;
+    manualQrSubscribers.delete(onData);
+  };
 }
 
 export async function saveMachineQrMapping(input: {
@@ -3221,6 +3338,14 @@ export async function saveMachineQrMapping(input: {
   const costCenter = (input.costCenter ?? '').trim().slice(0, 200);
   const pairedBy = (input.pairedBy ?? '').trim().slice(0, 120);
   const path = `makineQrKodlari/${id}`;
+  const saved: MachineQrMapping = {
+    id,
+    machine,
+    costCenter,
+    qrCode,
+    qrToken,
+    pairedBy: pairedBy || 'Sistem',
+  };
   try {
     await setDoc(doc(db, 'makineQrKodlari', id), {
       machine,
@@ -3230,16 +3355,27 @@ export async function saveMachineQrMapping(input: {
       pairedBy: pairedBy || 'Sistem',
       updatedAt: serverTimestamp(),
     });
+    const nextList = [
+      ...(cachedManualQrsInMemory ?? []).filter((m) => m.id !== id),
+      saved,
+    ];
+    cachedManualQrsInMemory = nextList;
+    writeLocalTtlCache(MANUAL_QR_CACHE_KEY, nextList);
+    for (const cb of manualQrSubscribers) cb(nextList);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
-  return { id, machine, costCenter, qrCode, qrToken, pairedBy: pairedBy || 'Sistem' };
+  return saved;
 }
 
 export async function deleteMachineQrMapping(id: string): Promise<void> {
   const path = `makineQrKodlari/${id}`;
   try {
     await deleteDoc(doc(db, 'makineQrKodlari', id));
+    const nextList = (cachedManualQrsInMemory ?? []).filter((m) => m.id !== id);
+    cachedManualQrsInMemory = nextList;
+    writeLocalTtlCache(MANUAL_QR_CACHE_KEY, nextList);
+    for (const cb of manualQrSubscribers) cb(nextList);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -3291,10 +3427,12 @@ export async function bulkImportMachineQrMappings(
 }
 
 export function subscribeArchivedFaults(onData: (records: ArchivedFaultRecord[]) => void) {
-  const q = query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150));
+  const q = query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(80));
+  const isFirst = { current: true };
   return onSnapshot(
     q,
     (snapshot) => {
+      trackSnapshotReads(snapshot, 'arsiv', isFirst);
       const list: ArchivedFaultRecord[] = snapshot.docs
         .map((d) => {
           const data = d.data() as Record<string, unknown>;
@@ -3311,7 +3449,8 @@ export function subscribeArchivedFaults(onData: (records: ArchivedFaultRecord[])
         .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0));
       onData(list);
     },
-    () => {
+    (error) => {
+      recordFirestoreErrorIfQuota(error);
       onData([]);
     },
   );
@@ -3637,24 +3776,35 @@ function getStartOfTodayMs(now: Date = new Date()): number {
 export function subscribeDailyCleanupStatus(
   onData: (status: DailyCleanupStatus) => void,
 ) {
-  return onSnapshot(
-    doc(db, 'ayarlar', 'dailyCleanup'),
-    (snap) => {
+  const cacheKey = 'bakim_cache_daily_cleanup_v1';
+  const cached = readLocalTtlCache<DailyCleanupStatus>(cacheKey, CONFIG_CACHE_TTL_MS);
+  if (cached !== null) {
+    onData(cached);
+    return () => {};
+  }
+  let cancelled = false;
+  void getDoc(doc(db, 'ayarlar', 'dailyCleanup'))
+    .then((snap) => {
+      if (cancelled) return;
       const data = snap.data() as
         | { lastRunDate?: unknown; lastDeletedCount?: unknown }
         | undefined;
-      onData({
+      const resolved: DailyCleanupStatus = {
         lastRunDate: typeof data?.lastRunDate === 'string' ? data.lastRunDate : null,
         lastDeletedCount:
           typeof data?.lastDeletedCount === 'number' && !Number.isNaN(data.lastDeletedCount)
             ? data.lastDeletedCount
             : 0,
-      });
-    },
-    () => {
-      onData({ lastRunDate: null, lastDeletedCount: 0 });
-    },
-  );
+      };
+      writeLocalTtlCache(cacheKey, resolved);
+      onData(resolved);
+    })
+    .catch(() => {
+      if (!cancelled) onData({ lastRunDate: null, lastDeletedCount: 0 });
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
@@ -3672,14 +3822,11 @@ export async function runDailyFirestoreCleanup(options?: {
   const startOfTodayMs = getStartOfTodayMs(now);
   const force = Boolean(options?.force);
   const webhookUrl = (options?.sheetsWebhookUrl ?? '').trim();
-
-  const stateRef = doc(db, 'ayarlar', 'dailyCleanup');
+  const localDoneKey = 'bakim_daily_cleanup_done_date_v1';
 
   if (!force) {
     try {
-      const stateSnap = await getDoc(stateRef);
-      const stateData = stateSnap.data() as { lastRunDate?: unknown } | undefined;
-      if (stateData?.lastRunDate === todayKey) {
+      if (localStorage.getItem(localDoneKey) === todayKey) {
         return {
           skipped: true,
           deletedArchives: 0,
@@ -3690,7 +3837,40 @@ export async function runDailyFirestoreCleanup(options?: {
         };
       }
     } catch {
-      // Proceed cautiously if state doc cannot be read
+      // Ignore storage access errors
+    }
+  }
+
+  const stateRef = doc(db, 'ayarlar', 'dailyCleanup');
+
+  if (!force) {
+    try {
+      const stateSnap = await getDoc(stateRef);
+      const stateData = stateSnap.data() as { lastRunDate?: unknown } | undefined;
+      if (stateData?.lastRunDate === todayKey) {
+        try {
+          localStorage.setItem(localDoneKey, todayKey);
+        } catch {
+          // Ignore storage access errors
+        }
+        return {
+          skipped: true,
+          deletedArchives: 0,
+          deletedPerformanceLogs: 0,
+          deletedMessages: 0,
+          deletedClosedFaults: 0,
+          totalDeleted: 0,
+        };
+      }
+    } catch {
+      return {
+        skipped: true,
+        deletedArchives: 0,
+        deletedPerformanceLogs: 0,
+        deletedMessages: 0,
+        deletedClosedFaults: 0,
+        totalDeleted: 0,
+      };
     }
   }
 

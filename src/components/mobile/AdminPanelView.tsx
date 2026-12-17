@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  Gauge,
   LockOpen,
   MessageSquare,
   QrCode,
@@ -25,6 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { AdminQuotaPanel } from './AdminQuotaPanel';
+import { subscribeClientQuotaStats } from '../../lib/quotaTracker';
 import {
   APPS_SCRIPT_BRIDGE_CODE,
   ARCHIVE_SHEET_NAME,
@@ -135,7 +138,7 @@ const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
   { id: 'always', label: 'Süresiz' },
 ];
 
-type AdminSubTab = 'assign' | 'operators' | 'qr' | 'performance' | 'messages';
+type AdminSubTab = 'assign' | 'operators' | 'qr' | 'performance' | 'messages' | 'quota';
 
 interface OperatorWorkload {
   operator: MaintenanceOperator;
@@ -331,6 +334,13 @@ export function AdminPanelView({
   const [runningCleanup, setRunningCleanup] = useState(false);
   const [confirmClearAllMessages, setConfirmClearAllMessages] = useState(false);
   const [clearingAllMessages, setClearingAllMessages] = useState(false);
+  const [hasQuotaAlert, setHasQuotaAlert] = useState(false);
+
+  useEffect(() => {
+    return subscribeClientQuotaStats((stats) => {
+      setHasQuotaAlert(Boolean(stats.lastQuotaErrorAt));
+    });
+  }, []);
 
   const pendingMachineRequests = useMemo(
     () => faults.filter((f) => Boolean(f.machineChangeRequest)),
@@ -737,8 +747,8 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 5-column grid on desktop */}
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-5 sm:gap-1">
+      {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 6-column grid on desktop */}
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-6 sm:gap-1">
         {(
           [
             {
@@ -754,6 +764,7 @@ export function AdminPanelView({
             { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, icon: QrCode, alert: false },
             { id: 'performance', label: 'Performans', icon: BarChart3, alert: false },
             { id: 'messages', label: `Mesaj & Sheets`, icon: MessageSquare, alert: false },
+            { id: 'quota', label: 'Kota', icon: Gauge, alert: hasQuotaAlert },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -2500,7 +2511,7 @@ export function AdminPanelView({
                 </div>
 
                 <p className="text-[11px] leading-relaxed text-zinc-400">
-                  Kartsız ve tamamen ücretsiz çalışır. Yeni arıza geldiğinde veya görev atandığında program tamamen kapalı olsa bile operatörlerin telefon kilit ekranına sesli/titreşimli bildirim gider.
+                  Kartsız ve tamamen ücretsiz çalışır. Yalnızca yeni arıza geldiğinde program tamamen kapalı olsa bile her dakika kontrol edilerek operatörlerin telefon kilit ekranına sesli/titreşimli bildirim gider (görev atama ve ekip sohbeti bildirimleri kapalıdır).
                 </p>
 
                 <ol className="list-decimal pl-4 space-y-1.5 text-[11px] leading-relaxed text-zinc-400">
@@ -3006,6 +3017,15 @@ export function AdminPanelView({
             )}
           </section>
         </div>
+      )}
+
+      {/* TAB 6: FIREBASE DAILY QUOTA MONITOR */}
+      {subTab === 'quota' && (
+        <AdminQuotaPanel
+          sheetsWebhookUrl={sheetsWebhookUrl}
+          operatorsCount={operators.length}
+          openFaultsCount={faults.length}
+        />
       )}
 
       {pairScanTarget && (

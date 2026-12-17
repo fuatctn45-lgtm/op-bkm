@@ -35,7 +35,7 @@ import { QrScannerModal } from './components/mobile/QrScannerModal';
 import { TeamChatView } from './components/mobile/TeamChatView';
 import { WelcomeTasksModal } from './components/mobile/WelcomeTasksModal';
 import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
-import { hashPin, testFirestoreConnection } from './lib/firebase';
+import { hashPin } from './lib/firebase';
 import {
   DEFAULT_SPREADSHEET_ID,
   DEFAULT_VERI_OPERATORS,
@@ -102,16 +102,13 @@ import {
 } from './lib/maintenanceService';
 import {
   formatNewFaultPushMessage,
-  formatTeamChatPushMessage,
   getNotificationPermissionState,
   playFaultAlertTone,
   registerPushForOperator,
   sendTestPushViaWebhook,
   showLocalFaultNotification,
   subscribeForegroundPushMessages,
-  triggerAssignmentPushViaWebhook,
   triggerNewFaultPushViaWebhook,
-  triggerTeamChatPushViaWebhook,
   vibrateFaultAlert,
   type PushPermissionState,
 } from './lib/pushNotificationService';
@@ -166,33 +163,6 @@ function saveChatReadState(operatorId: string, state: ChatReadState) {
     );
   } catch {
     // Ignore storage errors
-  }
-}
-
-function playChatAlertTone() {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, now);
-    osc.frequency.setValueAtTime(1174.66, now + 0.09);
-    gain.gain.setValueAtTime(0.08, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.25);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 350);
-  } catch {
-    // Ignore autoplay restrictions
   }
 }
 
@@ -268,11 +238,8 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [incomingMessageBanner, setIncomingMessageBanner] = useState<TeamMessage | null>(null);
   const [incomingFaultBanner, setIncomingFaultBanner] = useState<FaultRecord | null>(null);
   const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
-  const seenMessageIdsRef = useRef<Set<string>>(new Set());
-  const messagesBootstrappedRef = useRef(false);
   const [faultsLoaded, setFaultsLoaded] = useState(false);
   const [welcomeAssignedTasks, setWelcomeAssignedTasks] = useState<FaultRecord[] | null>(null);
   const welcomeCheckedForOpRef = useRef<string | null>(null);
@@ -330,9 +297,8 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  // Connection check on boot + live ETİKET (batkod) QR master list sync
+  // Live ETİKET (batkod) QR master list sync (0 Firestore reads)
   useEffect(() => {
-    void testFirestoreConnection();
 
     let cancelled = false;
     const refreshEtiketQrs = async () => {
@@ -463,20 +429,46 @@ export default function App() {
       },
     );
 
+    const unsubWebhook = subscribeSheetsWebhookUrl((url) => {
+      setSheetsWebhookUrl(url);
+      setWebhookLoaded(true);
+    });
+    const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
+    const unsubPushSettings = subscribePushSettings((settings) => setPushSettings(settings));
+    const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
+    const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
+    const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
+
+    return () => {
+      unsubOps();
+      unsubFaults();
+      unsubWebhook();
+      unsubLogSettings();
+      unsubPushSettings();
+      unsubFactoryMachines();
+      unsubMachineQrs();
+      unsubCleanup();
+    };
+  }, []);
+
+  // Load team chat messages only when the Sohbet or Admin tab is open (0 reads on shop-floor fault tabs)
+  useEffect(() => {
+    if (activeTab !== 'chat' && activeTab !== 'admin') return;
     const unsubMessages = subscribeMessages(
       (list) => {
-        if (!messagesBootstrappedRef.current) {
-          for (const m of list) seenMessageIdsRef.current.add(m.id);
-          messagesBootstrappedRef.current = true;
-        }
         setMessages(list);
         setLastUpdatedAt(new Date());
       },
       () => {
-        messagesBootstrappedRef.current = true;
+        // Non-fatal if collection empty
       },
     );
+    return () => unsubMessages();
+  }, [activeTab]);
 
+  // Load performance logs & closed-fault archive only when Loglar or Admin tab is open
+  useEffect(() => {
+    if (activeTab !== 'logs' && activeTab !== 'admin') return;
     const unsubPerf = subscribePerformanceLogs(
       (list) => {
         setPerformanceLogs(list);
@@ -486,39 +478,21 @@ export default function App() {
         // Non-fatal if collection empty
       },
     );
-
-    const unsubWebhook = subscribeSheetsWebhookUrl((url) => {
-      setSheetsWebhookUrl(url);
-      setWebhookLoaded(true);
-    });
-    const unsubLogSettings = subscribeLogDurationSettings((settings) => setLogSettings(settings));
-    const unsubPushSettings = subscribePushSettings((settings) => setPushSettings(settings));
-    const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
-    const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubArchives = subscribeArchivedFaults((records) => {
       setArchivedFaults(records);
       setLastUpdatedAt(new Date());
     });
-    const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
-
     return () => {
-      unsubOps();
-      unsubFaults();
-      unsubMessages();
       unsubPerf();
-      unsubWebhook();
-      unsubLogSettings();
-      unsubPushSettings();
-      unsubFactoryMachines();
-      unsubMachineQrs();
       unsubArchives();
-      unsubCleanup();
     };
-  }, []);
+  }, [activeTab]);
 
-  // Automatic daily Firestore cleanup (runs once per new calendar day to purge yesterday's closed logs)
+  // Automatic daily Firestore cleanup (Admin devices only, runs at most once per calendar day)
   useEffect(() => {
-    if (!webhookLoaded) return;
+    const isAdminSession =
+      sessionOperator?.role === 'admin' || sessionOperator?.discipline === 'Admin';
+    if (!webhookLoaded || !isAdminSession) return;
 
     const triggerDailyCleanup = () => {
       void runDailyFirestoreCleanup({ sheetsWebhookUrl }).catch(() => {
@@ -528,18 +502,11 @@ export default function App() {
 
     triggerDailyCleanup();
 
-    const intervalId = window.setInterval(triggerDailyCleanup, 30 * 60 * 1000);
-    const handleVis = () => {
-      if (document.visibilityState === 'visible') {
-        triggerDailyCleanup();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVis);
+    const intervalId = window.setInterval(triggerDailyCleanup, 60 * 60 * 1000);
     return () => {
       window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVis);
     };
-  }, [webhookLoaded, sheetsWebhookUrl]);
+  }, [webhookLoaded, sheetsWebhookUrl, sessionOperator?.role, sessionOperator?.discipline]);
 
   const currentOperator = useMemo(() => {
     if (!sessionOperator) return null;
@@ -556,7 +523,6 @@ export default function App() {
   useEffect(() => {
     if (!currentOperator) {
       setChatReadState(null);
-      setIncomingMessageBanner(null);
       return;
     }
     setChatReadState(loadChatReadState(currentOperator.id));
@@ -581,54 +547,9 @@ export default function App() {
     }).length;
   }, [messages, currentOperator, chatReadState, activeTab]);
 
-  // Detect brand-new live incoming team messages and surface banner + alert feedback
-  useEffect(() => {
-    if (!messagesBootstrappedRef.current) return;
-
-    const newlyArrived = messages.filter((m) => !seenMessageIdsRef.current.has(m.id));
-    if (newlyArrived.length === 0) return;
-
-    for (const m of newlyArrived) {
-      seenMessageIdsRef.current.add(m.id);
-    }
-
-    const latestOther = [...newlyArrived]
-      .reverse()
-      .find((m) => !sameOperatorName(m.senderName, currentOperator?.name));
-
-    if (latestOther && (activeTab !== 'chat' || document.visibilityState !== 'visible')) {
-      if (activeTab !== 'chat') {
-        setIncomingMessageBanner(latestOther);
-      }
-      playChatAlertTone();
-      try {
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          navigator.vibrate([120, 60, 120]);
-        }
-      } catch {
-        // Ignore vibrate errors
-      }
-      // If FCM push is active via Sheets webhook, FCM delivers the notification to the lock screen.
-      // Only fall back to local notification if FCM webhook is NOT configured AND document is hidden.
-      if (
-        pushSettings.enabled &&
-        !sheetsWebhookUrl.trim() &&
-        document.visibilityState !== 'visible'
-      ) {
-        const chatPush = formatTeamChatPushMessage({
-          senderName: latestOther.senderName,
-          text: latestOther.text,
-          machine: latestOther.machine,
-        });
-        void showLocalFaultNotification(chatPush.title, chatPush.body, 'ekip-sohbeti');
-      }
-    }
-  }, [messages, activeTab, currentOperator?.name, pushSettings.enabled, sheetsWebhookUrl]);
-
   // Mark all current messages read while operator is viewing Sohbet
   useEffect(() => {
     if (activeTab !== 'chat' || !currentOperator) return;
-    setIncomingMessageBanner(null);
     const maxMsgMs = messages.reduce(
       (max, m) => Math.max(max, m.createdAt?.getTime() ?? 0),
       0,
@@ -1676,57 +1597,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Live Top Incoming Message Alert Banner (visible from any tab) */}
-      {incomingMessageBanner && (
-        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b border-red-500/45 bg-[#190D10]/95 backdrop-blur-md text-white shadow-lg">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
-            <button
-              type="button"
-              onClick={() => {
-                setIncomingMessageBanner(null);
-                setActiveTab('chat');
-              }}
-              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-            >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/20 text-red-400">
-                <MessageSquare className="h-4 w-4" aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-red-400">
-                  <span>YENİ MESAJ</span>
-                  <span aria-hidden="true" className="text-zinc-500">·</span>
-                  <span className="truncate font-sans text-white">
-                    {formatShortOperatorName(incomingMessageBanner.senderName)}
-                  </span>
-                  {incomingMessageBanner.machine && (
-                    <>
-                      <span aria-hidden="true" className="text-zinc-500">·</span>
-                      <span className="truncate font-mono text-amber-300">
-                        {incomingMessageBanner.machine}
-                      </span>
-                    </>
-                  )}
-                </div>
-                <p className="truncate text-xs font-medium text-zinc-200">
-                  {incomingMessageBanner.text}
-                </p>
-              </div>
-              <span className="hidden shrink-0 rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-bold text-white sm:inline-block">
-                Aç
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIncomingMessageBanner(null)}
-              aria-label="Yeni mesaj bildirimini kapat"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Live Top Admin Alert Banner for Pending Wrong-Machine Requests */}
       {isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin' && (() => {
         const firstFault = pendingMachineRequests[0];
@@ -1896,7 +1766,7 @@ export default function App() {
             linkedFault={chatLinkedFault}
             onClearLinkedFault={() => setChatLinkedFault(null)}
             onSendMessage={async (text, linked) => {
-              const messageId = await sendTeamMessage({
+              await sendTeamMessage({
                 senderName: currentOperator.name,
                 senderDiscipline: currentOperator.discipline,
                 senderUid: currentOperator.id,
@@ -1904,15 +1774,6 @@ export default function App() {
                 machine: linked?.machine ?? null,
                 faultId: linked?.id ?? null,
               });
-              if (pushSettings.enabled && sheetsWebhookUrl) {
-                void triggerTeamChatPushViaWebhook(sheetsWebhookUrl, {
-                  messageId,
-                  senderName: currentOperator.name,
-                  senderDiscipline: currentOperator.discipline,
-                  text,
-                  machine: linked?.machine ?? null,
-                }).catch(() => {});
-              }
             }}
             onDeleteMessage={async (msgId) => {
               await deleteTeamMessageByAdmin(msgId);
@@ -1948,12 +1809,6 @@ export default function App() {
             machineQrMappings={effectiveMachineQrMappings}
             onAssignFault={async (faultId, opName) => {
               await assignFaultByAdmin(faultId, opName, currentOperator.name);
-              const targetFault = faults.find((f) => f.id === faultId);
-              if (opName && targetFault && pushSettings.enabled && sheetsWebhookUrl) {
-                void triggerAssignmentPushViaWebhook(sheetsWebhookUrl, targetFault, opName).catch(
-                  () => {},
-                );
-              }
               showToast(
                 'success',
                 opName

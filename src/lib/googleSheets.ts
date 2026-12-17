@@ -373,21 +373,103 @@ function readFsStr(fields, keys) {
   return '';
 }
 
+function getPacificDateKey_() {
+  return Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyy-MM-dd');
+}
+
+function trackAppsScriptQuota_(readsDelta, errText) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var today = getPacificDateKey_();
+    var savedDate = props.getProperty('QUOTA_DATE') || '';
+    var reads = 0;
+    var runs = 0;
+    if (savedDate === today) {
+      reads = Number(props.getProperty('QUOTA_READS') || '0') || 0;
+      runs = Number(props.getProperty('QUOTA_RUNS') || '0') || 0;
+    } else {
+      props.deleteProperty('QUOTA_LAST_ERROR');
+      props.deleteProperty('QUOTA_LAST_ERROR_AT');
+    }
+    reads += Math.max(0, Number(readsDelta || 0));
+    runs += 1;
+    var updates = {
+      QUOTA_DATE: today,
+      QUOTA_READS: String(reads),
+      QUOTA_RUNS: String(runs),
+      QUOTA_LAST_RUN_AT: new Date().toISOString()
+    };
+    if (errText) {
+      updates.QUOTA_LAST_ERROR = String(errText).slice(0, 180);
+      updates.QUOTA_LAST_ERROR_AT = new Date().toISOString();
+    } else {
+      props.deleteProperty('QUOTA_LAST_ERROR');
+      props.deleteProperty('QUOTA_LAST_ERROR_AT');
+    }
+    props.setProperties(updates, false);
+  } catch (e) {}
+}
+
+function getAppsScriptQuotaSummary_() {
+  var props = PropertiesService.getScriptProperties();
+  var today = getPacificDateKey_();
+  var sameDay = (props.getProperty('QUOTA_DATE') || '') === today;
+  var triggerActive = false;
+  try {
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'checkNewFaultsAndPush') {
+        triggerActive = true;
+        break;
+      }
+    }
+  } catch (e) {}
+  return {
+    date: today,
+    reads: sameDay ? (Number(props.getProperty('QUOTA_READS') || '0') || 0) : 0,
+    runs: sameDay ? (Number(props.getProperty('QUOTA_RUNS') || '0') || 0) : 0,
+    lastRunAt: sameDay ? (props.getProperty('QUOTA_LAST_RUN_AT') || null) : null,
+    lastError: sameDay ? (props.getProperty('QUOTA_LAST_ERROR') || null) : null,
+    lastErrorAt: sameDay ? (props.getProperty('QUOTA_LAST_ERROR_AT') || null) : null,
+    intervalMin: 1,
+    triggerActive: triggerActive
+  };
+}
+
 function checkNewFaultsAndPush() {
   var sa = getServiceAccountConfig();
   if (!sa) return;
   var projectId = sa.projectId || FIREBASE_PROJECT_ID;
   var accessToken = getFirebaseAccessToken();
-  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents/arizalar?pageSize=100';
+  // Ultra quota-safe + fast: read only the 5 newest faults (max 5 reads/min = 7,200/day out of 50,000 free cap)
+  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents:runQuery';
   var res = UrlFetchApp.fetch(url, {
-    method: 'get',
+    method: 'post',
+    contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'arizalar' }],
+        orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
+        limit: 5
+      }
+    }),
     muteHttpExceptions: true
   });
-  if (res.getResponseCode() !== 200) return;
+  var code = res.getResponseCode();
+  if (code !== 200) {
+    trackAppsScriptQuota_(0, 'HTTP ' + code + ' ' + String(res.getContentText() || '').slice(0, 120));
+    return;
+  }
 
-  var json = JSON.parse(res.getContentText() || '{}');
-  var docs = Array.isArray(json.documents) ? json.documents : [];
+  var rows = JSON.parse(res.getContentText() || '[]');
+  var docs = [];
+  if (Array.isArray(rows)) {
+    for (var r = 0; r < rows.length; r++) {
+      if (rows[r] && rows[r].document) docs.push(rows[r].document);
+    }
+  }
+  trackAppsScriptQuota_(Math.max(1, docs.length), '');
 
   var props = PropertiesService.getScriptProperties();
   var initialized = props.getProperty('NOTIFIED_INITIALIZED') === '1';
@@ -453,7 +535,7 @@ function kurulumBildirimTetikleyici() {
     .everyMinutes(1)
     .create();
   checkNewFaultsAndPush();
-  Logger.log('1 dakikalik kapali-ekran ariza bildirim tetikleyicisi kuruldu.');
+  Logger.log('1 dakikalik kota-dostu (max 5 kayit) kapali-ekran ariza bildirim tetikleyicisi kuruldu.');
 }
 
 function doGet(e) {
@@ -467,7 +549,8 @@ function doGet(e) {
         sheet: sheet.getName(),
         nextRow: findNextEmptyRow(sheet),
         pushConfigured: pushConfigured,
-        tokensCount: tokensCount
+        tokensCount: tokensCount,
+        quota: getAppsScriptQuotaSummary_()
       })
     ).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
@@ -508,38 +591,11 @@ function doPost(e) {
       return ContentService.createTextOutput(JSON.stringify(resNew)).setMimeType(ContentService.MimeType.JSON);
     }
 
-    if (action === 'notify_assignment') {
-      var targetName = normTr(data.targetOperatorName || '');
-      var opTokens = readAllTokenRecords().filter(function(r) {
-        return normTr(r.operatorName) === targetName;
-      });
-      var resAssign = sendFcmPushToRecords(
-        opTokens,
-        data.title || ('🔧 GÖREV ATANDI • ' + (data.machine || 'Makine')),
-        data.body || 'Size yeni arıza atandı. QR okutarak başlayın.',
-        { faultId: data.faultId || '', tag: 'atama-' + (data.faultId || 'yeni') }
-      );
-      return ContentService.createTextOutput(JSON.stringify(resAssign)).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    if (action === 'notify_team_chat') {
-      var msgId = String(data.messageId || '').trim();
-      if (msgId && !claimChatNotificationOnce(msgId)) {
-        return ContentService.createTextOutput(
-          JSON.stringify({ ok: true, skipped: true, sent: 0 })
-        ).setMimeType(ContentService.MimeType.JSON);
-      }
-      var senderNorm = normTr(data.senderName || '');
-      var chatTargets = readAllTokenRecords().filter(function(r) {
-        return !senderNorm || normTr(r.operatorName) !== senderNorm;
-      });
-      var resChat = sendFcmPushToRecords(
-        chatTargets,
-        data.title || '💬 Ekip Sohbeti • Yeni Mesaj',
-        data.body || 'Ekip sohbetinde yeni mesaj var.',
-        { faultId: '', tag: 'ekip-sohbeti', type: 'team_chat', tab: 'chat' }
-      );
-      return ContentService.createTextOutput(JSON.stringify(resChat)).setMimeType(ContentService.MimeType.JSON);
+    if (action === 'notify_assignment' || action === 'notify_team_chat') {
+      // Yalnızca yeni arıza bildirimleri aktif; görev atama ve sohbet push bildirimleri kapalı.
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: true, skipped: true, disabled: true, sent: 0 })
+      ).setMimeType(ContentService.MimeType.JSON);
     }
 
     if (action === 'test_push') {
