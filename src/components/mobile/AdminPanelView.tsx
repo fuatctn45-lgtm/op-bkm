@@ -97,6 +97,7 @@ interface AdminPanelViewProps {
   }) => Promise<void>;
   onDeleteMachineQrMapping: (id: string) => Promise<void>;
   onBulkImportMachineQr: (rawText: string) => Promise<number>;
+  onRefreshEtiketQrs?: () => Promise<void>;
   onDeleteMessage: (msgId: string) => Promise<void>;
   onDeleteAllMessages: () => Promise<void>;
   onSyncVeriSheet: () => Promise<void>;
@@ -301,6 +302,7 @@ export function AdminPanelView({
   onSaveMachineQrMapping,
   onDeleteMachineQrMapping,
   onBulkImportMachineQr,
+  onRefreshEtiketQrs,
   onDeleteMessage,
   onDeleteAllMessages,
   onSyncVeriSheet,
@@ -348,6 +350,7 @@ export function AdminPanelView({
   } | null>(null);
 
   const [qrSearchQuery, setQrSearchQuery] = useState('');
+  const [refreshingEtiket, setRefreshingEtiket] = useState(false);
 
   const mergedQrMappings = useMemo(
     () => mergeMachineQrMappings(machineQrMappings),
@@ -371,23 +374,22 @@ export function AdminPanelView({
 
   const knownMachines = useMemo(() => {
     const map = new Map<string, { machine: string; costCenter: string }>();
-    for (const f of faults) {
-      if (f.machine) map.set(f.machine.trim().toLocaleUpperCase('tr-TR'), { machine: f.machine.trim(), costCenter: f.costCenter.trim() });
-    }
-    for (const a of archivedFaults) {
-      if (a.machine) {
-        const k = a.machine.trim().toLocaleUpperCase('tr-TR');
-        if (!map.has(k)) map.set(k, { machine: a.machine.trim(), costCenter: a.costCenter.trim() });
+    const add = (machine?: string, costCenter?: string) => {
+      const cleanM = (machine || '').trim();
+      const cleanC = (costCenter || '').trim();
+      if (!cleanM) return;
+      const key = cleanM.toLocaleUpperCase('tr-TR');
+      const existing = map.get(key);
+      if (!existing || (!existing.costCenter && cleanC)) {
+        map.set(key, { machine: cleanM, costCenter: cleanC });
       }
-    }
-    for (const m of referenceLists.machines) {
-      if (m.machine) {
-        const k = m.machine.trim().toLocaleUpperCase('tr-TR');
-        if (!map.has(k)) map.set(k, { machine: m.machine.trim(), costCenter: m.costCenter.trim() });
-      }
-    }
+    };
+    for (const q of mergedQrMappings) add(q.machine, q.costCenter);
+    for (const m of referenceLists.machines) add(m.machine, m.costCenter);
+    for (const f of faults) add(f.machine, f.costCenter);
+    for (const a of archivedFaults) add(a.machine, a.costCenter);
     return Array.from(map.values()).sort((a, b) => a.machine.localeCompare(b.machine, 'tr'));
-  }, [faults, archivedFaults, referenceLists.machines]);
+  }, [mergedQrMappings, referenceLists.machines, faults, archivedFaults]);
 
   // New Operator Form
   const [opName, setOpName] = useState('');
@@ -2878,18 +2880,39 @@ export function AdminPanelView({
 
           {/* Registered Machine QR List */}
           <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-white">Kayıtlı Makine QR Etiketleri</h3>
                 <p className="text-[11px] text-zinc-400">
                   Operatör bu makineyi açtığında yalnızca aşağıdaki QR etiketi kabul edilir.
                 </p>
               </div>
-              <span className="shrink-0 font-mono text-xs tabular-nums text-[#22D3EE]">
-                {qrSearchQuery.trim()
-                  ? `${filteredQrMappings.length} / ${mergedQrMappings.length} makine`
-                  : `${mergedQrMappings.length} makine`}
-              </span>
+              <div className="flex items-center gap-2">
+                {onRefreshEtiketQrs && (
+                  <button
+                    type="button"
+                    disabled={refreshingEtiket}
+                    onClick={async () => {
+                      setRefreshingEtiket(true);
+                      try {
+                        await onRefreshEtiketQrs();
+                      } finally {
+                        setRefreshingEtiket(false);
+                      }
+                    }}
+                    title="ETİKET tablosundan canlı verileri yeniden çek"
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#22D3EE]/30 bg-[#22D3EE]/10 px-2.5 text-xs font-semibold text-[#22D3EE] hover:bg-[#22D3EE]/20 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${refreshingEtiket ? 'animate-spin' : ''}`} />
+                    <span className="hidden sm:inline">Tablodan Yenile</span>
+                  </button>
+                )}
+                <span className="shrink-0 font-mono text-xs tabular-nums text-[#22D3EE]">
+                  {qrSearchQuery.trim()
+                    ? `${filteredQrMappings.length} / ${mergedQrMappings.length} makine`
+                    : `${mergedQrMappings.length} makine`}
+                </span>
+              </div>
             </div>
 
             <div className="relative">

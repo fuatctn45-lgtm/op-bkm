@@ -38,6 +38,7 @@ import type {
   WaitingLogEntry,
 } from '../types/app';
 import { db, handleFirestoreError, hashPin, OperationType } from './firebase';
+import { DEFAULT_ETIKET_QR_CATALOG } from '../data/defaultEtiketCatalog';
 import {
   buildArizaGirisRow,
   DEFAULT_SPREADSHEET_ID,
@@ -370,15 +371,20 @@ export function makeMachineQrDocId(machine: string): string {
 export function extractQrToken(rawQr: string): string {
   const trimmed = rawQr.trim();
   if (!trimmed) return '';
-  const rowMatch = trimmed.match(/(?:[&#?]|^)row=([^&#\s]+)/i);
-  if (rowMatch?.[1]) {
-    try {
-      return normalizeQrToken(decodeURIComponent(rowMatch[1]));
-    } catch {
-      return normalizeQrToken(rowMatch[1]);
-    }
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
   }
-  return normalizeQrToken(trimmed);
+  const rowMatch = decoded.match(/(?:[&#?]|^)row=([^&#\s]+)/i);
+  if (rowMatch?.[1]) {
+    return rowMatch[1]
+      .trim()
+      .replace(/[.,;!?]+$/g, '')
+      .toUpperCase();
+  }
+  return normalizeQrToken(decoded);
 }
 
 export function isFactoryAppSheetQr(rawQr: string): boolean {
@@ -387,57 +393,108 @@ export function isFactoryAppSheetQr(rawQr: string): boolean {
   return lower.includes(FACTORY_APPSHEET_APP_ID) || /[&#?]row=[^&#\s]+/i.test(lower);
 }
 
+const TR_CHAR_FOLD_MAP: Record<string, string> = {
+  İ: 'I',
+  I: 'I',
+  ı: 'I',
+  i: 'I',
+  Ş: 'S',
+  ş: 'S',
+  Ğ: 'G',
+  ğ: 'G',
+  Ü: 'U',
+  ü: 'U',
+  Ö: 'O',
+  ö: 'O',
+  Ç: 'C',
+  ç: 'C',
+};
+
+function foldTurkishAsciiUpper(value: string): string {
+  return value
+    .trim()
+    .split('')
+    .map((ch) => TR_CHAR_FOLD_MAP[ch] ?? ch)
+    .join('')
+    .toUpperCase();
+}
+
 export function normalizeMachineNameKey(value: string): string {
-  return normalizeQrToken(value)
+  return foldTurkishAsciiUpper(value)
     .replace(/\s*\(\s*/g, '(')
     .replace(/\s*\)\s*/g, ')')
+    .replace(/\s*[-/]\s*/g, '-')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function normalizeQrTokenStrict(value: string): string {
+  return foldTurkishAsciiUpper(value).replace(/\s+/g, ' ').trim();
 }
 
 export function mergeMachineQrMappings(
   firestoreMappings: MachineQrMapping[],
   sheetMappings: MachineQrMapping[] = [],
 ): MachineQrMapping[] {
-  const combined = [...firestoreMappings, ...sheetMappings];
-  const authoritative = combined.filter((item) => item.id.startsWith('etiket-'));
+  // Always guarantee all 242+ official factory machines from DEFAULT_ETIKET_QR_CATALOG / sheet
+  const baseSheet = sheetMappings.length > 0 ? sheetMappings : DEFAULT_ETIKET_QR_CATALOG;
+  const combined = [...firestoreMappings, ...baseSheet];
+
+  // Tier 1: Official ETİKET (batkod) rows with real AppSheet row IDs — single source of truth
+  const officialBatkod = combined.filter(
+    (item) => item.id.startsWith('etiket-') && !item.id.startsWith('etiket-lst-'),
+  );
+  // Tier 2: Manual Firestore pairings (mqr-*)
   const manual = combined.filter((item) => !item.id.startsWith('etiket-'));
+  // Tier 3: MAKİNE LİSTESİ fallback entries (etiket-lst-*) for machines not yet in batkod
+  const listFallbacks = combined.filter((item) => item.id.startsWith('etiket-lst-'));
 
-  const sheetTokens = new Set<string>();
-  const sheetMachines = new Set<string>();
-  for (const item of authoritative) {
-    const tok = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
+  const registry = new Map<string, MachineQrMapping>();
+  const officialTokens = new Set<string>();
+  const officialMachines = new Set<string>();
+
+  // 1. Official ETİKET (batkod) entries always win and preserve multiple stickers per machine
+  for (const item of officialBatkod) {
+    registry.set(item.id, item);
+    const tok = normalizeQrTokenStrict(item.qrToken || extractQrToken(item.qrCode));
     const mKey = normalizeMachineNameKey(item.machine);
-    if (tok) sheetTokens.add(tok);
-    if (mKey) sheetMachines.add(mKey);
+    if (tok) officialTokens.add(tok);
+    if (mKey) officialMachines.add(mKey);
   }
 
-  const byMachine = new Map<string, MachineQrMapping>();
+  // 2. Manual Firestore pairings only when neither machine nor QR token conflicts with official batkod
+  const coveredMachines = new Set<string>(officialMachines);
+  const coveredTokens = new Set<string>(officialTokens);
 
-  // 1. Built-in fallback only when not covered by official ETİKET sheet
-  for (const item of BUILTIN_MACHINE_QR_MAPPINGS) {
-    const tok = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
-    const mKey = normalizeMachineNameKey(item.machine);
-    if (!mKey || sheetMachines.has(mKey) || (tok && sheetTokens.has(tok))) continue;
-    byMachine.set(mKey, item);
-  }
-
-  // 2. Manual Firestore pairings only when neither machine nor QR token conflicts with official ETİKET sheet
   for (const item of manual) {
-    const tok = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
+    const tok = normalizeQrTokenStrict(item.qrToken || extractQrToken(item.qrCode));
     const mKey = normalizeMachineNameKey(item.machine);
     if (!mKey) continue;
-    if (sheetMachines.has(mKey) || (tok && sheetTokens.has(tok))) continue;
-    byMachine.set(mKey, item);
+    if (officialMachines.has(mKey) || (tok && officialTokens.has(tok))) continue;
+    registry.set(item.id, item);
+    coveredMachines.add(mKey);
+    if (tok) coveredTokens.add(tok);
   }
 
-  // 3. Official ETİKET (batkod) Google Sheet mappings always win as single source of truth
-  for (const item of authoritative) {
+  // 3. Built-in fallbacks when not covered
+  for (const item of BUILTIN_MACHINE_QR_MAPPINGS) {
+    const tok = normalizeQrTokenStrict(item.qrToken || extractQrToken(item.qrCode));
     const mKey = normalizeMachineNameKey(item.machine);
-    if (mKey) byMachine.set(mKey, item);
+    if (!mKey || coveredMachines.has(mKey) || (tok && coveredTokens.has(tok))) continue;
+    registry.set(item.id, item);
+    coveredMachines.add(mKey);
+    if (tok) coveredTokens.add(tok);
   }
 
-  return Array.from(byMachine.values()).sort((a, b) =>
+  // 4. MAKİNE LİSTESİ entries for machines not yet in batkod or manually paired
+  for (const item of listFallbacks) {
+    const mKey = normalizeMachineNameKey(item.machine);
+    if (!mKey || coveredMachines.has(mKey)) continue;
+    registry.set(item.id, item);
+    coveredMachines.add(mKey);
+  }
+
+  return Array.from(registry.values()).sort((a, b) =>
     a.machine.localeCompare(b.machine, 'tr'),
   );
 }
@@ -454,24 +511,35 @@ export function matchesMachineQr(
   machine: string,
   costCenter: string,
 ): boolean {
-  const scanned = normalizeQrToken(scannedText);
+  const scanned = normalizeQrTokenStrict(scannedText);
   if (!scanned) return false;
-  const normMachine = normalizeQrToken(machine);
+  const normMachine = normalizeQrTokenStrict(machine);
   const normMachineCompact = normalizeMachineNameKey(machine);
   const scannedCompact = normalizeMachineNameKey(scannedText);
-  const normCost = normalizeQrToken(costCenter);
-  const expected = normalizeQrToken(buildExpectedQrCode(machine, costCenter));
+  const normCost = normalizeQrTokenStrict(costCenter);
+  const expected = normalizeMachineNameKey(buildExpectedQrCode(machine, costCenter));
 
-  if (scanned === expected) return true;
+  if (scannedCompact === expected) return true;
   if (normMachine && scanned === normMachine) return true;
   if (normMachineCompact && scannedCompact === normMachineCompact) return true;
   if (normCost && normCost.length >= 4 && scanned === normCost) return true;
-  if (normMachine && scanned.includes(normMachine)) return true;
-  if (normMachineCompact && scannedCompact.includes(normMachineCompact)) return true;
+
+  // Match KÜÇÜ ETİKET format: "<MACHINE NAME>-<COST_CENTER_CODE>" (e.g. "MONTAJ IST 1-500 KG PERGEL VINC-351430-1")
+  // Enforce boundary after machine name so "...-1" never falsely matches "...-13"
+  if (normMachineCompact && scannedCompact.startsWith(normMachineCompact)) {
+    const tail = scannedCompact.slice(normMachineCompact.length);
+    if (!tail || /^[- ]\d{4,}/.test(tail)) {
+      return true;
+    }
+  }
 
   // Match costCenter code prefix (e.g. 351321-4 inside 22-351321-AL TALASLI İMALAT)
   const numericCost = normCost.match(/\d{5,}(?:-\d+)?/)?.[0];
-  if (numericCost && scanned.includes(numericCost) && (!normMachine || scanned.includes(normMachine.split(' ')[0]))) {
+  if (
+    numericCost &&
+    scanned.includes(numericCost) &&
+    (!normMachineCompact || scannedCompact.includes(normMachineCompact.split(' ')[0]))
+  ) {
     return true;
   }
   return false;
@@ -490,17 +558,20 @@ export function evaluateMachineQrScan(
   firestoreMappings: MachineQrMapping[] = [],
 ): MachineQrScanEvaluation {
   const merged = mergeMachineQrMappings(firestoreMappings);
-  const scannedNorm = normalizeQrToken(scannedText);
-  const scannedToken = extractQrToken(scannedText);
+  const scannedNorm = normalizeQrTokenStrict(scannedText);
+  const scannedCompact = normalizeMachineNameKey(scannedText);
+  const scannedToken = normalizeQrTokenStrict(extractQrToken(scannedText));
   const targetMachineKey = normalizeMachineNameKey(machine);
 
-  // Check if any mapping matches both the scanned QR AND the target machine first
+  // Check if any mapping matches the scanned QR code / token
   const matchingOwners = merged.filter((item) => {
-    const itemToken = normalizeQrToken(item.qrToken || extractQrToken(item.qrCode));
-    const itemCode = normalizeQrToken(item.qrCode);
+    const itemToken = normalizeQrTokenStrict(item.qrToken || extractQrToken(item.qrCode));
+    const itemCode = normalizeQrTokenStrict(item.qrCode);
+    const itemCodeCompact = normalizeMachineNameKey(item.qrCode);
     return (
       (scannedToken && itemToken === scannedToken) ||
-      (scannedNorm && itemCode === scannedNorm)
+      (scannedNorm && itemCode === scannedNorm) ||
+      (scannedCompact && itemCodeCompact === scannedCompact)
     );
   });
 
@@ -518,8 +589,12 @@ export function evaluateMachineQrScan(
     return { status: 'matched', matchedVia: 'label' };
   }
 
+  // Only treat as hard mismatch if target machine has an official batkod or manual QR mapping
+  // (if it only has a MAKİNE LİSTESİ placeholder, allow pairing a newly scanned AppSheet sticker)
   const targetMapping = merged.find(
-    (item) => normalizeMachineNameKey(item.machine) === targetMachineKey,
+    (item) =>
+      normalizeMachineNameKey(item.machine) === targetMachineKey &&
+      !item.id.startsWith('etiket-lst-'),
   );
   if (targetMapping) {
     return {
@@ -3105,7 +3180,7 @@ export function subscribeFactoryMachines(
 export function subscribeMachineQrMappings(
   onData: (mappings: MachineQrMapping[]) => void,
 ) {
-  const q = query(collection(db, 'makineQrKodlari'), where('machine', '>=', ''), limit(400));
+  const q = query(collection(db, 'makineQrKodlari'), where('machine', '>=', ''), limit(600));
   return onSnapshot(
     q,
     (snapshot) => {

@@ -57,13 +57,14 @@ export function QrScannerModal({
 
   const expectedQr = buildExpectedQrCode(machine, costCenter);
 
-  const currentMapping = useMemo(() => {
+  const currentMappings = useMemo(() => {
     const merged = mergeMachineQrMappings(machineQrMappings);
     const targetKey = normalizeMachineNameKey(machine);
-    return merged.find(
+    return merged.filter(
       (item) => normalizeMachineNameKey(item.machine) === targetKey,
     );
   }, [machineQrMappings, machine]);
+  const currentMapping = currentMappings[0];
 
   const stopCamera = async () => {
     const instance = scannerRef.current;
@@ -190,6 +191,9 @@ export function QrScannerModal({
     }
   };
 
+  const handleCandidateCodeRef = useRef(handleCandidateCode);
+  handleCandidateCodeRef.current = handleCandidateCode;
+
   useEffect(() => {
     let cancelled = false;
 
@@ -212,7 +216,7 @@ export function QrScannerModal({
           },
           (decodedText) => {
             if (!cancelled) {
-              void handleCandidateCode(decodedText);
+              void handleCandidateCodeRef.current(decodedText);
             }
           },
           () => {
@@ -258,7 +262,7 @@ export function QrScannerModal({
             </h2>
             <p className="mt-0.5 font-mono text-xs text-zinc-400 break-all">
               {currentMapping
-                ? `Kayıtlı Fabrika QR: ${currentMapping.qrToken}`
+                ? `Kayıtlı Fabrika QR: ${currentMappings.map((m) => m.qrToken).join(' / ')}`
                 : `Etiket: ${expectedQr}`}
             </p>
           </div>

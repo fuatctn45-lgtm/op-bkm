@@ -2038,6 +2038,13 @@ export default function App() {
               );
               return count;
             }}
+            onRefreshEtiketQrs={async () => {
+              const list = await fetchLiveEtiketQrMappings();
+              if (list.length > 0) {
+                setEtiketQrMappings(list);
+                showToast('success', `${list.length} makine QR kodu güncellendi.`);
+              }
+            }}
             onDeleteMessage={async (msgId) => {
               await deleteTeamMessageByAdmin(msgId);
               showToast('success', 'Mesaj silindi.');

@@ -1,3 +1,4 @@
+import { DEFAULT_ETIKET_QR_CATALOG } from '../data/defaultEtiketCatalog';
 import { DOWNTIME_REASONS, FAULT_REASONS } from '../data/defaultPlan';
 import type {
   Discipline,
@@ -1058,10 +1059,10 @@ function cleanSheetCell(value: string | undefined): string {
 export function loadCachedEtiketQrMappings(): MachineQrMapping[] {
   try {
     const raw = localStorage.getItem(ETIKET_CACHE_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) return DEFAULT_ETIKET_QR_CATALOG;
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_ETIKET_QR_CATALOG;
+    const list = parsed.filter(
       (item): item is MachineQrMapping =>
         Boolean(
           item &&
@@ -1071,8 +1072,21 @@ export function loadCachedEtiketQrMappings(): MachineQrMapping[] {
             typeof (item as MachineQrMapping).qrToken === 'string',
         ),
     );
+    if (list.length < DEFAULT_ETIKET_QR_CATALOG.length) {
+      const mergedMap = new Map<string, MachineQrMapping>();
+      for (const item of DEFAULT_ETIKET_QR_CATALOG) mergedMap.set(item.id, item);
+      for (const item of list) mergedMap.set(item.id, item);
+      const combined = Array.from(mergedMap.values());
+      try {
+        localStorage.setItem(ETIKET_CACHE_STORAGE_KEY, JSON.stringify(combined));
+      } catch {
+        // Ignore storage quota
+      }
+      return combined;
+    }
+    return list;
   } catch {
-    return [];
+    return DEFAULT_ETIKET_QR_CATALOG;
   }
 }
 
@@ -1099,10 +1113,10 @@ export async function fetchLiveEtiketQrMappings(
       return idx >= 0 ? idx : fallbackIdx;
     };
 
-    const idCol = findCol(['ID', 'İD', 'ID'], 0);
-    const machineCol = findCol(['MAKİNE', 'MAKINE', 'TEZGAH'], 1);
-    const costCol = findCol(['MALİYET', 'MALIYET'], 2);
-    const urlCol = findCol(['URL', 'LINK', 'QR'], 3);
+    const idCol = findCol(['ID', 'İD', 'ID', 'NO'], 0);
+    const machineCol = findCol(['MAKİNE', 'MAKINE', 'TEZGAH', 'ADI'], 1);
+    const costCol = findCol(['MALİYET', 'MALIYET', 'MERKEZ', 'BÖLÜM', 'BOLUM'], 2);
+    const urlCol = findCol(['URL', 'LINK', 'QR', 'PRODUCT'], 3);
 
     const mappings: MachineQrMapping[] = [];
     const seenTokens = new Set<string>();
@@ -1122,7 +1136,7 @@ export async function fetchLiveEtiketQrMappings(
       seenTokens.add(qrToken);
 
       mappings.push({
-        id: `etiket-${qrToken.toLowerCase()}`,
+        id: `etiket-${tokenRaw.toLowerCase()}`,
         machine,
         costCenter,
         qrCode: rawUrl || `${FACTORY_APPSHEET_BASE_URL}${encodeURIComponent(tokenRaw)}`,
@@ -1132,12 +1146,16 @@ export async function fetchLiveEtiketQrMappings(
     }
 
     if (mappings.length > 0) {
+      const mergedMap = new Map<string, MachineQrMapping>();
+      for (const item of DEFAULT_ETIKET_QR_CATALOG) mergedMap.set(item.id, item);
+      for (const item of mappings) mergedMap.set(item.id, item);
+      const combined = Array.from(mergedMap.values());
       try {
-        localStorage.setItem(ETIKET_CACHE_STORAGE_KEY, JSON.stringify(mappings));
+        localStorage.setItem(ETIKET_CACHE_STORAGE_KEY, JSON.stringify(combined));
       } catch {
         // Ignore storage quota errors
       }
-      return mappings;
+      return combined;
     }
 
     return loadCachedEtiketQrMappings();
