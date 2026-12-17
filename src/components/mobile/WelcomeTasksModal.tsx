@@ -134,9 +134,17 @@ export function WelcomeTasksModal({
                       {isPaused ? 'DURAKLATILDI' : 'BEKLİYOR'}
                     </span>
                   </div>
-                  {(fault.costCenter || fault.jobType) && (
+                  {(fault.costCenter || fault.jobType || fault.assignedByAdmin) && (
                     <div className="mt-1 truncate font-mono text-[11px] text-zinc-400">
-                      {[fault.jobType, fault.costCenter].filter(Boolean).join(' · ')}
+                      {[
+                        fault.jobType,
+                        fault.costCenter,
+                        fault.assignedByAdmin
+                          ? `Atayan: ${formatShortOperatorName(fault.assignedByAdmin)}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </div>
                   )}
                   {fault.description && (

@@ -823,13 +823,18 @@ export default function App() {
     if (welcomeCheckedForOpRef.current === currentOperator.id) return;
     welcomeCheckedForOpRef.current = currentOperator.id;
 
-    const assignedWaiting = faults.filter(
-      (f) =>
-        (f.status === 'Açık' && sameOperatorName(f.assignedTo, currentOperator.name)) ||
-        (f.status === 'Duraklatıldı' &&
-          (sameOperatorName(f.assignedTo, currentOperator.name) ||
-            f.helpers.some((h) => sameOperatorName(h, currentOperator.name)))),
-    );
+    const assignedWaiting = faults.filter((f) => {
+      if (f.status === 'Kapandı' || f.status === 'Müdahalede') return false;
+      if (sameOperatorName(f.preAssignedTo, currentOperator.name)) return true;
+      if (
+        f.status === 'Duraklatıldı' &&
+        (sameOperatorName(f.assignedTo, currentOperator.name) ||
+          f.helpers.some((h) => sameOperatorName(h, currentOperator.name)))
+      ) {
+        return true;
+      }
+      return false;
+    });
 
     if (assignedWaiting.length > 0) {
       setWelcomeAssignedTasks(assignedWaiting);
@@ -857,6 +862,8 @@ export default function App() {
     if (liveVeri && liveVeri.source === 'sheets') {
       setReferenceLists(liveVeri);
     }
+    welcomeCheckedForOpRef.current = null;
+    setWelcomeAssignedTasks(null);
     setSecondQrUnlockedFaultId(null);
     setSelectedActiveFaultId(null);
     setQrScanIntent(null);
