@@ -690,8 +690,13 @@ export default function App() {
       setIncomingFaultBanner(relevant);
       playFaultAlertTone();
       vibrateFaultAlert();
-      const msg = formatNewFaultPushMessage(relevant);
-      void showLocalFaultNotification(msg.title, msg.body, `ariza-${relevant.id}`);
+      // If sheetsWebhookUrl is present, triggerNewFaultPushViaWebhook already dispatches
+      // the official FCM push with the gear icon to all relevant operators' devices.
+      // Only fall back to local notification if FCM webhook is NOT configured AND document is hidden.
+      if (!sheetsWebhookUrl.trim() && document.visibilityState !== 'visible') {
+        const msg = formatNewFaultPushMessage(relevant);
+        void showLocalFaultNotification(msg.title, msg.body, `ariza-${relevant.id}`);
+      }
     }
   }, [faults, currentOperator, isAdmin, pushSettings.enabled, sheetsWebhookUrl]);
 
@@ -741,17 +746,16 @@ export default function App() {
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     let active = true;
-    void subscribeForegroundPushMessages(({ title, body, faultId, type, tab }) => {
+    void subscribeForegroundPushMessages(({ title, body, type, tab }) => {
       if (!active) return;
       if (type === 'team_chat' || tab === 'chat') {
         // Foreground team chat message: the live Firestore snapshot listener already handles
-        // audio chime, banner, and unread badge. Never show duplicate local notification here!
+        // audio chime, banner, and unread badge.
         return;
       }
       playFaultAlertTone();
       vibrateFaultAlert();
       showToast('success', `${title}${body ? ` — ${body}` : ''}`);
-      void showLocalFaultNotification(title, body, faultId ? `fcm-${faultId}` : 'fcm-live');
     }).then((unsub) => {
       if (active) {
         cleanup = unsub;
