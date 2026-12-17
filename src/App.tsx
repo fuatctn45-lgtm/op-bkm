@@ -33,6 +33,7 @@ import { LoginPinScreen } from './components/mobile/LoginPinScreen';
 import { MachineChangeModal, type MachineOption } from './components/mobile/MachineChangeModal';
 import { QrScannerModal } from './components/mobile/QrScannerModal';
 import { TeamChatView } from './components/mobile/TeamChatView';
+import { WelcomeTasksModal } from './components/mobile/WelcomeTasksModal';
 import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
 import { hashPin, testFirestoreConnection } from './lib/firebase';
 import {
@@ -272,6 +273,9 @@ export default function App() {
   const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const messagesBootstrappedRef = useRef(false);
+  const [faultsLoaded, setFaultsLoaded] = useState(false);
+  const [welcomeAssignedTasks, setWelcomeAssignedTasks] = useState<FaultRecord[] | null>(null);
+  const welcomeCheckedForOpRef = useRef<string | null>(null);
   const seenFaultIdsRef = useRef<Set<string>>(new Set());
   const faultsBootstrappedRef = useRef(false);
   const [pushSettings, setPushSettings] = useState<PushNotificationSettings>({
@@ -449,10 +453,12 @@ export default function App() {
           faultsBootstrappedRef.current = true;
         }
         setFaults(list);
+        setFaultsLoaded(true);
         setLastUpdatedAt(new Date());
       },
       (err) => {
         faultsBootstrappedRef.current = true;
+        setFaultsLoaded(true);
         showToast('error', `Arızalar yüklenemedi: ${err.message}`);
       },
     );
@@ -811,12 +817,33 @@ export default function App() {
     }
   }, [activeFaultForCurrentOp, secondQrUnlockedFaultId]);
 
+  // Startup / PIN login check: show 10s welcome alert only if operator has waiting assigned tasks
+  useEffect(() => {
+    if (!currentOperator || !faultsLoaded) return;
+    if (welcomeCheckedForOpRef.current === currentOperator.id) return;
+    welcomeCheckedForOpRef.current = currentOperator.id;
+
+    const assignedWaiting = faults.filter(
+      (f) =>
+        (f.status === 'Açık' && sameOperatorName(f.assignedTo, currentOperator.name)) ||
+        (f.status === 'Duraklatıldı' &&
+          (sameOperatorName(f.assignedTo, currentOperator.name) ||
+            f.helpers.some((h) => sameOperatorName(h, currentOperator.name)))),
+    );
+
+    if (assignedWaiting.length > 0) {
+      setWelcomeAssignedTasks(assignedWaiting);
+    }
+  }, [currentOperator?.id, currentOperator?.name, faultsLoaded, faults]);
+
   const handleOperatorSwitch = () => {
     try {
       localStorage.removeItem(SAVED_OPERATOR_KEY);
     } catch {
       // Ignore storage errors
     }
+    welcomeCheckedForOpRef.current = null;
+    setWelcomeAssignedTasks(null);
     setSecondQrUnlockedFaultId(null);
     setSelectedActiveFaultId(null);
     setQrScanIntent(null);
@@ -2280,6 +2307,19 @@ export default function App() {
             }
           }}
           onClose={() => setMachineChangeTargetFault(null)}
+        />
+      )}
+
+      {welcomeAssignedTasks && welcomeAssignedTasks.length > 0 && currentOperator && (
+        <WelcomeTasksModal
+          operator={currentOperator}
+          tasks={welcomeAssignedTasks}
+          durationSeconds={10}
+          onGoToTasks={() => {
+            setWelcomeAssignedTasks(null);
+            setActiveTab('faults');
+          }}
+          onClose={() => setWelcomeAssignedTasks(null)}
         />
       )}
 
