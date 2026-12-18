@@ -159,6 +159,67 @@ function isSameLocalDay(date: Date | null | undefined, ref: Date): boolean {
   );
 }
 
+type ShiftBucketKey = 'v1' | 'v2' | 'v3';
+type PerfDayFilter = 'today' | 'yesterday' | 'all';
+
+const SHIFT_BUCKETS: {
+  key: ShiftBucketKey;
+  shortLabel: string;
+  label: string;
+  hours: string;
+  accentText: string;
+  activeBorder: string;
+}[] = [
+  {
+    key: 'v1',
+    shortLabel: '1. Vardiya',
+    label: '1. Vardiya (Gece)',
+    hours: '00:00 – 08:00',
+    accentText: 'text-indigo-300',
+    activeBorder: 'border-indigo-400/60 bg-indigo-500/15',
+  },
+  {
+    key: 'v2',
+    shortLabel: '2. Vardiya',
+    label: '2. Vardiya (Gündüz)',
+    hours: '08:00 – 16:00',
+    accentText: 'text-[#22D3EE]',
+    activeBorder: 'border-[#22D3EE]/60 bg-[#22D3EE]/12',
+  },
+  {
+    key: 'v3',
+    shortLabel: '3. Vardiya',
+    label: '3. Vardiya (Akşam)',
+    hours: '16:00 – 00:00',
+    accentText: 'text-amber-300',
+    activeBorder: 'border-amber-400/60 bg-amber-500/15',
+  },
+];
+
+function resolveShiftFromDate(date: Date): ShiftBucketKey {
+  const h = date.getHours();
+  if (h < 8) return 'v1';
+  if (h < 16) return 'v2';
+  return 'v3';
+}
+
+function resolvePerformanceLogShift(log: PerformanceLogRecord): ShiftBucketKey {
+  if (log.createdAt && !Number.isNaN(log.createdAt.getTime())) {
+    const midMs = log.createdAt.getTime() - (Math.max(0, log.minutes) * 60_000) / 2;
+    return resolveShiftFromDate(new Date(midMs));
+  }
+  const raw = (log.shift || '').toUpperCase();
+  if (raw.includes('2.VARD') || raw.includes('08:00')) return 'v2';
+  if (raw.includes('3.VARD') || raw.includes('16:00')) return 'v3';
+  return 'v1';
+}
+
+function getShiftShortLabel(key: ShiftBucketKey): string {
+  if (key === 'v1') return '1. Vrd (00-08)';
+  if (key === 'v2') return '2. Vrd (08-16)';
+  return '3. Vrd (16-00)';
+}
+
 function shortDisciplineLabel(discipline: Discipline): string {
   if (discipline === 'Mekanik') return 'Mek';
   if (discipline === 'Elektrik') return 'Elk';
@@ -335,6 +396,8 @@ export function AdminPanelView({
   const [confirmClearAllMessages, setConfirmClearAllMessages] = useState(false);
   const [clearingAllMessages, setClearingAllMessages] = useState(false);
   const [hasQuotaAlert, setHasQuotaAlert] = useState(false);
+  const [perfDayFilter, setPerfDayFilter] = useState<PerfDayFilter>('today');
+  const [perfShiftFilter, setPerfShiftFilter] = useState<'all' | ShiftBucketKey>('all');
 
   useEffect(() => {
     return subscribeClientQuotaStats((stats) => {
@@ -468,30 +531,171 @@ export function AdminPanelView({
 
   const excludedLogCount = performanceLogs.length - filteredPerformanceLogs.length;
 
+  const dayFilteredPerformanceLogs = useMemo(() => {
+    if (perfDayFilter === 'all') return filteredPerformanceLogs;
+    const now = new Date();
+    const targetDay = new Date(now);
+    if (perfDayFilter === 'yesterday') {
+      targetDay.setDate(targetDay.getDate() - 1);
+    }
+    return filteredPerformanceLogs.filter((log) => isSameLocalDay(log.createdAt, targetDay));
+  }, [filteredPerformanceLogs, perfDayFilter]);
+
+  const liveActiveShiftMinutes = useMemo(() => {
+    const map = new Map<string, { name: string; minutes: number; shift: ShiftBucketKey }>();
+    if (perfDayFilter !== 'today') return map;
+    const now = new Date();
+    const nowMs = now.getTime();
+    const currentShift = resolveShiftFromDate(now);
+
+    const addLive = (opName: string | null | undefined, since: Date | null | undefined) => {
+      if (!opName || !since || Number.isNaN(since.getTime())) return;
+      const mins = Math.max(0, Math.round((nowMs - since.getTime()) / 60_000));
+      if (mins <= 0) return;
+      const key = normalizeOperatorName(opName);
+      const prev = map.get(key);
+      if (prev) {
+        prev.minutes += mins;
+      } else {
+        map.set(key, { name: opName, minutes: mins, shift: currentShift });
+      }
+    };
+
+    for (const f of faults) {
+      if (f.status !== 'Müdahalede' || f.breakPausedAt) continue;
+      addLive(f.assignedTo, f.activeStartedAt ?? f.startedAt);
+      for (const helper of f.helpers) {
+        const joinedIso = f.helperJoinedAt?.[helper];
+        if (joinedIso) {
+          addLive(helper, new Date(joinedIso));
+        }
+      }
+    }
+    return map;
+  }, [faults, perfDayFilter]);
+
   const operatorSummary = useMemo(() => {
-    const map = new Map<
-      string,
-      { name: string; totalMinutes: number; primaryMinutes: number; helperMinutes: number; count: number }
-    >();
-    for (const log of filteredPerformanceLogs) {
-      const existing = map.get(log.operator) ?? {
-        name: log.operator,
-        totalMinutes: 0,
-        primaryMinutes: 0,
-        helperMinutes: 0,
-        count: 0,
-      };
+    type SummaryRow = {
+      key: string;
+      name: string;
+      totalMinutes: number;
+      primaryMinutes: number;
+      helperMinutes: number;
+      count: number;
+      shifts: Record<ShiftBucketKey, number>;
+      shiftPrimary: Record<ShiftBucketKey, number>;
+      shiftHelper: Record<ShiftBucketKey, number>;
+      shiftCount: Record<ShiftBucketKey, number>;
+      liveMinutes: number;
+      liveShift: ShiftBucketKey | null;
+    };
+
+    const map = new Map<string, SummaryRow>();
+    const ensureRow = (opName: string): SummaryRow => {
+      const key = normalizeOperatorName(opName) || opName;
+      let existing = map.get(key);
+      if (!existing) {
+        existing = {
+          key,
+          name: opName,
+          totalMinutes: 0,
+          primaryMinutes: 0,
+          helperMinutes: 0,
+          count: 0,
+          shifts: { v1: 0, v2: 0, v3: 0 },
+          shiftPrimary: { v1: 0, v2: 0, v3: 0 },
+          shiftHelper: { v1: 0, v2: 0, v3: 0 },
+          shiftCount: { v1: 0, v2: 0, v3: 0 },
+          liveMinutes: 0,
+          liveShift: null,
+        };
+        map.set(key, existing);
+      }
+      return existing;
+    };
+
+    for (const log of dayFilteredPerformanceLogs) {
+      const shiftKey = resolvePerformanceLogShift(log);
+      const existing = ensureRow(log.operator);
       existing.totalMinutes += log.minutes;
+      existing.shifts[shiftKey] += log.minutes;
+      existing.shiftCount[shiftKey] += 1;
       if (log.role === 'Yardımcı') {
         existing.helperMinutes += log.minutes;
+        existing.shiftHelper[shiftKey] += log.minutes;
       } else {
         existing.primaryMinutes += log.minutes;
+        existing.shiftPrimary[shiftKey] += log.minutes;
       }
       existing.count += 1;
-      map.set(log.operator, existing);
     }
-    return Array.from(map.values()).sort((a, b) => b.totalMinutes - a.totalMinutes);
-  }, [filteredPerformanceLogs]);
+
+    liveActiveShiftMinutes.forEach((live) => {
+      const existing = ensureRow(live.name);
+      existing.liveMinutes += live.minutes;
+      existing.liveShift = live.shift;
+    });
+
+    const rows = Array.from(map.values());
+    if (perfShiftFilter === 'all') {
+      return rows.sort(
+        (a, b) => b.totalMinutes + b.liveMinutes - (a.totalMinutes + a.liveMinutes),
+      );
+    }
+
+    return rows
+      .filter(
+        (r) =>
+          r.shifts[perfShiftFilter] > 0 ||
+          (r.liveShift === perfShiftFilter && r.liveMinutes > 0),
+      )
+      .sort((a, b) => {
+        const aTotal =
+          a.shifts[perfShiftFilter] + (a.liveShift === perfShiftFilter ? a.liveMinutes : 0);
+        const bTotal =
+          b.shifts[perfShiftFilter] + (b.liveShift === perfShiftFilter ? b.liveMinutes : 0);
+        return bTotal - aTotal;
+      });
+  }, [dayFilteredPerformanceLogs, liveActiveShiftMinutes, perfShiftFilter]);
+
+  const shiftTotalsSummary = useMemo(() => {
+    const totals: Record<ShiftBucketKey, { minutes: number; operators: Set<string>; sessions: number }> = {
+      v1: { minutes: 0, operators: new Set(), sessions: 0 },
+      v2: { minutes: 0, operators: new Set(), sessions: 0 },
+      v3: { minutes: 0, operators: new Set(), sessions: 0 },
+    };
+    for (const log of dayFilteredPerformanceLogs) {
+      const shiftKey = resolvePerformanceLogShift(log);
+      totals[shiftKey].minutes += log.minutes;
+      totals[shiftKey].operators.add(normalizeOperatorName(log.operator) || log.operator);
+      totals[shiftKey].sessions += 1;
+    }
+    return {
+      v1: {
+        minutes: totals.v1.minutes,
+        opCount: totals.v1.operators.size,
+        sessions: totals.v1.sessions,
+      },
+      v2: {
+        minutes: totals.v2.minutes,
+        opCount: totals.v2.operators.size,
+        sessions: totals.v2.sessions,
+      },
+      v3: {
+        minutes: totals.v3.minutes,
+        opCount: totals.v3.operators.size,
+        sessions: totals.v3.sessions,
+      },
+      grandTotal: totals.v1.minutes + totals.v2.minutes + totals.v3.minutes,
+    };
+  }, [dayFilteredPerformanceLogs]);
+
+  const displayedRecentLogs = useMemo(() => {
+    if (perfShiftFilter === 'all') return dayFilteredPerformanceLogs;
+    return dayFilteredPerformanceLogs.filter(
+      (log) => resolvePerformanceLogShift(log) === perfShiftFilter,
+    );
+  }, [dayFilteredPerformanceLogs, perfShiftFilter]);
 
   const handleSaveLogConfig = async (next: LogDurationSettings) => {
     setSavingLogSettings(true);
@@ -2013,107 +2217,383 @@ export function AdminPanelView({
             </div>
           </section>
 
-          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-white">
-                Operatör Bazlı Performans Özeti (Ad & Süre)
-              </h3>
+          <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2.5">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Operatör Bazlı Günlük Çalışma Süreleri (Vardiya Bazlı)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-zinc-400">
+                  Hangi operatörün hangi vardiyada toplam kaç saat çalıştığını gösterir (kapanan, devredilen ve yardımcı müdahaleler dahil).
+                </p>
+              </div>
+
+              {/* Day scope segmented control */}
+              <div className="inline-flex rounded-lg border border-white/10 bg-[#0D1013] p-0.5">
+                {(
+                  [
+                    { id: 'today', label: 'Bugün' },
+                    { id: 'yesterday', label: 'Dün' },
+                    { id: 'all', label: 'Tümü' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPerfDayFilter(item.id)}
+                    className={`min-h-[32px] rounded-md px-3 text-[11px] font-bold transition-colors ${
+                      perfDayFilter === item.id
+                        ? 'bg-[#22D3EE] text-[#070A0D]'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3 Shift Summary Filter Cards */}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {SHIFT_BUCKETS.map((shift) => {
+                const stat = shiftTotalsSummary[shift.key];
+                const isSelected = perfShiftFilter === shift.key;
+                return (
+                  <button
+                    key={shift.key}
+                    type="button"
+                    onClick={() =>
+                      setPerfShiftFilter((prev) => (prev === shift.key ? 'all' : shift.key))
+                    }
+                    className={`rounded-xl border p-3 text-left transition-colors ${
+                      isSelected
+                        ? shift.activeBorder
+                        : 'border-white/10 bg-[#0D1013] hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-xs font-bold ${shift.accentText}`}>
+                        {shift.label}
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-500">
+                        {shift.hours}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-base font-bold tabular-nums text-white">
+                        {formatTrDuration(stat.minutes)}
+                      </span>
+                      <span className="font-mono text-[11px] text-zinc-400">
+                        {stat.opCount} op · {stat.sessions} oturum
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPerfShiftFilter('all')}
+                  className={`min-h-[30px] rounded-lg border px-2.5 font-semibold transition-colors ${
+                    perfShiftFilter === 'all'
+                      ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE]'
+                      : 'border-white/10 bg-[#0D1013] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Tüm Vardiyalar
+                </button>
+                {SHIFT_BUCKETS.map((shift) => (
+                  <button
+                    key={shift.key}
+                    type="button"
+                    onClick={() => setPerfShiftFilter(shift.key)}
+                    className={`min-h-[30px] rounded-lg border px-2.5 font-semibold transition-colors ${
+                      perfShiftFilter === shift.key
+                        ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE]'
+                        : 'border-white/10 bg-[#0D1013] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {shift.shortLabel}
+                  </button>
+                ))}
+              </div>
               {excludedLogCount > 0 && (
-                <span className="font-mono text-[11px] text-zinc-400">
-                  Alt sınır altı {excludedLogCount} kısa kayıt hariç tutuldu
+                <span className="font-mono text-zinc-500">
+                  Alt sınır altı {excludedLogCount} kısa kayıt hariç
                 </span>
               )}
             </div>
+
             {operatorSummary.length === 0 ? (
-              <p className="py-8 text-center text-xs text-zinc-400">
-                Henüz belirlenen süreyi karşılayan müdahale performans logu yok.
-              </p>
+              <div className="rounded-xl border border-white/10 bg-[#0D1013] px-4 py-8 text-center space-y-2">
+                <p className="text-xs text-zinc-400">
+                  {perfDayFilter === 'today'
+                    ? 'Bugün için bu vardiyada tamamlanan veya devredilen çalışma kaydı henüz yok.'
+                    : perfDayFilter === 'yesterday'
+                      ? 'Dün için bu vardiyada kayıt bulunamadı.'
+                      : 'Henüz belirlenen süreyi karşılayan müdahale performans logu yok.'}
+                </p>
+                {perfDayFilter !== 'all' && filteredPerformanceLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPerfDayFilter('all');
+                      setPerfShiftFilter('all');
+                    }}
+                    className="inline-flex min-h-[34px] items-center rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/10 px-3 text-xs font-semibold text-[#22D3EE] hover:bg-[#22D3EE]/20"
+                  >
+                    Tüm Kayıtları Göster ({filteredPerformanceLogs.length})
+                  </button>
+                )}
+              </div>
             ) : (
               <>
-                {/* Phone-optimized stacked performance cards */}
-                <div className="mt-3 space-y-2 sm:hidden">
-                  {operatorSummary.map((row) => (
-                    <div
-                      key={row.name}
-                      className="rounded-xl border border-white/10 bg-[#0D1013] p-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-bold text-white truncate" title={row.name}>
-                          {formatShortOperatorName(row.name)}
-                        </span>
-                        <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-[#22D3EE]">
-                          {formatTrDuration(row.totalMinutes)}
-                        </span>
+                {/* Phone-optimized stacked shift-separated performance cards */}
+                <div className="space-y-2 sm:hidden">
+                  {operatorSummary.map((row) => {
+                    const shownMinutes =
+                      perfShiftFilter === 'all' ? row.totalMinutes : row.shifts[perfShiftFilter];
+                    const shownPrimary =
+                      perfShiftFilter === 'all'
+                        ? row.primaryMinutes
+                        : row.shiftPrimary[perfShiftFilter];
+                    const shownHelper =
+                      perfShiftFilter === 'all'
+                        ? row.helperMinutes
+                        : row.shiftHelper[perfShiftFilter];
+                    const shownCount =
+                      perfShiftFilter === 'all' ? row.count : row.shiftCount[perfShiftFilter];
+                    const showLive =
+                      row.liveMinutes > 0 &&
+                      (perfShiftFilter === 'all' || row.liveShift === perfShiftFilter);
+
+                    return (
+                      <div
+                        key={row.key}
+                        className="rounded-xl border border-white/10 bg-[#0D1013] p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-sm font-bold text-white truncate block" title={row.name}>
+                              {formatShortOperatorName(row.name)}
+                            </span>
+                            {showLive && (
+                              <span className="inline-block font-mono text-[10px] font-semibold text-emerald-400">
+                                +{formatTrDuration(row.liveMinutes)} canlı devam ediyor
+                              </span>
+                            )}
+                          </div>
+                          <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-[#22D3EE]">
+                            {formatTrDuration(shownMinutes)}
+                          </span>
+                        </div>
+
+                        {perfShiftFilter === 'all' && (
+                          <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                            <div className="rounded-lg border border-white/10 bg-[#14171A] px-2 py-1.5">
+                              <div className="text-indigo-300">1. Vrd 00-08</div>
+                              <div className={`mt-0.5 font-bold ${row.shifts.v1 > 0 ? 'text-white' : 'text-zinc-600'}`}>
+                                {row.shifts.v1 > 0 ? formatTrDuration(row.shifts.v1) : '—'}
+                              </div>
+                            </div>
+                            <div className="rounded-lg border border-white/10 bg-[#14171A] px-2 py-1.5">
+                              <div className="text-[#22D3EE]">2. Vrd 08-16</div>
+                              <div className={`mt-0.5 font-bold ${row.shifts.v2 > 0 ? 'text-white' : 'text-zinc-600'}`}>
+                                {row.shifts.v2 > 0 ? formatTrDuration(row.shifts.v2) : '—'}
+                              </div>
+                            </div>
+                            <div className="rounded-lg border border-white/10 bg-[#14171A] px-2 py-1.5">
+                              <div className="text-amber-300">3. Vrd 16-00</div>
+                              <div className={`mt-0.5 font-bold ${row.shifts.v3 > 0 ? 'text-white' : 'text-zinc-600'}`}>
+                                {row.shifts.v3 > 0 ? formatTrDuration(row.shifts.v3) : '—'}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
+                          <span>Ana: {formatTrDuration(shownPrimary)}</span>
+                          <span>Yrd: {formatTrDuration(shownHelper)}</span>
+                          <span>{shownCount} oturum</span>
+                        </div>
                       </div>
-                      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
-                        <span>Ana: {formatTrDuration(row.primaryMinutes)}</span>
-                        <span>Yrd: {formatTrDuration(row.helperMinutes)}</span>
-                        <span>{row.count} oturum</span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
-                {/* Tablet / Desktop table */}
-                <div className="mt-3 hidden overflow-x-auto sm:block">
+                {/* Tablet / Desktop shift-separated table */}
+                <div className="hidden overflow-x-auto sm:block">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-white/10 text-zinc-400">
                       <tr>
                         <th className="py-2 pr-3 font-semibold">Operatör Adı</th>
-                        <th className="py-2 px-3 font-semibold text-right">Toplam Süre</th>
-                        <th className="py-2 px-3 font-semibold text-right">Ana Op.</th>
-                        <th className="py-2 px-3 font-semibold text-right">Yardımcı</th>
-                        <th className="py-2 pl-3 font-semibold text-right">Oturum</th>
+                        {perfShiftFilter === 'all' ? (
+                          <>
+                            <th className="py-2 px-2.5 font-semibold text-right text-indigo-300">
+                              1. Vardiya
+                              <div className="font-mono text-[10px] font-normal text-zinc-500">00:00–08:00</div>
+                            </th>
+                            <th className="py-2 px-2.5 font-semibold text-right text-[#22D3EE]">
+                              2. Vardiya
+                              <div className="font-mono text-[10px] font-normal text-zinc-500">08:00–16:00</div>
+                            </th>
+                            <th className="py-2 px-2.5 font-semibold text-right text-amber-300">
+                              3. Vardiya
+                              <div className="font-mono text-[10px] font-normal text-zinc-500">16:00–00:00</div>
+                            </th>
+                            <th className="py-2 px-3 font-semibold text-right">Günlük Toplam</th>
+                          </>
+                        ) : (
+                          <th className="py-2 px-3 font-semibold text-right">
+                            {SHIFT_BUCKETS.find((s) => s.key === perfShiftFilter)?.label}
+                          </th>
+                        )}
+                        <th className="py-2 px-2.5 font-semibold text-right">Ana / Yrd</th>
+                        <th className="py-2 pl-2.5 font-semibold text-right">Oturum</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
-                      {operatorSummary.map((row) => (
-                        <tr key={row.name}>
-                          <td className="py-2.5 pr-3 font-semibold text-white" title={row.name}>
-                            {formatShortOperatorName(row.name)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#22D3EE]">
-                            {formatTrDuration(row.totalMinutes)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-300">
-                            {formatTrDuration(row.primaryMinutes)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-300">
-                            {formatTrDuration(row.helperMinutes)}
-                          </td>
-                          <td className="py-2.5 pl-3 text-right font-mono tabular-nums text-zinc-400">
-                            {row.count}
-                          </td>
-                        </tr>
-                      ))}
+                      {operatorSummary.map((row) => {
+                        const shownMinutes =
+                          perfShiftFilter === 'all' ? row.totalMinutes : row.shifts[perfShiftFilter];
+                        const shownPrimary =
+                          perfShiftFilter === 'all'
+                            ? row.primaryMinutes
+                            : row.shiftPrimary[perfShiftFilter];
+                        const shownHelper =
+                          perfShiftFilter === 'all'
+                            ? row.helperMinutes
+                            : row.shiftHelper[perfShiftFilter];
+                        const shownCount =
+                          perfShiftFilter === 'all' ? row.count : row.shiftCount[perfShiftFilter];
+                        const showLive =
+                          row.liveMinutes > 0 &&
+                          (perfShiftFilter === 'all' || row.liveShift === perfShiftFilter);
+
+                        return (
+                          <tr key={row.key}>
+                            <td className="py-2.5 pr-3 font-semibold text-white" title={row.name}>
+                              <div>{formatShortOperatorName(row.name)}</div>
+                              {showLive && (
+                                <div className="font-mono text-[10px] font-semibold text-emerald-400">
+                                  +{formatTrDuration(row.liveMinutes)} canlı ({getShiftShortLabel(row.liveShift!)})
+                                </div>
+                              )}
+                            </td>
+                            {perfShiftFilter === 'all' ? (
+                              <>
+                                <td
+                                  className={`py-2.5 px-2.5 text-right font-mono tabular-nums ${
+                                    row.shifts.v1 > 0 ? 'font-semibold text-indigo-200' : 'text-zinc-600'
+                                  }`}
+                                >
+                                  {row.shifts.v1 > 0 ? formatTrDuration(row.shifts.v1) : '—'}
+                                </td>
+                                <td
+                                  className={`py-2.5 px-2.5 text-right font-mono tabular-nums ${
+                                    row.shifts.v2 > 0 ? 'font-semibold text-cyan-200' : 'text-zinc-600'
+                                  }`}
+                                >
+                                  {row.shifts.v2 > 0 ? formatTrDuration(row.shifts.v2) : '—'}
+                                </td>
+                                <td
+                                  className={`py-2.5 px-2.5 text-right font-mono tabular-nums ${
+                                    row.shifts.v3 > 0 ? 'font-semibold text-amber-200' : 'text-zinc-600'
+                                  }`}
+                                >
+                                  {row.shifts.v3 > 0 ? formatTrDuration(row.shifts.v3) : '—'}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#22D3EE]">
+                                  {formatTrDuration(shownMinutes)}
+                                </td>
+                              </>
+                            ) : (
+                              <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#22D3EE]">
+                                {formatTrDuration(shownMinutes)}
+                              </td>
+                            )}
+                            <td className="py-2.5 px-2.5 text-right font-mono text-[11px] tabular-nums text-zinc-300">
+                              <span>{formatTrDuration(shownPrimary)}</span>
+                              {shownHelper > 0 && (
+                                <span className="text-zinc-500"> / {formatTrDuration(shownHelper)}</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pl-2.5 text-right font-mono tabular-nums text-zinc-400">
+                              {shownCount}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
+                    <tfoot className="border-t border-white/15 bg-white/[0.03] font-mono text-xs">
+                      <tr>
+                        <td className="py-2.5 pr-3 font-sans font-bold text-zinc-200">
+                          Vardiya Toplamı
+                        </td>
+                        {perfShiftFilter === 'all' ? (
+                          <>
+                            <td className="py-2.5 px-2.5 text-right font-bold tabular-nums text-indigo-300">
+                              {formatTrDuration(shiftTotalsSummary.v1.minutes)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-bold tabular-nums text-[#22D3EE]">
+                              {formatTrDuration(shiftTotalsSummary.v2.minutes)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-bold tabular-nums text-amber-300">
+                              {formatTrDuration(shiftTotalsSummary.v3.minutes)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold tabular-nums text-white">
+                              {formatTrDuration(shiftTotalsSummary.grandTotal)}
+                            </td>
+                          </>
+                        ) : (
+                          <td className="py-2.5 px-3 text-right font-bold tabular-nums text-white">
+                            {formatTrDuration(shiftTotalsSummary[perfShiftFilter].minutes)}
+                          </td>
+                        )}
+                        <td className="py-2.5 px-2.5 text-right text-zinc-500">—</td>
+                        <td className="py-2.5 pl-2.5 text-right font-bold tabular-nums text-zinc-300">
+                          {perfShiftFilter === 'all'
+                            ? dayFilteredPerformanceLogs.length
+                            : shiftTotalsSummary[perfShiftFilter].sessions}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </>
             )}
           </section>
 
-          {filteredPerformanceLogs.length > 0 && (
+          {displayedRecentLogs.length > 0 && (
             <section className="rounded-xl border border-white/10 bg-[#14171A] p-4">
-              <h3 className="text-sm font-bold text-white">Son Müdahale Logları</h3>
+              <h3 className="text-sm font-bold text-white">
+                Son Müdahale Logları ({displayedRecentLogs.length})
+              </h3>
               <div className="mt-2 divide-y divide-white/10 text-xs">
-                {filteredPerformanceLogs.slice(0, 20).map((log) => (
-                  <div key={log.id} className="flex items-center justify-between gap-2 py-2.5">
-                    <div className="min-w-0">
-                      <span className="font-semibold text-white" title={log.operator}>
-                        {formatShortOperatorName(log.operator)}
-                      </span>
-                      <span className="mx-1.5 text-zinc-600">·</span>
-                      <span className="text-zinc-300">{log.action}</span>
-                      <div className="text-[11px] text-zinc-500 truncate">
-                        {log.machine} · {log.role}
+                {displayedRecentLogs.slice(0, 25).map((log) => {
+                  const shiftKey = resolvePerformanceLogShift(log);
+                  return (
+                    <div key={log.id} className="flex items-center justify-between gap-2 py-2.5">
+                      <div className="min-w-0">
+                        <span className="font-semibold text-white" title={log.operator}>
+                          {formatShortOperatorName(log.operator)}
+                        </span>
+                        <span className="mx-1.5 text-zinc-600">·</span>
+                        <span className="text-zinc-300">{log.action}</span>
+                        <div className="text-[11px] text-zinc-500 truncate">
+                          {log.machine} · {log.role} · {getShiftShortLabel(shiftKey)}
+                          {log.createdAt ? ` · ${formatTrTime(log.createdAt)}` : ''}
+                        </div>
                       </div>
+                      <span className="shrink-0 font-mono font-bold tabular-nums text-[#22D3EE]">
+                        {formatTrDuration(log.minutes)}
+                      </span>
                     </div>
-                    <span className="shrink-0 font-mono font-bold tabular-nums text-[#22D3EE]">
-                      {log.minutes} dk
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}

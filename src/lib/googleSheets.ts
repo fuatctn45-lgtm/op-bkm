@@ -502,17 +502,10 @@ function checkNewFaultsAndPush() {
     if (!claimFaultNotificationOnce(faultId)) continue;
 
     var machine = readFsStr(f, ['machine', 'makine', 'isIstekMakine']) || 'Makine';
-    var costCenter = readFsStr(f, ['costCenter', 'maliyetMerkezi', 'bolum']);
     var jobType = readFsStr(f, ['jobType', 'isTuru', 'tur']);
-    var desc = readFsStr(f, ['description', 'aciklama', 'arizaAciklama']);
-    var userName = readFsStr(f, ['userName', 'bildiren', 'acan']);
 
-    var title = '🚨 Arıza Bildirimi • ' + machine + (jobType ? ' (' + jobType + ')' : '');
-    var bodyParts = [];
-    if (costCenter) bodyParts.push('Bölüm: ' + costCenter);
-    if (desc) bodyParts.push(desc);
-    if (userName) bodyParts.push('Bildiren: ' + userName);
-    var body = (bodyParts.length ? bodyParts.join(' | ') : 'Yeni makine arızası açıldı') + ' — Müdahale için dokunun.';
+    var title = 'Arıza Bildirimi';
+    var body = jobType ? (machine + ' — ' + jobType) : machine;
 
     var targets = tokens.filter(function(r) {
       return matchesDiscipline(r.discipline, r.role, jobType);
@@ -582,10 +575,12 @@ function doPost(e) {
       var targets = allTokens.filter(function(r) {
         return matchesDiscipline(r.discipline, r.role, data.jobType || '');
       });
+      var faultMachine = String(data.machine || 'Makine').trim();
+      var faultJobType = String(data.jobType || '').trim();
       var resNew = sendFcmPushToRecords(
         targets,
-        data.title || ('🚨 Arıza Bildirimi • ' + (data.machine || 'Makine')),
-        data.body || 'Müdahale için dokunun.',
+        'Arıza Bildirimi',
+        faultJobType ? (faultMachine + ' — ' + faultJobType) : faultMachine,
         { faultId: data.faultId || '', tag: 'ariza-' + (data.faultId || 'yeni') }
       );
       return ContentService.createTextOutput(JSON.stringify(resNew)).setMimeType(ContentService.MimeType.JSON);

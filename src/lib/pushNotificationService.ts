@@ -78,16 +78,10 @@ export function formatNewFaultPushMessage(fault: Pick<FaultRecord, 'machine' | '
   title: string;
   body: string;
 } {
-  const unitTag = fault.jobType ? ` (${fault.jobType})` : '';
-  const title = `🚨 Arıza Bildirimi • ${fault.machine}${unitTag}`;
-  const parts: string[] = [];
-  if (fault.costCenter) parts.push(`Bölüm: ${fault.costCenter}`);
-  if (fault.description) parts.push(fault.description);
-  if (fault.userName) parts.push(`Bildiren: ${fault.userName}`);
-  const body =
-    parts.length > 0
-      ? `${parts.join(' | ')} — Müdahale için dokunun.`
-      : 'Yeni makine arızası açıldı. Müdahale için dokunun.';
+  const title = 'Arıza Bildirimi';
+  const machine = (fault.machine || 'Makine').trim();
+  const jobType = (fault.jobType || '').trim();
+  const body = jobType ? `${machine} — ${jobType}` : machine;
   return { title, body };
 }
 
