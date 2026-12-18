@@ -215,19 +215,9 @@ export function LiveFaultBoard({
         : diffMinutes(fault.createdAt);
 
     const isOverdueInToday = filterMode === 'today' && !isFaultFromToday(fault.createdAt);
-    const operatorLabel =
-      isUnderIntervention || isBreakPaused
-        ? `${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${
-            fault.helpers.length > 0
-              ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
-              : ''
-          }`
-        : null;
-
     const metaParts: string[] = [];
-    if (operatorLabel) metaParts.push(operatorLabel);
     if (fault.costCenter) metaParts.push(fault.costCenter);
-    if (!operatorLabel && isOverdueInToday) metaParts.push('Sarkan İş');
+    if (isOverdueInToday) metaParts.push('Sarkan İş');
 
     const handleDirectAction = (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
@@ -258,12 +248,12 @@ export function LiveFaultBoard({
             setSelectedFaultId(fault.id);
           }
         }}
-        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left shadow-sm transition-colors ${
+        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left transition-colors ${
           isBreakPaused
-            ? 'border-amber-400/35 bg-[#19140B] hover:border-amber-400/55'
+            ? 'border-2 bg-[#1A1308] paused-fault-neon'
             : isUnderIntervention
-              ? 'border-emerald-400/30 bg-[#0B1715] hover:border-emerald-400/50'
-              : 'border-white/10 bg-[#101418] hover:border-white/20'
+              ? 'border-2 bg-[#091A16] active-fault-neon'
+              : 'border border-white/10 bg-[#101418] shadow-sm hover:border-white/20'
         }`}
       >
         <div className="min-w-0 flex-1">
@@ -283,13 +273,16 @@ export function LiveFaultBoard({
           {/* Line 2: Status chip + duration / short note */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {isUnderIntervention ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/25 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                </span>
                 <span>AKTİF ({formatTrDuration(durationMins)})</span>
               </span>
             ) : isBreakPaused ? (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
                   <span>DURAKLATILDI ({formatTrDuration(durationMins)})</span>
                 </span>
@@ -334,25 +327,64 @@ export function LiveFaultBoard({
             </p>
           )}
 
-          {/* Line 3: Quiet metadata (operator / cost center / pre-assigned) */}
-          {(metaParts.length > 0 || (!isUnderIntervention && !isBreakPaused && fault.preAssignedTo)) && (
-            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
-              <Users className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
-              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 truncate">
-                {!isUnderIntervention && !isBreakPaused && fault.preAssignedTo && (
-                  <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                    <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>{formatShortOperatorName(fault.preAssignedTo)}</span>
-                  </span>
-                )}
-                {metaParts.length > 0 && (
-                  <span className="truncate">
-                    {!isUnderIntervention && !isBreakPaused && fault.preAssignedTo ? '· ' : ''}
-                    {metaParts.join(' · ')}
-                  </span>
-                )}
+          {/* Line 3: Explicit Ana Bakımcı / Yardımcı Bakımcı on active & paused faults, or quiet metadata on waiting faults */}
+          {isUnderIntervention || isBreakPaused ? (
+            <div className="mt-2 space-y-1 text-[11px]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Wrench
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    isBreakPaused ? 'text-amber-400' : 'text-emerald-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span
+                  className={`shrink-0 font-semibold ${
+                    isBreakPaused ? 'text-amber-300/90' : 'text-emerald-300/90'
+                  }`}
+                >
+                  Ana Bakımcı:
+                </span>
+                <span className="truncate font-bold text-white">
+                  {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                </span>
               </div>
+              {fault.helpers.length > 0 && (
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+                  <span className="shrink-0 font-semibold text-[#22D3EE]/90">
+                    Yardımcı Bakımcı:
+                  </span>
+                  <span className="truncate font-bold text-cyan-100">
+                    {fault.helpers.map(formatShortOperatorName).join(', ')}
+                  </span>
+                </div>
+              )}
+              {fault.costCenter && (
+                <div className="truncate font-mono text-[10px] text-zinc-400">
+                  {fault.costCenter}
+                </div>
+              )}
             </div>
+          ) : (
+            (metaParts.length > 0 || fault.preAssignedTo) && (
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <Users className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+                <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 truncate">
+                  {fault.preAssignedTo && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                      <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{formatShortOperatorName(fault.preAssignedTo)}</span>
+                    </span>
+                  )}
+                  {metaParts.length > 0 && (
+                    <span className="truncate">
+                      {fault.preAssignedTo ? '· ' : ''}
+                      {metaParts.join(' · ')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
           )}
         </div>
 
