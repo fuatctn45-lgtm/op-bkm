@@ -200,6 +200,20 @@ export function LiveFaultBoard({
     const isWaitingPart = fault.status === 'Parça Bekliyor';
     const isWaitingExternal = fault.status === 'Dış Servis Bekliyor';
     const isWaitingPartOrExternal = isWaitingPart || isWaitingExternal;
+    const isArrivedReady =
+      fault.status === 'Yedek Parça Geldi' || fault.status === 'Dış Servis Geldi';
+    const isHandoverOrUrgent =
+      fault.status === 'Vardiya Devri' ||
+      fault.status === 'Arıza Devri' ||
+      fault.status === 'Acil Geçiş / Duraklatıldı';
+    const isOverdueWaiting =
+      !isUnderIntervention &&
+      !isBreakPaused &&
+      !isWaitingPartOrExternal &&
+      !isArrivedReady &&
+      !isHandoverOrUrgent &&
+      !isFaultFromToday(fault.createdAt);
+
     const isMyPrimary = sameOperatorName(fault.assignedTo, currentOperator.name);
     const isMyHelper = fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
     const isMyActiveJob = (isUnderIntervention || isBreakPaused) && (isMyPrimary || isMyHelper);
@@ -218,6 +232,22 @@ export function LiveFaultBoard({
     const metaParts: string[] = [];
     if (fault.costCenter) metaParts.push(fault.costCenter);
     if (isOverdueInToday) metaParts.push('Sarkan İş');
+
+    const cardSurfaceClass = isBreakPaused
+      ? 'border-2 bg-gradient-to-br from-[#231807] via-[#1A1308] to-[#130E06] paused-fault-neon'
+      : isUnderIntervention
+        ? 'border-2 bg-gradient-to-br from-[#08221A] via-[#091A16] to-[#071310] active-fault-neon'
+        : isWaitingPart
+          ? 'border border-orange-400/55 bg-gradient-to-br from-[#261608] via-[#1C1208] to-[#140D07] shadow-[0_0_16px_rgba(251,146,60,0.12)] hover:border-orange-400/80'
+          : isWaitingExternal
+            ? 'border border-violet-400/55 bg-gradient-to-br from-[#1E112C] via-[#160F20] to-[#100C17] shadow-[0_0_16px_rgba(167,139,250,0.14)] hover:border-violet-400/80'
+            : isArrivedReady
+              ? 'border border-teal-400/60 bg-gradient-to-br from-[#092428] via-[#0B1B1F] to-[#081316] shadow-[0_0_16px_rgba(45,212,191,0.16)] hover:border-teal-300/85'
+              : isHandoverOrUrgent
+                ? 'border border-indigo-400/55 bg-gradient-to-br from-[#111830] via-[#0E1324] to-[#0A0E1B] shadow-[0_0_16px_rgba(129,140,248,0.15)] hover:border-indigo-300/80'
+                : isOverdueWaiting
+                  ? 'border border-rose-500/55 bg-gradient-to-br from-[#281016] via-[#1D0D12] to-[#140A0E] shadow-[0_0_16px_rgba(244,63,94,0.14)] hover:border-rose-400/80'
+                  : theme.waitingCardClass;
 
     const handleDirectAction = (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
@@ -248,13 +278,7 @@ export function LiveFaultBoard({
             setSelectedFaultId(fault.id);
           }
         }}
-        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left transition-colors ${
-          isBreakPaused
-            ? 'border-2 bg-[#1A1308] paused-fault-neon'
-            : isUnderIntervention
-              ? 'border-2 bg-[#091A16] active-fault-neon'
-              : 'border border-white/10 bg-[#101418] shadow-sm hover:border-white/20'
-        }`}
+        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left transition-colors ${cardSurfaceClass}`}
       >
         <div className="min-w-0 flex-1">
           {/* Line 1: Machine Name */}
@@ -270,10 +294,10 @@ export function LiveFaultBoard({
             )}
           </div>
 
-          {/* Line 2: Status chip + duration / short note */}
+          {/* Line 2: Status label + duration / short note */}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {isUnderIntervention ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-500/18 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
                 <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
@@ -282,47 +306,91 @@ export function LiveFaultBoard({
               </span>
             ) : isBreakPaused ? (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/45 bg-amber-500/18 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
                   <span>DURAKLATILDI ({formatTrDuration(durationMins)})</span>
                 </span>
                 {fault.breakReason && (
-                  <span className="truncate text-[11px] text-amber-200/80">
+                  <span className="truncate text-[11px] font-medium text-amber-200/90">
                     {fault.breakReason}
                   </span>
                 )}
               </>
-            ) : isWaitingPartOrExternal ? (
+            ) : isWaitingPart ? (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/25 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-                  <span>{isWaitingPart ? 'PARÇA BEKLİYOR' : 'DIŞ SERVİS'}</span>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-orange-400/45 bg-orange-500/18 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-orange-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-orange-400" aria-hidden="true" />
+                  <span>PARÇA BEKLİYOR</span>
                 </span>
-                {fault.description && (
-                  <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">
-                    {fault.description}
+                <span className="font-mono text-[10px] font-semibold tabular-nums text-orange-200/80">
+                  {formatTrDuration(durationMins)}
+                </span>
+              </>
+            ) : isWaitingExternal ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-violet-400/45 bg-violet-500/18 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-violet-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-violet-400" aria-hidden="true" />
+                  <span>DIŞ SERVİS BEKLİYOR</span>
+                </span>
+                <span className="font-mono text-[10px] font-semibold tabular-nums text-violet-200/80">
+                  {formatTrDuration(durationMins)}
+                </span>
+              </>
+            ) : isArrivedReady ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-teal-400/45 bg-teal-500/18 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-teal-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-teal-300" aria-hidden="true" />
+                  <span>{fault.status === 'Yedek Parça Geldi' ? 'PARÇA GELDİ' : 'DIŞ SERVİS GELDİ'}</span>
+                </span>
+                <span className="font-mono text-[10px] font-semibold tabular-nums text-teal-200/80">
+                  {formatTrDuration(durationMins)}
+                </span>
+              </>
+            ) : isHandoverOrUrgent ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-400/45 bg-indigo-500/18 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-indigo-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" aria-hidden="true" />
+                  <span>
+                    {fault.status === 'Acil Geçiş / Duraklatıldı'
+                      ? 'ACİL GEÇİŞ'
+                      : fault.status.toLocaleUpperCase('tr-TR')}
                   </span>
-                )}
+                </span>
+                <span className="font-mono text-[10px] font-semibold tabular-nums text-indigo-200/80">
+                  {formatTrDuration(durationMins)}
+                </span>
+              </>
+            ) : isOverdueWaiting ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-400/45 bg-rose-500/18 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-rose-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+                  <span>SARKAN · BEKLEYEN</span>
+                </span>
+                <span className="font-mono text-[10px] font-semibold tabular-nums text-rose-300/90">
+                  {formatTrDuration(durationMins)}
+                </span>
               </>
             ) : (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-zinc-200">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${theme.waitingBadgeClass}`}
+                >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${theme.squareClass}`}
                     aria-hidden="true"
                   />
                   <span>BEKLEYEN</span>
                 </span>
-                <span className="font-mono text-[10px] font-medium tabular-nums text-zinc-400">
+                <span className={`font-mono text-[10px] font-semibold tabular-nums ${theme.accentTextClass}`}>
                   {formatTrDuration(durationMins)}
                 </span>
               </>
             )}
           </div>
 
-          {/* Optional 1-line fault description for open waiting faults */}
-          {!isUnderIntervention && !isBreakPaused && !isWaitingPartOrExternal && fault.description && (
-            <p className="mt-1 truncate text-xs leading-snug text-zinc-300/90">
+          {/* 1-line fault description for non-active faults */}
+          {!isUnderIntervention && !isBreakPaused && fault.description && (
+            <p className="mt-1 truncate text-xs leading-snug text-zinc-200/90">
               {fault.description}
             </p>
           )}
@@ -367,8 +435,8 @@ export function LiveFaultBoard({
             </div>
           ) : (
             (metaParts.length > 0 || fault.preAssignedTo) && (
-              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
-                <Users className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-300/80">
+                <Users className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                 <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 truncate">
                   {fault.preAssignedTo && (
                     <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
@@ -392,12 +460,24 @@ export function LiveFaultBoard({
         <button
           type="button"
           onClick={handleDirectAction}
-          className={`flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shadow-sm transition-transform active:scale-[0.97] ${
-            isMyActiveJob && isBreakPaused && isMyPrimary
+          className={`flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shadow-sm transition-transform active:scale-[0.97] ${
+            isBreakPaused
               ? 'bg-amber-400 text-[#070A0D] hover:bg-amber-300'
-              : isLockedElsewhere && !isUnderIntervention && !isBreakPaused && !isWaitingPartOrExternal
-                ? 'border border-white/15 bg-white/5 text-zinc-300 hover:bg-white/10'
-                : theme.primaryButtonClass
+              : isUnderIntervention
+                ? 'bg-emerald-400 text-[#070A0D] hover:bg-emerald-300'
+                : isWaitingPart
+                  ? 'bg-orange-400 text-[#070A0D] hover:bg-orange-300'
+                  : isWaitingExternal
+                    ? 'bg-violet-400 text-[#070A0D] hover:bg-violet-300'
+                    : isArrivedReady
+                      ? 'bg-teal-400 text-[#070A0D] hover:bg-teal-300'
+                      : isHandoverOrUrgent
+                        ? 'bg-indigo-400 text-[#070A0D] hover:bg-indigo-300'
+                        : isOverdueWaiting
+                          ? 'bg-rose-500 text-white hover:bg-rose-400'
+                          : isLockedElsewhere
+                            ? 'border border-white/15 bg-white/5 text-zinc-300 hover:bg-white/10'
+                            : theme.primaryButtonClass
           }`}
         >
           {isMyActiveJob && isBreakPaused && isMyPrimary ? (
