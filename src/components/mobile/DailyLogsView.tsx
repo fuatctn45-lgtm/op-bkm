@@ -157,6 +157,7 @@ export function DailyLogsView({
 
     // 2. Non-closing pause / handover duration logs from the target day (so in-progress shift handovers are also visible)
     for (const log of performanceLogs) {
+      if (log.role === 'Mola') continue;
       if (!isSameCalendarDay(log.createdAt, targetDate)) continue;
       const upperAction = log.action.trim().toLocaleUpperCase('tr-TR');
       if (

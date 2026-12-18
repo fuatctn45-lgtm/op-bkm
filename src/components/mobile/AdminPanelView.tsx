@@ -7,7 +7,9 @@ import {
   Camera,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Clock,
+  Coffee,
   Copy,
   Download,
   FileSpreadsheet,
@@ -27,7 +29,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { AdminQuotaPanel } from './AdminQuotaPanel';
+import { OperatorBreakdownModal } from './OperatorBreakdownModal';
 import { subscribeClientQuotaStats } from '../../lib/quotaTracker';
+import {
+  buildOperatorBreakSummaryMap,
+  buildOperatorDailyBreakdown,
+} from '../../lib/operatorBreakdown';
 import {
   APPS_SCRIPT_BRIDGE_CODE,
   ARCHIVE_SHEET_NAME,
@@ -40,12 +47,14 @@ import {
 } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
+  extractPendingPerformanceLogsFromFaults,
   formatQrBypassRemaining,
   formatShortOperatorName,
   getJobTypeSortRank,
   isOperatorQrBypassActive,
   mergeMachineQrMappings,
   normalizeOperatorName,
+  resolveHelperJoinedAt,
   sameOperatorName,
   type DailyCleanupStatus,
 } from '../../lib/maintenanceService';
@@ -398,6 +407,10 @@ export function AdminPanelView({
   const [hasQuotaAlert, setHasQuotaAlert] = useState(false);
   const [perfDayFilter, setPerfDayFilter] = useState<PerfDayFilter>('today');
   const [perfShiftFilter, setPerfShiftFilter] = useState<'all' | ShiftBucketKey>('all');
+  const [selectedBreakdownOp, setSelectedBreakdownOp] = useState<{
+    key: string;
+    name: string;
+  } | null>(null);
 
   useEffect(() => {
     return subscribeClientQuotaStats((stats) => {
@@ -520,16 +533,64 @@ export function AdminPanelView({
 
   const pendingArchiveCount = archivedFaults.filter((a) => !a.sheetSynced).length;
 
+  const combinedPerformanceLogs = useMemo(() => {
+    const workOnlySaved = performanceLogs.filter((log) => log.role !== 'Mola');
+    const pendingFromOpenFaults = extractPendingPerformanceLogsFromFaults(faults);
+    if (pendingFromOpenFaults.length === 0) return workOnlySaved;
+    return [...workOnlySaved, ...pendingFromOpenFaults].sort(
+      (a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0),
+    );
+  }, [performanceLogs, faults]);
+
+  const operatorBreakSummaryMap = useMemo(
+    () =>
+      buildOperatorBreakSummaryMap({
+        faults,
+        performanceLogs,
+        dayFilter: perfDayFilter,
+        shiftFilter: perfShiftFilter,
+      }),
+    [faults, performanceLogs, perfDayFilter, perfShiftFilter],
+  );
+
+  const selectedOperatorBreakdown = useMemo(() => {
+    if (!selectedBreakdownOp) return null;
+    return buildOperatorDailyBreakdown({
+      operatorName: selectedBreakdownOp.name,
+      faults,
+      performanceLogs,
+      archivedFaults,
+      dayFilter: perfDayFilter,
+      shiftFilter: perfShiftFilter,
+      helperMinLogMinutes: logSettings.helperMinLogMinutes,
+      primaryMinLogMinutes: logSettings.primaryMinLogMinutes,
+    });
+  }, [
+    selectedBreakdownOp,
+    faults,
+    performanceLogs,
+    archivedFaults,
+    perfDayFilter,
+    perfShiftFilter,
+    logSettings.helperMinLogMinutes,
+    logSettings.primaryMinLogMinutes,
+  ]);
+
+  const selectedBreakdownDiscipline = useMemo(() => {
+    if (!selectedBreakdownOp) return undefined;
+    return operators.find((o) => sameOperatorName(o.name, selectedBreakdownOp.name))?.discipline;
+  }, [selectedBreakdownOp, operators]);
+
   const filteredPerformanceLogs = useMemo(() => {
-    return performanceLogs.filter((log) => {
+    return combinedPerformanceLogs.filter((log) => {
       if (log.role === 'Yardımcı') {
         return log.minutes >= logSettings.helperMinLogMinutes;
       }
       return log.minutes >= logSettings.primaryMinLogMinutes;
     });
-  }, [performanceLogs, logSettings.helperMinLogMinutes, logSettings.primaryMinLogMinutes]);
+  }, [combinedPerformanceLogs, logSettings.helperMinLogMinutes, logSettings.primaryMinLogMinutes]);
 
-  const excludedLogCount = performanceLogs.length - filteredPerformanceLogs.length;
+  const excludedLogCount = combinedPerformanceLogs.length - filteredPerformanceLogs.length;
 
   const dayFilteredPerformanceLogs = useMemo(() => {
     if (perfDayFilter === 'all') return filteredPerformanceLogs;
@@ -563,12 +624,11 @@ export function AdminPanelView({
 
     for (const f of faults) {
       if (f.status !== 'Müdahalede' || f.breakPausedAt) continue;
-      addLive(f.assignedTo, f.activeStartedAt ?? f.startedAt);
+      const primarySince = f.activeStartedAt ?? f.startedAt;
+      addLive(f.assignedTo, primarySince);
       for (const helper of f.helpers) {
-        const joinedIso = f.helperJoinedAt?.[helper];
-        if (joinedIso) {
-          addLive(helper, new Date(joinedIso));
-        }
+        const joinedAt = resolveHelperJoinedAt(f.helperJoinedAt, helper) ?? primarySince;
+        addLive(helper, joinedAt);
       }
     }
     return map;
@@ -753,7 +813,7 @@ export function AdminPanelView({
     const today = new Date(nowMs);
     const todayMinutesByOp = new Map<string, number>();
 
-    for (const log of performanceLogs) {
+    for (const log of filteredPerformanceLogs) {
       if (!isSameLocalDay(log.createdAt, today)) continue;
       const key = normalizeOperatorName(log.operator);
       if (!key) continue;
@@ -800,7 +860,7 @@ export function AdminPanelView({
     });
 
     return list;
-  }, [assignableOperators, faults, performanceLogs, nowMs]);
+  }, [assignableOperators, faults, filteredPerformanceLogs, nowMs]);
 
   const workloadByName = useMemo(() => {
     const map = new Map<string, OperatorWorkload>();
@@ -2351,6 +2411,10 @@ export function AdminPanelView({
               </div>
             ) : (
               <>
+                <p className="text-[11px] text-zinc-400">
+                  Saat saat çalışma, çay ve yemek molası ayrıntılı dökümünü görmek için operatör satırına tıklayın.
+                </p>
+
                 {/* Phone-optimized stacked shift-separated performance cards */}
                 <div className="space-y-2 sm:hidden">
                   {operatorSummary.map((row) => {
@@ -2369,11 +2433,14 @@ export function AdminPanelView({
                     const showLive =
                       row.liveMinutes > 0 &&
                       (perfShiftFilter === 'all' || row.liveShift === perfShiftFilter);
+                    const breakSummary = operatorBreakSummaryMap.get(row.key);
 
                     return (
-                      <div
+                      <button
                         key={row.key}
-                        className="rounded-xl border border-white/10 bg-[#0D1013] p-3 space-y-2"
+                        type="button"
+                        onClick={() => setSelectedBreakdownOp({ key: row.key, name: row.name })}
+                        className="w-full rounded-xl border border-white/10 bg-[#0D1013] p-3 space-y-2 text-left transition-colors hover:border-[#22D3EE]/40 active:scale-[0.99]"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
@@ -2385,10 +2452,22 @@ export function AdminPanelView({
                                 +{formatTrDuration(row.liveMinutes)} canlı devam ediyor
                               </span>
                             )}
+                            {breakSummary && breakSummary.totalBreakCount > 0 && (
+                              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-amber-300">
+                                <Coffee className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {breakSummary.totalBreakCount} mola ·{' '}
+                                  {formatTrDuration(breakSummary.totalBreakMinutes)}
+                                </span>
+                              </span>
+                            )}
                           </div>
-                          <span className="shrink-0 font-mono text-sm font-bold tabular-nums text-[#22D3EE]">
-                            {formatTrDuration(shownMinutes)}
-                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="font-mono text-sm font-bold tabular-nums text-[#22D3EE]">
+                              {formatTrDuration(shownMinutes)}
+                            </span>
+                            <ChevronRight className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+                          </div>
                         </div>
 
                         {perfShiftFilter === 'all' && (
@@ -2417,9 +2496,9 @@ export function AdminPanelView({
                         <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
                           <span>Ana: {formatTrDuration(shownPrimary)}</span>
                           <span>Yrd: {formatTrDuration(shownHelper)}</span>
-                          <span>{shownCount} oturum</span>
+                          <span>{shownCount} oturum · Döküm →</span>
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -2472,14 +2551,44 @@ export function AdminPanelView({
                         const showLive =
                           row.liveMinutes > 0 &&
                           (perfShiftFilter === 'all' || row.liveShift === perfShiftFilter);
+                        const breakSummary = operatorBreakSummaryMap.get(row.key);
 
                         return (
-                          <tr key={row.key}>
+                          <tr
+                            key={row.key}
+                            tabIndex={0}
+                            role="button"
+                            title="Ayrıntılı çalışma ve mola dökümünü aç"
+                            onClick={() =>
+                              setSelectedBreakdownOp({ key: row.key, name: row.name })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedBreakdownOp({ key: row.key, name: row.name });
+                              }
+                            }}
+                            className="cursor-pointer transition-colors hover:bg-white/[0.04]"
+                          >
                             <td className="py-2.5 pr-3 font-semibold text-white" title={row.name}>
-                              <div>{formatShortOperatorName(row.name)}</div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="underline-offset-2 hover:underline">
+                                  {formatShortOperatorName(row.name)}
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                              </div>
                               {showLive && (
                                 <div className="font-mono text-[10px] font-semibold text-emerald-400">
                                   +{formatTrDuration(row.liveMinutes)} canlı ({getShiftShortLabel(row.liveShift!)})
+                                </div>
+                              )}
+                              {breakSummary && breakSummary.totalBreakCount > 0 && (
+                                <div className="mt-0.5 inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-amber-300/90">
+                                  <Coffee className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {breakSummary.totalBreakCount} mola ·{' '}
+                                    {formatTrDuration(breakSummary.totalBreakMinutes)}
+                                  </span>
                                 </div>
                               )}
                             </td>
@@ -2596,6 +2705,16 @@ export function AdminPanelView({
                 })}
               </div>
             </section>
+          )}
+
+          {selectedOperatorBreakdown && (
+            <OperatorBreakdownModal
+              breakdown={selectedOperatorBreakdown}
+              discipline={selectedBreakdownDiscipline}
+              dayFilter={perfDayFilter}
+              shiftFilter={perfShiftFilter}
+              onClose={() => setSelectedBreakdownOp(null)}
+            />
           )}
         </div>
       )}

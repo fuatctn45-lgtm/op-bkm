@@ -1010,6 +1010,89 @@ export function subscribeMessages(
   );
 }
 
+/**
+ * Builds virtual PerformanceLogRecord entries for segments still held on open faults
+ * (`pendingPerformanceLog === true`, e.g., pre-break segments or historical handed-over helper work).
+ * Once flushed to `performansLoglari` (`pendingPerformanceLog: false`) or once the fault closes,
+ * these automatically disappear from open faults so there is zero double-counting.
+ */
+export function extractPendingPerformanceLogsFromFaults(
+  faults: FaultRecord[],
+): PerformanceLogRecord[] {
+  const out: PerformanceLogRecord[] = [];
+  for (const fault of faults) {
+    if (fault.status === 'Kapandı') continue;
+    fault.interventions.forEach((entry, idx) => {
+      if (entry.pendingPerformanceLog !== true) return;
+      const durationMs = getEntryDurationMs(entry);
+      const mins = Math.max(0, Math.round(durationMs / 60000));
+      if (mins <= 0) return;
+      const effectiveDate =
+        toDateOrNull(entry.endedAt) ??
+        toDateOrNull(entry.startedAt) ??
+        fault.breakPausedAt ??
+        fault.startedAt ??
+        fault.createdAt;
+      out.push({
+        id: `pending::${fault.id}::${idx}`,
+        operator: entry.operator,
+        role: entry.role,
+        minutes: mins,
+        machine: fault.machine,
+        costCenter: fault.costCenter,
+        jobType: fault.jobType,
+        action: entry.action,
+        shift: fault.shift,
+        createdAt: effectiveDate,
+      });
+    });
+  }
+  return out.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+}
+
+function buildDaySplitPerformanceEntries(
+  segments: InterventionEntry[],
+  displayName: string,
+  role: 'Ana Operatör' | 'Yardımcı',
+  action: string,
+): InterventionEntry[] {
+  const byDay = new Map<
+    string,
+    { totalMs: number; earliestStart?: string; latestEnd?: string }
+  >();
+
+  for (const seg of segments) {
+    const durationMs = getEntryDurationMs(seg);
+    if (durationMs <= 0) continue;
+    const refDate = toDateOrNull(seg.endedAt) ?? toDateOrNull(seg.startedAt) ?? new Date();
+    const dayKey = getLocalDateKey(refDate);
+    const bucket = byDay.get(dayKey) ?? { totalMs: 0 };
+    bucket.totalMs += durationMs;
+    if (seg.startedAt && (!bucket.earliestStart || seg.startedAt < bucket.earliestStart)) {
+      bucket.earliestStart = seg.startedAt;
+    }
+    if (seg.endedAt && (!bucket.latestEnd || seg.endedAt > bucket.latestEnd)) {
+      bucket.latestEnd = seg.endedAt;
+    }
+    byDay.set(dayKey, bucket);
+  }
+
+  const out: InterventionEntry[] = [];
+  for (const bucket of byDay.values()) {
+    const mins = Math.round(bucket.totalMs / 60000);
+    if (mins <= 0) continue;
+    out.push({
+      operator: displayName,
+      role,
+      action,
+      minutes: mins,
+      ...(bucket.earliestStart ? { startedAt: bucket.earliestStart } : {}),
+      ...(bucket.latestEnd ? { endedAt: bucket.latestEnd } : {}),
+    });
+  }
+  return out;
+}
+
 export function subscribePerformanceLogs(
   onData: (logs: PerformanceLogRecord[]) => void,
   onError?: (err: Error) => void,
@@ -1019,7 +1102,7 @@ export function subscribePerformanceLogs(
     collection(db, path),
     where('operator', '>=', ''),
     orderBy('operator'),
-    limit(80),
+    limit(250),
   );
   const isFirst = { current: true };
   return onSnapshot(
@@ -1062,6 +1145,7 @@ async function recordPerformanceEntries(
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
 ) {
   const path = 'performansLoglari';
+  const nowMs = Date.now();
   for (const e of entries) {
     const roundedMins = Math.max(0, Math.round(e.minutes));
     const minRequired =
@@ -1071,6 +1155,11 @@ async function recordPerformanceEntries(
     if (minRequired > 0 && roundedMins < minRequired) {
       continue;
     }
+    const endedDate = toDateOrNull(e.endedAt);
+    const createdAtValue =
+      endedDate && Math.abs(nowMs - endedDate.getTime()) > 10 * 60_000
+        ? Timestamp.fromDate(endedDate)
+        : serverTimestamp();
     try {
       await addDoc(collection(db, path), {
         operator: e.operator,
@@ -1081,7 +1170,7 @@ async function recordPerformanceEntries(
         jobType: meta.jobType,
         action: e.action,
         shift: meta.shift,
-        createdAt: serverTimestamp(),
+        createdAt: createdAtValue,
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
@@ -1461,7 +1550,7 @@ export async function startOrJoinFaultWithQr(
 export async function leaveFaultAsHelper(
   fault: FaultRecord,
   operator: MaintenanceOperator,
-  _logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
   allOperators?: MaintenanceOperator[],
 ): Promise<{
   mins: number;
@@ -1481,6 +1570,8 @@ export async function leaveFaultAsHelper(
     alreadyClosed: boolean;
     exitedDuringBreak?: boolean;
     updatedFault?: FaultRecord;
+    perfEntriesToRecord: InterventionEntry[];
+    perfMeta?: { machine: string; costCenter: string; jobType: string; shift: string };
   };
 
   try {
@@ -1488,13 +1579,19 @@ export async function leaveFaultAsHelper(
       const snap = await tx.get(faultRef);
       if (!snap.exists()) {
         // Primary already closed or admin deleted the fault: still unlock helper cleanly!
-        return { mins: 0, logged: false, alreadyClosed: true };
+        return { mins: 0, logged: false, alreadyClosed: true, perfEntriesToRecord: [] };
       }
 
       const liveFault = normalizeFaultDoc(snap.id, snap.data() as Record<string, unknown>);
 
       if (liveFault.status === 'Kapandı') {
-        return { mins: 0, logged: false, alreadyClosed: true, updatedFault: liveFault };
+        return {
+          mins: 0,
+          logged: false,
+          alreadyClosed: true,
+          updatedFault: liveFault,
+          perfEntriesToRecord: [],
+        };
       }
 
       if (sameOperatorName(liveFault.assignedTo, operator.name)) {
@@ -1506,7 +1603,13 @@ export async function leaveFaultAsHelper(
       const isCurrentlyHelper = liveFault.helpers.some((h) => sameOperatorName(h, operator.name));
       if (!isCurrentlyHelper) {
         // Already removed (e.g. primary paused/handed over or double tap): unlock cleanly without bogus log
-        return { mins: 0, logged: false, alreadyClosed: true, updatedFault: liveFault };
+        return {
+          mins: 0,
+          logged: false,
+          alreadyClosed: true,
+          updatedFault: liveFault,
+          perfEntriesToRecord: [],
+        };
       }
 
       const nextHelpers = liveFault.helpers.filter((h) => !sameOperatorName(h, operator.name));
@@ -1517,24 +1620,69 @@ export async function leaveFaultAsHelper(
         }
       }
 
+      const pendingForHelper = liveFault.interventions.filter(
+        (seg) =>
+          seg.role === 'Yardımcı' &&
+          seg.pendingPerformanceLog === true &&
+          sameOperatorName(seg.operator, operator.name),
+      );
+      const pendingHelperMs = pendingForHelper.reduce(
+        (acc, seg) => acc + getEntryDurationMs(seg),
+        0,
+      );
+
       // During break pause ('Duraklatıldı'), pre-break work was already saved when the break started.
-      // Remove only this helper cleanly without adding any break time as work duration.
+      // Remove this helper cleanly without adding break time, and flush their pre-break work immediately to performansLoglari.
       if (liveFault.status === 'Duraklatıldı') {
+        const totalBreakExitMins = Math.round(pendingHelperMs / 60000);
+        const meetsThreshold =
+          totalBreakExitMins > 0 &&
+          (logSettings.helperMinLogMinutes <= 0 ||
+            pendingHelperMs >= logSettings.helperMinLogMinutes * 60000);
+
+        const settledInterventions = meetsThreshold
+          ? liveFault.interventions.map((seg) =>
+              seg.role === 'Yardımcı' &&
+              seg.pendingPerformanceLog === true &&
+              sameOperatorName(seg.operator, operator.name)
+                ? { ...seg, pendingPerformanceLog: false }
+                : seg,
+            )
+          : liveFault.interventions;
+
+        const perfEntriesToRecord = meetsThreshold
+          ? buildDaySplitPerformanceEntries(
+              pendingForHelper,
+              operator.name,
+              'Yardımcı',
+              'YARDIMCI OLDU',
+            )
+          : [];
+
         tx.update(faultRef, {
           helpers: nextHelpers,
           helperJoinedAt: nextHelperJoinedAt,
+          ...(meetsThreshold ? { interventions: settledInterventions } : {}),
           updatedAt: serverTimestamp(),
         });
 
         return {
-          mins: 0,
-          logged: false,
+          mins: totalBreakExitMins,
+          logged: meetsThreshold,
           alreadyClosed: false,
           exitedDuringBreak: true,
+          perfEntriesToRecord,
+          perfMeta: {
+            machine: liveFault.machine,
+            costCenter: liveFault.costCenter,
+            jobType: liveFault.jobType,
+            shift: liveFault.shift,
+          },
           updatedFault: {
             ...liveFault,
             helpers: nextHelpers,
             helperJoinedAt: nextHelperJoinedAt,
+            interventions: settledInterventions,
           },
         };
       }
@@ -1545,9 +1693,14 @@ export async function leaveFaultAsHelper(
         now;
       const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
       const mins = Math.round(elapsedMs / 60000);
-      const shouldHold = elapsedMs > 0;
+      const totalHelperMs = pendingHelperMs + elapsedMs;
+      const totalHelperMins = Math.round(totalHelperMs / 60000);
+      const shouldFlushNow =
+        totalHelperMins > 0 &&
+        (logSettings.helperMinLogMinutes <= 0 ||
+          totalHelperMs >= logSettings.helperMinLogMinutes * 60000);
+      const shouldStoreSegment = elapsedMs > 0;
 
-      // Hold helper duration on the fault; it will be aggregated & processed when the fault is closed.
       const entry: InterventionEntry = {
         operator: operator.name,
         role: 'Yardımcı',
@@ -1555,13 +1708,32 @@ export async function leaveFaultAsHelper(
         minutes: mins,
         startedAt: joinedAt.toISOString(),
         endedAt: nowIso,
-        pendingPerformanceLog: true,
+        pendingPerformanceLog: !shouldFlushNow,
       };
 
-      const nextInterventions = shouldHold
-        ? [...liveFault.interventions, entry]
-        : [...liveFault.interventions];
+      const settledInterventions = shouldFlushNow
+        ? liveFault.interventions.map((seg) =>
+            seg.role === 'Yardımcı' &&
+            seg.pendingPerformanceLog === true &&
+            sameOperatorName(seg.operator, operator.name)
+              ? { ...seg, pendingPerformanceLog: false }
+              : seg,
+          )
+        : liveFault.interventions;
+
+      const nextInterventions = shouldStoreSegment
+        ? [...settledInterventions, entry]
+        : [...settledInterventions];
       const nextSummary = computeOperatorSummary(nextInterventions);
+
+      const perfEntriesToRecord = shouldFlushNow
+        ? buildDaySplitPerformanceEntries(
+            [...pendingForHelper, ...(shouldStoreSegment ? [entry] : [])],
+            operator.name,
+            'Yardımcı',
+            'YARDIMCI OLDU',
+          )
+        : [];
 
       tx.update(faultRef, {
         helpers: nextHelpers,
@@ -1572,10 +1744,17 @@ export async function leaveFaultAsHelper(
       });
 
       return {
-        mins,
-        logged: shouldHold,
+        mins: totalHelperMins || mins,
+        logged: shouldFlushNow || shouldStoreSegment,
         alreadyClosed: false,
         exitedDuringBreak: false,
+        perfEntriesToRecord,
+        perfMeta: {
+          machine: liveFault.machine,
+          costCenter: liveFault.costCenter,
+          jobType: liveFault.jobType,
+          shift: liveFault.shift,
+        },
         updatedFault: {
           ...liveFault,
           helpers: nextHelpers,
@@ -1593,10 +1772,24 @@ export async function leaveFaultAsHelper(
     throw error;
   }
 
+  // Record qualifying helper duration immediately to performansLoglari so daily shift reports stay live
+  if (txResult.perfEntriesToRecord.length > 0 && txResult.perfMeta) {
+    await recordPerformanceEntries(txResult.perfEntriesToRecord, txResult.perfMeta, {
+      ...logSettings,
+      helperMinLogMinutes: 0,
+    });
+  }
+
   // Always release the helper's lock (including any duplicate operator docs with same name)
   await releaseOperatorLocksByName(operator, allOperators);
 
-  return txResult;
+  return {
+    mins: txResult.mins,
+    logged: txResult.logged,
+    alreadyClosed: txResult.alreadyClosed,
+    exitedDuringBreak: txResult.exitedDuringBreak,
+    updatedFault: txResult.updatedFault,
+  };
 }
 
 /**
@@ -1741,13 +1934,20 @@ export async function resumeFaultFromBreak(
   const now = new Date();
   const nowIso = now.toISOString();
 
+  const closedBreakEntries: { reason: string; startedAt: string; minutes: number }[] = [];
   const nextBreakLogs = liveFault.breakLogs.map((b) => {
     if (!b.resumedAt) {
       const startDate = toDateOrNull(b.startedAt);
+      const mins = diffMinutes(startDate, now);
+      closedBreakEntries.push({
+        reason: b.reason,
+        startedAt: b.startedAt,
+        minutes: mins,
+      });
       return {
         ...b,
         resumedAt: nowIso,
-        minutes: diffMinutes(startDate, now),
+        minutes: mins,
       };
     }
     return b;
@@ -1771,6 +1971,35 @@ export async function resumeFaultFromBreak(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  // Persist completed Tea/Meal break durations to performansLoglari (role: 'Mola')
+  // so Admin retains full break history even after the fault is later closed & deleted.
+  if (closedBreakEntries.length > 0) {
+    const breakRecipients = [operator.name, ...liveFault.helpers];
+    for (const cb of closedBreakEntries) {
+      if (cb.minutes <= 0) continue;
+      const actionLabel = cb.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'YEMEK MOLASI'
+        : 'ÇAY MOLASI';
+      for (const recipient of breakRecipients) {
+        try {
+          await addDoc(collection(db, 'performansLoglari'), {
+            operator: recipient,
+            role: 'Mola',
+            minutes: cb.minutes,
+            machine: liveFault.machine,
+            costCenter: liveFault.costCenter,
+            jobType: liveFault.jobType,
+            action: actionLabel,
+            shift: liveFault.shift,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal: break already recorded inside fault.breakLogs
+        }
+      }
+    }
   }
 
   // Reconfirm active locks for primary and all helpers
@@ -1893,15 +2122,15 @@ export async function applyFaultPauseVariation(
         ]
       : [];
 
-  // Hold EVERY active helper's worked duration on the fault (even across urgent/part/external/shift/handover)
-  // so it is preserved and processed cleanly when the fault is finally closed.
-  const heldHelperEntries: InterventionEntry[] = [];
+  // Collect EVERY active helper + any helper with pending break/exit segments on this fault,
+  // and immediately flush qualifying helper durations to performansLoglari alongside the primary operator.
+  const activeHelperEntries: InterventionEntry[] = [];
   for (const helperName of liveFault.helpers) {
     const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
     const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
     if (elapsedMs <= 0) continue;
     const helperMins = Math.round(elapsedMs / 60000);
-    heldHelperEntries.push({
+    activeHelperEntries.push({
       operator: helperName,
       role: 'Yardımcı',
       action: 'YARDIMCI OLDU',
@@ -1912,7 +2141,68 @@ export async function applyFaultPauseVariation(
     });
   }
 
-  const nextInterventions = [...settledInterventions, ...primaryEntries, ...heldHelperEntries];
+  const helperBuckets = new Map<
+    string,
+    { displayName: string; segments: InterventionEntry[]; totalMs: number }
+  >();
+  for (const seg of [...settledInterventions, ...activeHelperEntries]) {
+    if (seg.role !== 'Yardımcı' || seg.pendingPerformanceLog !== true) continue;
+    const key = normalizeOperatorName(seg.operator);
+    if (!key) continue;
+    const durationMs = getEntryDurationMs(seg);
+    if (durationMs <= 0) continue;
+    const bucket = helperBuckets.get(key) ?? {
+      displayName: seg.operator,
+      segments: [],
+      totalMs: 0,
+    };
+    bucket.segments.push(seg);
+    bucket.totalMs += durationMs;
+    helperBuckets.set(key, bucket);
+  }
+
+  const flushedHelperKeys = new Set<string>();
+  const helperPerfEntries: InterventionEntry[] = [];
+  for (const [key, bucket] of helperBuckets.entries()) {
+    const totalMins = Math.round(bucket.totalMs / 60000);
+    const meetsThreshold =
+      totalMins > 0 &&
+      (logSettings.helperMinLogMinutes <= 0 ||
+        bucket.totalMs >= logSettings.helperMinLogMinutes * 60000);
+    if (!meetsThreshold) continue;
+    flushedHelperKeys.add(key);
+    helperPerfEntries.push(
+      ...buildDaySplitPerformanceEntries(
+        bucket.segments,
+        bucket.displayName,
+        'Yardımcı',
+        'YARDIMCI OLDU',
+      ),
+    );
+  }
+
+  const finalSettledInterventions = settledInterventions.map((entry) => {
+    if (
+      entry.role === 'Yardımcı' &&
+      entry.pendingPerformanceLog === true &&
+      flushedHelperKeys.has(normalizeOperatorName(entry.operator))
+    ) {
+      return { ...entry, pendingPerformanceLog: false };
+    }
+    return entry;
+  });
+
+  const finalActiveHelperEntries = activeHelperEntries.map((entry) =>
+    flushedHelperKeys.has(normalizeOperatorName(entry.operator))
+      ? { ...entry, pendingPerformanceLog: false }
+      : entry,
+  );
+
+  const nextInterventions = [
+    ...finalSettledInterventions,
+    ...primaryEntries,
+    ...finalActiveHelperEntries,
+  ];
   const nextSummary = computeOperatorSummary(nextInterventions);
   const nextWaitingLogs: WaitingLogEntry[] = meta.waitingType
     ? [
@@ -1949,7 +2239,7 @@ export async function applyFaultPauseVariation(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
-  // Unlock primary + all active helpers so helpers can move to other work while their durations remain held
+  // Unlock primary + all active helpers so helpers can move to other work
   const unlockIds = new Set<string>();
   if (operator.id) unlockIds.add(operator.id);
   for (const op of allOperators) {
@@ -1971,21 +2261,24 @@ export async function applyFaultPauseVariation(
     });
   }
 
-  // Only log primary operator pause immediately; helper durations are processed upon fault closure.
+  // Log BOTH primary operator AND qualifying helpers immediately so daily shift totals stay accurate
+  const perfMeta = {
+    machine: liveFault.machine,
+    costCenter: liveFault.costCenter,
+    jobType: liveFault.jobType,
+    shift: liveFault.shift,
+  };
   if (primaryPerfEntries.length > 0) {
-    await recordPerformanceEntries(
-      primaryPerfEntries,
-      {
-        machine: liveFault.machine,
-        costCenter: liveFault.costCenter,
-        jobType: liveFault.jobType,
-        shift: liveFault.shift,
-      },
-      logSettings,
-    );
+    await recordPerformanceEntries(primaryPerfEntries, perfMeta, logSettings);
+  }
+  if (helperPerfEntries.length > 0) {
+    await recordPerformanceEntries(helperPerfEntries, perfMeta, {
+      ...logSettings,
+      helperMinLogMinutes: 0,
+    });
   }
 
-  return { heldHelpersCount: heldHelperEntries.length };
+  return { heldHelpersCount: finalActiveHelperEntries.length };
 }
 
 export async function markWaitingTriggerArrived(
@@ -2155,17 +2448,15 @@ export function buildClosingEntriesPreview(
     qualifyingHelperSegments.push(...bucket.segments);
 
     if (bucket.pendingMs > 0) {
-      const pendingMinutes = Math.round(bucket.pendingMs / 60000);
-      if (pendingMinutes > 0) {
-        helperPerformanceEntries.push({
-          operator: bucket.displayName,
-          role: 'Yardımcı',
-          action: 'YARDIMCI OLDU',
-          minutes: pendingMinutes,
-          ...(bucket.earliestStart ? { startedAt: bucket.earliestStart } : {}),
-          ...(bucket.latestEnd ? { endedAt: bucket.latestEnd } : {}),
-        });
-      }
+      const pendingSegments = bucket.segments.filter((seg) => seg.pendingPerformanceLog === true);
+      helperPerformanceEntries.push(
+        ...buildDaySplitPerformanceEntries(
+          pendingSegments,
+          bucket.displayName,
+          'Yardımcı',
+          'YARDIMCI OLDU',
+        ),
+      );
     }
   }
 
@@ -3479,7 +3770,7 @@ export async function manualRefreshAllData(): Promise<{
         collection(db, 'performansLoglari'),
         where('operator', '>=', ''),
         orderBy('operator'),
-        limit(200),
+        limit(250),
       ),
     ),
     getDocsFresh(query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150))),
