@@ -1,8 +1,6 @@
 import {
   ArrowLeft,
   ArrowLeftRight,
-  ChevronDown,
-  ChevronRight,
   Clock,
   Image as ImageIcon,
   Lock,
@@ -16,7 +14,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatTrDateAndTime, formatTrDuration } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
@@ -72,6 +70,7 @@ export function LiveFaultBoard({
     overdue: null,
     assigned: null,
   });
+  const autoOpenedTabsRef = useRef<Set<string>>(new Set());
   const [selectedFaultId, setSelectedFaultId] = useState<string | null>(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -145,7 +144,38 @@ export function LiveFaultBoard({
       });
   }, [activeList, currentOperator.discipline]);
 
+  // Reset auto-opened groups whenever a different operator or discipline signs in
+  useEffect(() => {
+    autoOpenedTabsRef.current.clear();
+    setOpenGroupByTab({ today: null, overdue: null, assigned: null });
+  }, [currentOperator.id, currentOperator.discipline]);
+
+  // Automatically expand the operator's own discipline group (Mekanik -> MEKANİK ARIZA, Elektrik -> ELEKTRİK ARIZA)
+  // on initial login / tab entry. Tapping the group header collapses back to the category card layout.
+  useEffect(() => {
+    if (filterMode === 'assigned') return;
+    if (currentOperator.discipline !== 'Mekanik' && currentOperator.discipline !== 'Elektrik') {
+      return;
+    }
+    const tabKey = `${currentOperator.id}:${currentOperator.discipline}:${filterMode}`;
+    if (autoOpenedTabsRef.current.has(tabKey)) return;
+    if (groupedByJobType.length === 0) return;
+
+    const ownGroup = groupedByJobType.find(([jobTypeKey]) =>
+      isOwnDisciplineJobType(jobTypeKey, currentOperator.discipline),
+    );
+    if (!ownGroup) return;
+
+    autoOpenedTabsRef.current.add(tabKey);
+    setOpenGroupByTab((prev) => ({
+      ...prev,
+      [filterMode]: prev[filterMode] ?? ownGroup[0],
+    }));
+  }, [currentOperator.id, currentOperator.discipline, filterMode, groupedByJobType]);
+
   const toggleGroup = (jobTypeKey: string) => {
+    const tabKey = `${currentOperator.id}:${currentOperator.discipline}:${filterMode}`;
+    autoOpenedTabsRef.current.add(tabKey);
     setOpenGroupByTab((prev) => ({
       ...prev,
       [filterMode]: prev[filterMode] === jobTypeKey ? null : jobTypeKey,
@@ -167,6 +197,16 @@ export function LiveFaultBoard({
   const renderFaultRow = (fault: FaultRecord) => {
     const isUnderIntervention = fault.status === 'Müdahalede';
     const isBreakPaused = isFaultBreakPaused(fault);
+    const isWaitingPart = fault.status === 'Parça Bekliyor';
+    const isWaitingExternal = fault.status === 'Dış Servis Bekliyor';
+    const isWaitingPartOrExternal = isWaitingPart || isWaitingExternal;
+    const isMyPrimary = sameOperatorName(fault.assignedTo, currentOperator.name);
+    const isMyHelper = fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
+    const isMyActiveJob = (isUnderIntervention || isBreakPaused) && (isMyPrimary || isMyHelper);
+    const otherLockedFault = !isMyActiveJob
+      ? findOperatorActiveFault(faults, currentOperator, fault.id)
+      : null;
+    const isLockedElsewhere = Boolean(otherLockedFault);
     const theme = getJobTypeCardTheme(fault.jobType);
     const durationMins = isUnderIntervention
       ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
@@ -174,120 +214,192 @@ export function LiveFaultBoard({
         ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
         : diffMinutes(fault.createdAt);
 
+    const isOverdueInToday = filterMode === 'today' && !isFaultFromToday(fault.createdAt);
+    const operatorLabel =
+      isUnderIntervention || isBreakPaused
+        ? `${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${
+            fault.helpers.length > 0
+              ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+              : ''
+          }`
+        : null;
+
+    const metaParts: string[] = [];
+    if (operatorLabel) metaParts.push(operatorLabel);
+    if (fault.costCenter) metaParts.push(fault.costCenter);
+    if (!operatorLabel && isOverdueInToday) metaParts.push('Sarkan İş');
+
+    const handleDirectAction = (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (isMyActiveJob && isBreakPaused && isMyPrimary) {
+        onRequestBreakResume(fault);
+        return;
+      }
+      if (isMyActiveJob) {
+        onOpenActiveFault(fault);
+        return;
+      }
+      if (isUnderIntervention || isBreakPaused || isWaitingPartOrExternal || isLockedElsewhere) {
+        setSelectedFaultId(fault.id);
+        return;
+      }
+      onRequestQrStart(fault);
+    };
+
     return (
       <div
         key={fault.id}
-        className={`px-3.5 py-2.5 sm:px-4 transition-colors ${
+        role="button"
+        tabIndex={0}
+        onClick={() => setSelectedFaultId(fault.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSelectedFaultId(fault.id);
+          }
+        }}
+        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left shadow-sm transition-colors ${
           isBreakPaused
-            ? 'bg-[#221608] text-white'
+            ? 'border-amber-400/35 bg-[#19140B] hover:border-amber-400/55'
             : isUnderIntervention
-              ? 'bg-[#09231B] text-white'
-              : theme.rowBgClass
+              ? 'border-emerald-400/30 bg-[#0B1715] hover:border-emerald-400/50'
+              : 'border-white/10 bg-[#101418] hover:border-white/20'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => setSelectedFaultId(fault.id)}
-          className="flex w-full items-center justify-between gap-2.5 text-left"
-        >
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span
-                className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${
-                  isBreakPaused
-                    ? 'bg-amber-400'
-                    : isUnderIntervention
-                      ? 'bg-emerald-400'
-                      : theme.squareClass
-                }`}
-                aria-hidden="true"
-              />
-              <span className="truncate text-sm sm:text-[15px] font-bold leading-snug text-white">
-                {fault.machine}
+        <div className="min-w-0 flex-1">
+          {/* Line 1: Machine Name */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate font-sans text-[13px] sm:text-[15px] font-extrabold uppercase leading-snug tracking-tight text-white">
+              {fault.machine}
+            </span>
+            {fault.machineChangeRequest && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-400/45 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <span>→ {fault.machineChangeRequest.requestedMachine}</span>
               </span>
-              {isBreakPaused ? (
-                <>
-                  <span className="inline-flex items-center gap-1 rounded-sm bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black tracking-wide text-[#070A0D]">
-                    <PauseCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span>DURAKLATILDI</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-200">
-                    <span>
-                      {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
-                      {fault.helpers.length > 0
-                        ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
-                        : ''}
-                      {fault.breakReason ? ` · ${fault.breakReason}` : ''}
-                    </span>
-                  </span>
-                </>
-              ) : isUnderIntervention ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
-                  <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>
-                    {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
-                    {fault.helpers.length > 0
-                      ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
-                      : ''}
-                  </span>
-                </span>
-              ) : (
-                fault.status !== 'Açık' && (
-                  <span className={`font-mono text-[11px] font-semibold ${theme.accentTextClass}`}>
-                    · {fault.status}
-                  </span>
-                )
-              )}
-              {!isUnderIntervention && !isBreakPaused && fault.preAssignedTo && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
-                  <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{formatShortOperatorName(fault.preAssignedTo)}</span>
-                </span>
-              )}
-              {filterMode === 'today' && !isFaultFromToday(fault.createdAt) && (
-                <span className="inline-flex items-center rounded-sm border border-amber-400/45 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                  Sarkan
-                </span>
-              )}
-              {fault.machineChangeRequest && (
-                <span className="inline-flex items-center gap-1 rounded-sm border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
-                  <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                  <span>Makine Talebi → {fault.machineChangeRequest.requestedMachine}</span>
-                </span>
-              )}
-            </div>
-
-            {!isUnderIntervention && !isBreakPaused && (
-              <p className="mt-1 pl-4 text-xs leading-snug text-zinc-400 line-clamp-1">
-                {fault.description || 'Açıklama girilmemiş'}
-              </p>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span
-              className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium tabular-nums ${
-                isBreakPaused
-                  ? 'text-amber-300'
-                  : isUnderIntervention
-                    ? 'text-emerald-200'
-                    : 'text-zinc-400'
-              }`}
-            >
-              <Clock className="h-3 w-3 opacity-75" aria-hidden="true" />
-              <span>{isBreakPaused ? `Mola ${formatTrDuration(durationMins)}` : formatTrDuration(durationMins)}</span>
-            </span>
-            <ChevronRight
-              className={`h-4 w-4 ${
-                isBreakPaused
-                  ? 'text-amber-300'
-                  : isUnderIntervention
-                    ? 'text-emerald-300'
-                    : 'text-zinc-400'
-              }`}
-              aria-hidden="true"
-            />
+          {/* Line 2: Status chip + duration / short note */}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {isUnderIntervention ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/25 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                <span>AKTİF ({formatTrDuration(durationMins)})</span>
+              </span>
+            ) : isBreakPaused ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                  <span>DURAKLATILDI ({formatTrDuration(durationMins)})</span>
+                </span>
+                {fault.breakReason && (
+                  <span className="truncate text-[11px] text-amber-200/80">
+                    {fault.breakReason}
+                  </span>
+                )}
+              </>
+            ) : isWaitingPartOrExternal ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/25 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                  <span>{isWaitingPart ? 'PARÇA BEKLİYOR' : 'DIŞ SERVİS'}</span>
+                </span>
+                {fault.description && (
+                  <span className="min-w-0 flex-1 truncate text-xs text-zinc-400">
+                    {fault.description}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-zinc-200">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${theme.squareClass}`}
+                    aria-hidden="true"
+                  />
+                  <span>BEKLEYEN</span>
+                </span>
+                <span className="font-mono text-[10px] font-medium tabular-nums text-zinc-400">
+                  {formatTrDuration(durationMins)}
+                </span>
+              </>
+            )}
           </div>
+
+          {/* Optional 1-line fault description for open waiting faults */}
+          {!isUnderIntervention && !isBreakPaused && !isWaitingPartOrExternal && fault.description && (
+            <p className="mt-1 truncate text-xs leading-snug text-zinc-300/90">
+              {fault.description}
+            </p>
+          )}
+
+          {/* Line 3: Quiet metadata (operator / cost center / pre-assigned) */}
+          {(metaParts.length > 0 || (!isUnderIntervention && !isBreakPaused && fault.preAssignedTo)) && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
+              <Users className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 truncate">
+                {!isUnderIntervention && !isBreakPaused && fault.preAssignedTo && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                    <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{formatShortOperatorName(fault.preAssignedTo)}</span>
+                  </span>
+                )}
+                {metaParts.length > 0 && (
+                  <span className="truncate">
+                    {!isUnderIntervention && !isBreakPaused && fault.preAssignedTo ? '· ' : ''}
+                    {metaParts.join(' · ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Side: Direct Tactile CTA Button */}
+        <button
+          type="button"
+          onClick={handleDirectAction}
+          className={`flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[11px] sm:text-xs font-extrabold whitespace-nowrap shadow-sm transition-transform active:scale-[0.97] ${
+            isMyActiveJob && isBreakPaused && isMyPrimary
+              ? 'bg-amber-400 text-[#070A0D] hover:bg-amber-300'
+              : isLockedElsewhere && !isUnderIntervention && !isBreakPaused && !isWaitingPartOrExternal
+                ? 'border border-white/15 bg-white/5 text-zinc-300 hover:bg-white/10'
+                : theme.primaryButtonClass
+          }`}
+        >
+          {isMyActiveJob && isBreakPaused && isMyPrimary ? (
+            canBypassQr ? (
+              <>
+                <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Devam Et</span>
+              </>
+            ) : (
+              <>
+                <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Devam Et</span>
+              </>
+            )
+          ) : isMyActiveJob || isUnderIntervention || isBreakPaused ? (
+            <span>İşi Görüntüle</span>
+          ) : isWaitingPartOrExternal ? (
+            <span>Detay / QR Okut</span>
+          ) : isLockedElsewhere ? (
+            <>
+              <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Detay</span>
+            </>
+          ) : canBypassQr ? (
+            <>
+              <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Başlat</span>
+            </>
+          ) : (
+            <>
+              <QrCode className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>QR Okut / Başla</span>
+            </>
+          )}
         </button>
       </div>
     );
@@ -397,7 +509,7 @@ export function LiveFaultBoard({
 
           return (
             <div className="flex flex-1 flex-col space-y-3.5">
-              {/* FOCAL OPENED JOB-TYPE GROUP (Always promoted to top) */}
+              {/* FOCAL OPENED JOB-TYPE GROUP (Always promoted to top; tap header to return to card grid) */}
               {focusedEntry && (() => {
                 const [jobTypeKey, groupFaults] = focusedEntry;
                 const groupTheme = getJobTypeCardTheme(jobTypeKey);
@@ -407,55 +519,71 @@ export function LiveFaultBoard({
                 const pausedInGroupCount = groupFaults.filter(
                   (f) => f.status === 'Duraklatıldı',
                 ).length;
+                const waitingPartCount = groupFaults.filter(
+                  (f) => f.status === 'Parça Bekliyor',
+                ).length;
+                const waitingExternalCount = groupFaults.filter(
+                  (f) => f.status === 'Dış Servis Bekliyor',
+                ).length;
+                const totalWaitingCount = waitingPartCount + waitingExternalCount;
+                const waitingLabel =
+                  waitingPartCount > 0 && waitingExternalCount === 0
+                    ? 'parça bekliyor'
+                    : 'bekliyor';
                 return (
                   <div
                     key={`${filterMode}::focus::${jobTypeKey}`}
-                    className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
+                    className="space-y-2.5"
                   >
                     <button
                       type="button"
                       aria-expanded="true"
+                      title="Kart düzenine dönmek için dokunun"
                       onClick={() => toggleGroup(jobTypeKey)}
-                      className={`flex min-h-[46px] sm:min-h-[50px] w-full items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
+                      className={`flex min-h-[52px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-all active:scale-[0.99] ${groupTheme.focusHeaderClass}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <ChevronDown
-                          className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
-                          aria-hidden="true"
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <JobTypeIcon
+                          jobType={jobTypeKey}
+                          className={`h-5 w-5 shrink-0 ${groupTheme.accentTextClass}`}
                         />
-                        <span
-                          className={`truncate font-sans text-base sm:text-lg font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
-                        >
+                        <span className="truncate font-sans text-[13px] sm:text-[15px] font-extrabold uppercase leading-tight tracking-tight text-white">
                           {jobTypeKey}
                         </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {pausedInGroupCount > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-xl border border-amber-400/70 bg-[#070A0D] px-2 py-0.5 font-mono text-[11px] font-bold text-amber-300 tabular-nums">
-                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-                            <span>{pausedInGroupCount} duraklatıldı</span>
+                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                        <span className="inline-flex items-baseline gap-1 rounded-lg border border-white/10 bg-[#0A1116]/90 px-2 py-1 font-mono leading-none tabular-nums">
+                          <span
+                            className={`text-[13px] font-black ${groupTheme.accentTextClass}`}
+                          >
+                            {groupFaults.length}
                           </span>
-                        )}
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-300">
+                            ARIZA
+                          </span>
+                        </span>
                         {activeInGroupCount > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/60 bg-[#070A0D] px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/25 bg-emerald-500/12 px-2 py-1 font-mono text-[11px] font-bold leading-none text-emerald-300 tabular-nums">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
                             <span>{activeInGroupCount} aktif</span>
                           </span>
                         )}
-                        <div className="flex min-w-[62px] sm:min-w-[68px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2.5 py-1 shadow-sm">
-                          <span
-                            className={`font-mono text-xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
-                          >
-                            {groupFaults.length}
+                        {totalWaitingCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/25 bg-amber-500/12 px-2 py-1 font-mono text-[11px] font-bold leading-none text-amber-300 tabular-nums">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                            <span>{totalWaitingCount} {waitingLabel}</span>
                           </span>
-                          <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                            arıza
+                        )}
+                        {pausedInGroupCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-500/15 px-2 py-1 font-mono text-[11px] font-bold leading-none text-amber-200 tabular-nums">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                            <span>{pausedInGroupCount} mola</span>
                           </span>
-                        </div>
+                        )}
                       </div>
                     </button>
 
-                    <div className="divide-y divide-white/10 border-t border-black/25">
+                    <div className="space-y-2.5">
                       {groupFaults.map((fault) => renderFaultRow(fault))}
                     </div>
                   </div>
