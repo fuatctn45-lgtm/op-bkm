@@ -23,7 +23,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { ActiveJobView } from './components/mobile/ActiveJobView';
 import { AdminPanelView } from './components/mobile/AdminPanelView';
 import { CloseFaultSheet } from './components/mobile/CloseFaultSheet';
@@ -1331,7 +1330,6 @@ export default function App() {
     return (
       <>
         <LoginPinScreen operators={operators} onPinSuccess={handlePinSuccess} />
-        <PWAUpdatePrompt />
         <OfflineIndicator />
       </>
     );
@@ -2206,7 +2204,6 @@ export default function App() {
         />
       )}
 
-      <PWAUpdatePrompt />
       <OfflineIndicator />
     </div>
   );

@@ -1,7 +1,7 @@
 import {
-  addDoc,
+  addDoc as fsAddDoc,
   collection,
-  deleteDoc,
+  deleteDoc as fsDeleteDoc,
   doc,
   documentId,
   getDoc,
@@ -11,11 +11,11 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
+  runTransaction as fsRunTransaction,
   serverTimestamp,
-  setDoc,
+  setDoc as fsSetDoc,
   Timestamp,
-  updateDoc,
+  updateDoc as fsUpdateDoc,
   where,
 } from 'firebase/firestore';
 import type {
@@ -40,10 +40,81 @@ import type {
 } from '../types/app';
 import { db, handleFirestoreError, hashPin, OperationType } from './firebase';
 import {
+  recordFirestoreDeletes,
   recordFirestoreErrorIfQuota,
   recordFirestoreReads,
+  recordFirestoreWrites,
   type QuotaReadSource,
 } from './quotaTracker';
+
+const addDoc: typeof fsAddDoc = async (...args) => {
+  const res = await fsAddDoc(...args);
+  recordFirestoreWrites(1);
+  return res;
+};
+
+const setDoc: typeof fsSetDoc = (async (...args: Parameters<typeof fsSetDoc>) => {
+  const res = await (fsSetDoc as (...a: unknown[]) => Promise<void>)(...args);
+  recordFirestoreWrites(1);
+  return res;
+}) as typeof fsSetDoc;
+
+const updateDoc: typeof fsUpdateDoc = (async (...args: Parameters<typeof fsUpdateDoc>) => {
+  const res = await (fsUpdateDoc as (...a: unknown[]) => Promise<void>)(...args);
+  recordFirestoreWrites(1);
+  return res;
+}) as typeof fsUpdateDoc;
+
+const deleteDoc: typeof fsDeleteDoc = async (...args) => {
+  const res = await fsDeleteDoc(...args);
+  recordFirestoreDeletes(1);
+  return res;
+};
+
+const runTransaction: typeof fsRunTransaction = async (firestore, updateFunction, options) => {
+  let txReads = 0;
+  let txWrites = 0;
+  let txDeletes = 0;
+  const result = await fsRunTransaction(
+    firestore,
+    async (tx) => {
+      txReads = 0;
+      txWrites = 0;
+      txDeletes = 0;
+      const wrappedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (typeof value !== 'function') return value;
+          if (prop === 'get') {
+            return (...a: unknown[]) => {
+              txReads += 1;
+              return value.apply(target, a);
+            };
+          }
+          if (prop === 'set' || prop === 'update') {
+            return (...a: unknown[]) => {
+              txWrites += 1;
+              return value.apply(target, a);
+            };
+          }
+          if (prop === 'delete') {
+            return (...a: unknown[]) => {
+              txDeletes += 1;
+              return value.apply(target, a);
+            };
+          }
+          return value.bind(target);
+        },
+      });
+      return updateFunction(wrappedTx);
+    },
+    options,
+  );
+  if (txReads > 0) recordFirestoreReads(txReads, 'arizalar', false);
+  if (txWrites > 0) recordFirestoreWrites(txWrites);
+  if (txDeletes > 0) recordFirestoreDeletes(txDeletes);
+  return result;
+};
 import { DEFAULT_ETIKET_QR_CATALOG } from '../data/defaultEtiketCatalog';
 import {
   buildArizaGirisRow,

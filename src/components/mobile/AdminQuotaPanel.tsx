@@ -93,32 +93,121 @@ export function AdminQuotaPanel({
 
   const appsScriptDailyMax = 1_440 * 5; // 7,200 reads/day max with 1-min limit:5 query
   const activeOpsEstimate = Math.max(1, operatorsCount || 7);
-  // Estimated team total so far today + full-day projection
+  const otherOpsEstimate = Math.max(0, activeOpsEstimate - 1);
+
+  // 1) Read Quota (50,000 / day)
   const estimatedTeamReadsSoFar =
-    appsScriptReadsToday + Math.max(deviceReads, Math.round((resetInfo.elapsedMinutesToday / 1440) * 180)) * activeOpsEstimate;
+    appsScriptReadsToday +
+    deviceReads +
+    otherOpsEstimate * Math.max(deviceReads, Math.round((resetInfo.elapsedMinutesToday / 1440) * 180));
   const projectedFullDayReads = Math.min(
     SPARK_DAILY_READ_LIMIT * 2,
     appsScriptDailyMax + Math.max(250, deviceReads * 1.5) * activeOpsEstimate,
   );
-
-  const usedPercentNow = Math.min(
+  const readUsedPercent = Math.min(
     100,
     Math.round((estimatedTeamReadsSoFar / SPARK_DAILY_READ_LIMIT) * 1000) / 10,
   );
-  const projectedPercent = Math.min(
+  const readProjectedPercent = Math.min(
     100,
     Math.round((projectedFullDayReads / SPARK_DAILY_READ_LIMIT) * 1000) / 10,
   );
 
-  const isQuotaExceeded =
-    liveResult?.firestoreStatus === 'quota-exceeded' || Boolean(clientStats?.lastQuotaErrorAt);
-  const statusLevel: 'ok' | 'warn' | 'danger' = isQuotaExceeded
-    ? 'danger'
-    : usedPercentNow >= 80 || projectedPercent >= 85
+  // 2) Write Quota (20,000 / day)
+  const estimatedTeamWritesSoFar =
+    deviceWrites +
+    otherOpsEstimate * Math.max(deviceWrites, Math.round((resetInfo.elapsedMinutesToday / 1440) * 20));
+  const projectedFullDayWrites = Math.min(
+    SPARK_DAILY_WRITE_LIMIT * 2,
+    Math.max(25, deviceWrites * 1.5) * activeOpsEstimate,
+  );
+  const writeUsedPercent = Math.min(
+    100,
+    Math.round((estimatedTeamWritesSoFar / SPARK_DAILY_WRITE_LIMIT) * 1000) / 10,
+  );
+  const writeProjectedPercent = Math.min(
+    100,
+    Math.round((projectedFullDayWrites / SPARK_DAILY_WRITE_LIMIT) * 1000) / 10,
+  );
+
+  // 3) Delete Quota (20,000 / day)
+  const estimatedTeamDeletesSoFar =
+    deviceDeletes +
+    otherOpsEstimate *
+      Math.max(Math.floor(deviceDeletes * 0.5), Math.round((resetInfo.elapsedMinutesToday / 1440) * 2));
+  const projectedFullDayDeletes = Math.min(
+    SPARK_DAILY_DELETE_LIMIT * 2,
+    Math.max(4, deviceDeletes * 1.5) * activeOpsEstimate,
+  );
+  const deleteUsedPercent = Math.min(
+    100,
+    Math.round((estimatedTeamDeletesSoFar / SPARK_DAILY_DELETE_LIMIT) * 1000) / 10,
+  );
+  const deleteProjectedPercent = Math.min(
+    100,
+    Math.round((projectedFullDayDeletes / SPARK_DAILY_DELETE_LIMIT) * 1000) / 10,
+  );
+
+  const getMeterLevel = (usedPct: number, projPct: number): 'ok' | 'warn' | 'danger' =>
+    usedPct >= 80 || projPct >= 85
       ? 'danger'
-      : usedPercentNow >= 55 || projectedPercent >= 65
+      : usedPct >= 55 || projPct >= 65
         ? 'warn'
         : 'ok';
+
+  const isQuotaExceeded =
+    liveResult?.firestoreStatus === 'quota-exceeded' || Boolean(clientStats?.lastQuotaErrorAt);
+  const maxUsedPercent = Math.max(readUsedPercent, writeUsedPercent, deleteUsedPercent);
+  const maxProjectedPercent = Math.max(
+    readProjectedPercent,
+    writeProjectedPercent,
+    deleteProjectedPercent,
+  );
+  const statusLevel: 'ok' | 'warn' | 'danger' = isQuotaExceeded
+    ? 'danger'
+    : getMeterLevel(maxUsedPercent, maxProjectedPercent);
+
+  const quotaMeters = [
+    {
+      id: 'reads',
+      title: 'Okuma Kotası',
+      subtitle: `${activeOpsEstimate} op + köprü tahmini`,
+      used: estimatedTeamReadsSoFar,
+      limit: SPARK_DAILY_READ_LIMIT,
+      usedPct: readUsedPercent,
+      projectedPct: readProjectedPercent,
+      deviceValue: deviceReads,
+      level: isQuotaExceeded ? ('danger' as const) : getMeterLevel(readUsedPercent, readProjectedPercent),
+      accentText: 'text-emerald-400',
+      accentBar: 'bg-emerald-400',
+    },
+    {
+      id: 'writes',
+      title: 'Yazma Kotası',
+      subtitle: `${activeOpsEstimate} op tahmini`,
+      used: estimatedTeamWritesSoFar,
+      limit: SPARK_DAILY_WRITE_LIMIT,
+      usedPct: writeUsedPercent,
+      projectedPct: writeProjectedPercent,
+      deviceValue: deviceWrites,
+      level: isQuotaExceeded ? ('danger' as const) : getMeterLevel(writeUsedPercent, writeProjectedPercent),
+      accentText: 'text-[#22D3EE]',
+      accentBar: 'bg-[#22D3EE]',
+    },
+    {
+      id: 'deletes',
+      title: 'Silme Kotası',
+      subtitle: `${activeOpsEstimate} op tahmini`,
+      used: estimatedTeamDeletesSoFar,
+      limit: SPARK_DAILY_DELETE_LIMIT,
+      usedPct: deleteUsedPercent,
+      projectedPct: deleteProjectedPercent,
+      deviceValue: deviceDeletes,
+      level: isQuotaExceeded ? ('danger' as const) : getMeterLevel(deleteUsedPercent, deleteProjectedPercent),
+      accentText: 'text-violet-400',
+      accentBar: 'bg-violet-400',
+    },
+  ];
 
   const cacheSavingsPercent =
     deviceReads + deviceCacheHits > 0
@@ -194,58 +283,75 @@ export function AdminQuotaPanel({
           </div>
         )}
 
-        {/* Daily Progress Bar */}
-        <div className="rounded-xl border border-white/10 bg-[#0D1013] p-3.5 space-y-2.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <div>
-              <div className="text-[11px] font-semibold text-zinc-400">
-                Bugünkü Tahmini Toplam Okuma ({activeOpsEstimate} operatör + bildirim köprüsü)
-              </div>
-              <div className="mt-0.5 flex items-baseline gap-2">
-                <span className="font-mono text-lg font-bold text-white">
-                  ~{formatNumberTr(estimatedTeamReadsSoFar)}
-                </span>
-                <span className="font-mono text-xs text-zinc-500">
-                  / {formatNumberTr(SPARK_DAILY_READ_LIMIT)}
-                </span>
-              </div>
-            </div>
-            <div className="text-right">
-              <div
-                className={`font-mono text-sm font-bold ${
-                  statusLevel === 'ok'
-                    ? 'text-emerald-400'
-                    : statusLevel === 'warn'
-                      ? 'text-amber-400'
-                      : 'text-red-400'
-                }`}
-              >
-                %{usedPercentNow.toFixed(1)}
-              </div>
-              <div className="text-[10px] text-zinc-500">
-                Gün sonu tahmini: ~%{projectedPercent.toFixed(0)}
-              </div>
-            </div>
-          </div>
-
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                statusLevel === 'ok'
-                  ? 'bg-emerald-400'
-                  : statusLevel === 'warn'
+        {/* All 3 Daily Quota Progress Bars (Read / Write / Delete) */}
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {quotaMeters.map((meter) => {
+              const valueColor =
+                meter.level === 'danger'
+                  ? 'text-red-400'
+                  : meter.level === 'warn'
+                    ? 'text-amber-400'
+                    : meter.accentText;
+              const barColor =
+                meter.level === 'danger'
+                  ? 'bg-red-500'
+                  : meter.level === 'warn'
                     ? 'bg-amber-400'
-                    : 'bg-red-500'
-              }`}
-              style={{ width: `${Math.max(2, Math.min(100, usedPercentNow))}%` }}
-            />
+                    : meter.accentBar;
+
+              return (
+                <div
+                  key={meter.id}
+                  className="rounded-xl border border-white/10 bg-[#0D1013] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">{meter.title}</div>
+                      <div className="text-[10px] text-zinc-500">{meter.subtitle}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className={`font-mono text-sm font-bold ${valueColor}`}>
+                        %{meter.usedPct.toFixed(1)}
+                      </div>
+                      <div className="text-[10px] text-zinc-500">
+                        Gün sonu: ~%{meter.projectedPct.toFixed(0)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-mono text-base font-bold text-white">
+                      ~{formatNumberTr(meter.used)}
+                    </span>
+                    <span className="font-mono text-xs text-zinc-500">
+                      / {formatNumberTr(meter.limit)}
+                    </span>
+                  </div>
+
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                      style={{ width: `${Math.max(2, Math.min(100, meter.usedPct))}%` }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span>Bu cihaz (gerçek):</span>
+                    <span className="font-mono font-semibold text-zinc-200">
+                      {formatNumberTr(meter.deviceValue)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0D1013] px-3.5 py-2.5 text-[11px] text-zinc-400">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
               <span>
-                Sıfırlanmaya:{' '}
+                Tüm kotaların sıfırlanmasına:{' '}
                 <strong className="font-mono text-zinc-200">
                   {resetInfo.resetInHours} sa {resetInfo.resetInMinutes} dk
                 </strong>
@@ -360,29 +466,34 @@ export function AdminQuotaPanel({
             )}
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-lg border border-white/10 bg-[#0D1013] p-2.5">
-              <div className="text-[10px] text-zinc-400">Sunucu Okuma</div>
+              <div className="text-[10px] text-zinc-400">Okuma</div>
               <div className="mt-0.5 font-mono text-base font-bold text-white">
                 {formatNumberTr(deviceReads)}
               </div>
-              <div className="text-[10px] text-zinc-500">Kotadan düşer</div>
+              <div className="text-[10px] text-zinc-500">/ 50.000</div>
             </div>
             <div className="rounded-lg border border-white/10 bg-[#0D1013] p-2.5">
               <div className="text-[10px] text-zinc-400">Önbellek</div>
               <div className="mt-0.5 font-mono text-base font-bold text-emerald-400">
                 {formatNumberTr(deviceCacheHits)}
               </div>
-              <div className="text-[10px] text-zinc-500">0 kota harcar</div>
+              <div className="text-[10px] text-zinc-500">0 kota</div>
             </div>
             <div className="rounded-lg border border-white/10 bg-[#0D1013] p-2.5">
-              <div className="text-[10px] text-zinc-400">Yazma / Silme</div>
+              <div className="text-[10px] text-zinc-400">Yazma</div>
               <div className="mt-0.5 font-mono text-base font-bold text-[#22D3EE]">
-                {formatNumberTr(deviceWrites)} / {formatNumberTr(deviceDeletes)}
+                {formatNumberTr(deviceWrites)}
               </div>
-              <div className="text-[10px] text-zinc-500">
-                Limit {formatNumberTr(SPARK_DAILY_WRITE_LIMIT)} / {formatNumberTr(SPARK_DAILY_DELETE_LIMIT)}
+              <div className="text-[10px] text-zinc-500">/ 20.000</div>
+            </div>
+            <div className="rounded-lg border border-white/10 bg-[#0D1013] p-2.5">
+              <div className="text-[10px] text-zinc-400">Silme</div>
+              <div className="mt-0.5 font-mono text-base font-bold text-violet-400">
+                {formatNumberTr(deviceDeletes)}
               </div>
+              <div className="text-[10px] text-zinc-500">/ 20.000</div>
             </div>
           </div>
 

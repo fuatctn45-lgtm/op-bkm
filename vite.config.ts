@@ -8,9 +8,13 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const isCapacitor = process.env.VITE_CAPACITOR === 'true';
   const base = isCapacitor ? './' : process.env.VITE_BASE_PATH || '/';
+  const buildId = new Date().toISOString();
 
   return {
     base,
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     build: {
       target: ['es2020', 'chrome80', 'safari14'],
       cssTarget: ['chrome80', 'safari14'],
@@ -20,7 +24,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         disable: isCapacitor,
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -65,11 +69,14 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**', '**/firebase-messaging-sw.js'],
+          globIgnores: [
+            '**/assets/aistudio/**',
+            '**/firebase-messaging-sw.js',
+            '**/version.json',
+          ],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
-          skipWaiting: true,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -107,7 +114,8 @@ export default defineConfig(() => {
       }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Also strips unused chat screenshots from dist/.
+      // in production builds. Also strips unused chat screenshots from dist/
+      // and writes version.json for reliable PWA update detection.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -124,6 +132,13 @@ export default defineConfig(() => {
           const unusedAistudioDir = path.resolve(distDir, 'assets/aistudio');
           if (fs.existsSync(unusedAistudioDir)) {
             fs.rmSync(unusedAistudioDir, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              JSON.stringify({buildId}),
+              'utf8',
+            );
           }
         },
       },
