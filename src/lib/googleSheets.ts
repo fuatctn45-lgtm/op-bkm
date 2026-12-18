@@ -262,11 +262,11 @@ function sendFcmPushToRecords(records, title, body, extraData) {
       message: {
         token: tok,
         notification: {
-          title: String(title || 'Yeni Arıza'),
+          title: String(title || 'Arıza Bildirimi'),
           body: String(body || '')
         },
         data: {
-          title: String(title || 'Yeni Arıza'),
+          title: String(title || 'Arıza Bildirimi'),
           body: String(body || ''),
           faultId: String((extraData && extraData.faultId) || ''),
           tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
@@ -285,10 +285,10 @@ function sendFcmPushToRecords(records, title, body, extraData) {
             TTL: '300'
           },
           notification: {
-            title: String(title || 'Yeni Arıza'),
+            title: String(title || 'Arıza Bildirimi'),
             body: String(body || ''),
-            icon: 'pwa-192x192.png',
-            badge: 'pwa-192x192.png',
+            icon: 'notification-icon.png',
+            badge: 'notification-icon.png',
             tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
             requireInteraction: true
           }
@@ -507,7 +507,7 @@ function checkNewFaultsAndPush() {
     var desc = readFsStr(f, ['description', 'aciklama', 'arizaAciklama']);
     var userName = readFsStr(f, ['userName', 'bildiren', 'acan']);
 
-    var title = '🚨 YENİ ARIZA • ' + machine + (jobType ? ' (' + jobType + ')' : '');
+    var title = '🚨 Arıza Bildirimi • ' + machine + (jobType ? ' (' + jobType + ')' : '');
     var bodyParts = [];
     if (costCenter) bodyParts.push('Bölüm: ' + costCenter);
     if (desc) bodyParts.push(desc);
@@ -584,18 +584,39 @@ function doPost(e) {
       });
       var resNew = sendFcmPushToRecords(
         targets,
-        data.title || ('🚨 YENİ ARIZA • ' + (data.machine || 'Makine')),
+        data.title || ('🚨 Arıza Bildirimi • ' + (data.machine || 'Makine')),
         data.body || 'Müdahale için dokunun.',
         { faultId: data.faultId || '', tag: 'ariza-' + (data.faultId || 'yeni') }
       );
       return ContentService.createTextOutput(JSON.stringify(resNew)).setMimeType(ContentService.MimeType.JSON);
     }
 
-    if (action === 'notify_assignment' || action === 'notify_team_chat') {
-      // Yalnızca yeni arıza bildirimleri aktif; görev atama ve sohbet push bildirimleri kapalı.
+    if (action === 'notify_assignment') {
+      // Görev atama push bildirimi kapalı.
       return ContentService.createTextOutput(
         JSON.stringify({ ok: true, skipped: true, disabled: true, sent: 0 })
       ).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'notify_team_chat') {
+      // İçerik göstermeden yalnızca "Sohbet alanında yeni mesaj var" uyarısı gönderir (0 Firestore okuması).
+      var msgId = String(data.messageId || '').trim();
+      if (msgId && !claimChatNotificationOnce(msgId)) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: true, skipped: true, sent: 0 })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var senderNorm = normTr(data.senderName || '');
+      var chatTargets = readAllTokenRecords().filter(function(r) {
+        return !senderNorm || normTr(r.operatorName) !== senderNorm;
+      });
+      var resChat = sendFcmPushToRecords(
+        chatTargets,
+        'Arıza Bildirimi',
+        'Sohbet alanında yeni mesaj var.',
+        { faultId: '', tag: 'ekip-sohbeti', type: 'team_chat', tab: 'chat' }
+      );
+      return ContentService.createTextOutput(JSON.stringify(resChat)).setMimeType(ContentService.MimeType.JSON);
     }
 
     if (action === 'test_push') {
@@ -607,8 +628,8 @@ function doPost(e) {
       }
       var resTest = sendFcmPushToRecords(
         testTokens,
-        data.title || '🔔 Bakım Takip • Test Bildirimi',
-        data.body || 'Kilit ekranı bildirim sistemi aktif!',
+        data.title || '🔔 Arıza Bildirimi • Test',
+        data.body || 'Arıza Bildirimi sistemi aktif!',
         { faultId: 'test', tag: 'bakim-test' }
       );
       return ContentService.createTextOutput(JSON.stringify(resTest)).setMimeType(ContentService.MimeType.JSON);

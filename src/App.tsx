@@ -109,6 +109,7 @@ import {
   showLocalFaultNotification,
   subscribeForegroundPushMessages,
   triggerNewFaultPushViaWebhook,
+  triggerTeamChatPushViaWebhook,
   vibrateFaultAlert,
   type PushPermissionState,
 } from './lib/pushNotificationService';
@@ -670,8 +671,7 @@ export default function App() {
     void subscribeForegroundPushMessages(({ title, body, type, tab }) => {
       if (!active) return;
       if (type === 'team_chat' || tab === 'chat') {
-        // Foreground team chat message: the live Firestore snapshot listener already handles
-        // audio chime, banner, and unread badge.
+        showToast('success', 'Arıza Bildirimi — Sohbet alanında yeni mesaj var.');
         return;
       }
       playFaultAlertTone();
@@ -1766,7 +1766,7 @@ export default function App() {
             linkedFault={chatLinkedFault}
             onClearLinkedFault={() => setChatLinkedFault(null)}
             onSendMessage={async (text, linked) => {
-              await sendTeamMessage({
+              const messageId = await sendTeamMessage({
                 senderName: currentOperator.name,
                 senderDiscipline: currentOperator.discipline,
                 senderUid: currentOperator.id,
@@ -1774,6 +1774,12 @@ export default function App() {
                 machine: linked?.machine ?? null,
                 faultId: linked?.id ?? null,
               });
+              if (pushSettings.enabled && sheetsWebhookUrl) {
+                void triggerTeamChatPushViaWebhook(sheetsWebhookUrl, {
+                  messageId,
+                  senderName: currentOperator.name,
+                }).catch(() => {});
+              }
             }}
             onDeleteMessage={async (msgId) => {
               await deleteTeamMessageByAdmin(msgId);

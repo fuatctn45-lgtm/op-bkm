@@ -23,13 +23,13 @@ messaging.onBackgroundMessage(function (payload) {
   }
 
   var data = (payload && payload.data) || {};
-  var title = data.title || 'Yeni Arıza Bildirimi';
+  var title = data.title || 'Arıza Bildirimi';
   var body = data.body || 'Müdahale etmek için uygulamayı açın.';
   var tag = data.tag || data.faultId || 'bakim-takip-ariza';
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)
   var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
-  var iconUrl = baseScope + 'pwa-192x192.png';
+  var iconUrl = baseScope + 'notification-icon.png';
 
   var targetTab = data.tab || '';
   var targetUrl = data.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);

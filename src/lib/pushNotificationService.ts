@@ -79,7 +79,7 @@ export function formatNewFaultPushMessage(fault: Pick<FaultRecord, 'machine' | '
   body: string;
 } {
   const unitTag = fault.jobType ? ` (${fault.jobType})` : '';
-  const title = `🚨 YENİ ARIZA • ${fault.machine}${unitTag}`;
+  const title = `🚨 Arıza Bildirimi • ${fault.machine}${unitTag}`;
   const parts: string[] = [];
   if (fault.costCenter) parts.push(`Bölüm: ${fault.costCenter}`);
   if (fault.description) parts.push(fault.description);
@@ -96,24 +96,17 @@ export function formatAssignmentPushMessage(
   operatorName: string,
 ): { title: string; body: string } {
   const shortName = formatShortOperatorName(operatorName);
-  const title = `🔧 GÖREV ATANDI • ${fault.machine}`;
+  const title = `🔧 Arıza Bildirimi • ${fault.machine}`;
   const desc = fault.description ? ` (${fault.description})` : '';
   const body = `${shortName}, ${fault.machine} arızası size atandı${desc}. Başlamak için QR okutun.`;
   return { title, body };
 }
 
-export function formatTeamChatPushMessage(input: {
-  senderName: string;
-  text: string;
-  machine?: string | null;
-}): { title: string; body: string } {
-  const shortSender = formatShortOperatorName(input.senderName);
-  const title = '💬 Ekip Sohbeti • Yeni Mesaj';
-  const cleaned = input.text.trim().replace(/\s+/g, ' ');
-  const preview = cleaned.length > 120 ? `${cleaned.slice(0, 117)}...` : cleaned;
-  const machinePrefix = input.machine ? `[${input.machine}] ` : '';
-  const body = `${shortSender}: ${machinePrefix}${preview || 'Yeni ekip mesajı var.'}`;
-  return { title, body };
+export function formatTeamChatPushMessage(): { title: string; body: string } {
+  return {
+    title: 'Arıza Bildirimi',
+    body: 'Sohbet alanında yeni mesaj var.',
+  };
 }
 
 export async function showLocalFaultNotification(
@@ -123,7 +116,7 @@ export async function showLocalFaultNotification(
 ): Promise<boolean> {
   if (getNotificationPermissionState() !== 'granted') return false;
   const baseUrl = import.meta.env.BASE_URL || './';
-  const icon = `${baseUrl}pwa-192x192.png`;
+  const icon = `${baseUrl}notification-icon.png`;
 
   try {
     if ('serviceWorker' in navigator) {
@@ -403,7 +396,7 @@ export async function subscribeForegroundPushMessages(
     if (!supported) return () => {};
     const messaging = getMessaging(app);
     return onMessage(messaging, (payload: MessagePayload) => {
-      const title = payload.notification?.title || payload.data?.title || 'Yeni Arıza Bildirimi';
+      const title = payload.notification?.title || payload.data?.title || 'Arıza Bildirimi';
       const body = payload.notification?.body || payload.data?.body || '';
       const faultId = payload.data?.faultId;
       const type = payload.data?.type;
@@ -456,19 +449,14 @@ export async function triggerTeamChatPushViaWebhook(
   input: {
     messageId: string;
     senderName: string;
-    senderDiscipline?: string;
-    text: string;
-    machine?: string | null;
   },
 ): Promise<void> {
   if (!sheetsWebhookUrl.trim()) return;
-  const { title, body } = formatTeamChatPushMessage(input);
+  const { title, body } = formatTeamChatPushMessage();
   await postToPushWebhook(sheetsWebhookUrl, {
     action: 'notify_team_chat',
     messageId: input.messageId,
     senderName: input.senderName,
-    senderDiscipline: input.senderDiscipline || '',
-    machine: input.machine || '',
     title,
     body,
   });
@@ -487,7 +475,7 @@ export async function sendTestPushViaWebhook(
   return postToPushWebhook(sheetsWebhookUrl, {
     action: 'test_push',
     targetOperatorName: operatorName,
-    title: '🔔 Bakım Takip • Test Bildirimi',
-    body: `${formatShortOperatorName(operatorName)}, arıza bildirim sistemi başarıyla çalışıyor!`,
+    title: '🔔 Arıza Bildirimi • Test',
+    body: `${formatShortOperatorName(operatorName)}, Arıza Bildirimi sistemi başarıyla çalışıyor!`,
   });
 }

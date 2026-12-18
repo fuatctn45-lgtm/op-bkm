@@ -2511,7 +2511,7 @@ export function AdminPanelView({
                 </div>
 
                 <p className="text-[11px] leading-relaxed text-zinc-400">
-                  Kartsız ve tamamen ücretsiz çalışır. Yalnızca yeni arıza geldiğinde program tamamen kapalı olsa bile her dakika kontrol edilerek operatörlerin telefon kilit ekranına sesli/titreşimli bildirim gider (görev atama ve ekip sohbeti bildirimleri kapalıdır).
+                  Kartsız ve tamamen ücretsiz çalışır. Yeni arıza geldiğinde (kapalıyken her dakika kontrol edilir) ve sohbete mesaj yazıldığında (içerik göstermeden yalnızca “yeni mesaj var” uyarısı) <strong className="text-zinc-200">Arıza Bildirimi</strong> başlığıyla telefon kilit ekranına bildirim gider. Görev atama bildirimleri kapalıdır.
                 </p>
 
                 <ol className="list-decimal pl-4 space-y-1.5 text-[11px] leading-relaxed text-zinc-400">
