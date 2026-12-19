@@ -502,11 +502,10 @@ function checkNewFaultsAndPush() {
 
     if (!claimFaultNotificationOnce(faultId)) continue;
 
-    var machine = readFsStr(f, ['machine', 'makine', 'isIstekMakine']) || 'Makine';
     var jobType = readFsStr(f, ['jobType', 'isTuru', 'tur']);
 
     var title = 'Arıza Bildirimi';
-    var body = jobType ? (machine + ' — ' + jobType) : machine;
+    var body = 'Arıza geldi.';
 
     var targets = tokens.filter(function(r) {
       return matchesDiscipline(r.discipline, r.role, jobType);
@@ -576,12 +575,10 @@ function doPost(e) {
       var targets = allTokens.filter(function(r) {
         return matchesDiscipline(r.discipline, r.role, data.jobType || '');
       });
-      var faultMachine = String(data.machine || 'Makine').trim();
-      var faultJobType = String(data.jobType || '').trim();
       var resNew = sendFcmPushToRecords(
         targets,
-        'Arıza Bildirimi',
-        faultJobType ? (faultMachine + ' — ' + faultJobType) : faultMachine,
+        String(data.title || 'Arıza Bildirimi'),
+        String(data.body || 'Arıza geldi.'),
         { faultId: data.faultId || '', tag: 'ariza-' + (data.faultId || 'yeni') }
       );
       return ContentService.createTextOutput(JSON.stringify(resNew)).setMimeType(ContentService.MimeType.JSON);
@@ -595,21 +592,22 @@ function doPost(e) {
     }
 
     if (action === 'notify_team_chat') {
-      // İçerik göstermeden yalnızca "Sohbet alanında yeni mesaj var" uyarısı gönderir (0 Firestore okuması).
+      // İçerik göstermeden genel "Sistem mesajı geldi." uyarısı gönderir (0 Firestore okuması).
+      // Yalnızca gönderen tek cihaz (senderToken) hariç tutulur; aynı hesabın diğer cihazlarına da gider.
       var msgId = String(data.messageId || '').trim();
       if (msgId && !claimChatNotificationOnce(msgId)) {
         return ContentService.createTextOutput(
           JSON.stringify({ ok: true, skipped: true, sent: 0 })
         ).setMimeType(ContentService.MimeType.JSON);
       }
-      var senderNorm = normTr(data.senderName || '');
+      var senderToken = String(data.senderToken || '').trim();
       var chatTargets = readAllTokenRecords().filter(function(r) {
-        return !senderNorm || normTr(r.operatorName) !== senderNorm;
+        return !senderToken || r.token !== senderToken;
       });
       var resChat = sendFcmPushToRecords(
         chatTargets,
-        'Sistem Mesajı',
-        'Sohbet alanında yeni mesaj var.',
+        String(data.title || 'Sistem Mesajı'),
+        String(data.body || 'Sistem mesajı geldi.'),
         { faultId: '', tag: 'ekip-sohbeti-' + (msgId || Date.now()), type: 'team_chat', tab: 'chat' }
       );
       return ContentService.createTextOutput(JSON.stringify(resChat)).setMimeType(ContentService.MimeType.JSON);

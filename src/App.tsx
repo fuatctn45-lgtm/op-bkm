@@ -246,6 +246,7 @@ export default function App() {
   const seenFaultIdsRef = useRef<Set<string>>(new Set());
   const faultsBootstrappedRef = useRef(false);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const localSentMessageIdsRef = useRef<Set<string>>(new Set());
   const messagesBootstrappedRef = useRef(false);
   const lastChatAlertMsRef = useRef(0);
   const [pushSettings, setPushSettings] = useState<PushNotificationSettings>({
@@ -638,10 +639,10 @@ export default function App() {
       setIncomingFaultBanner(relevant);
       playFaultAlertTone();
       vibrateFaultAlert();
-      // If sheetsWebhookUrl is present, triggerNewFaultPushViaWebhook already dispatches
-      // the official FCM push with the gear icon to all relevant operators' devices.
-      // Only fall back to local notification if FCM webhook is NOT configured AND document is hidden.
-      if (!sheetsWebhookUrl.trim() && document.visibilityState !== 'visible') {
+      const windowUnfocused =
+        document.visibilityState !== 'visible' ||
+        (typeof document.hasFocus === 'function' && !document.hasFocus());
+      if (windowUnfocused) {
         const msg = formatNewFaultPushMessage(relevant);
         void showLocalFaultNotification(msg.title, msg.body, `ariza-${relevant.id}`);
       }
@@ -690,7 +691,7 @@ export default function App() {
     };
   }, []);
 
-  // Detect brand-new incoming team messages from other operators -> instant alert tone, vibration & toast
+  // Detect brand-new incoming team messages from other devices -> instant alert tone, vibration, toast & OS notification
   useEffect(() => {
     if (!messagesBootstrappedRef.current || !currentOperator) return;
     const newlyArrived = messages.filter((m) => !seenMessageIdsRef.current.has(m.id));
@@ -700,52 +701,72 @@ export default function App() {
       seenMessageIdsRef.current.add(m.id);
     }
 
-    const fromOthers = newlyArrived.filter(
-      (m) => !sameOperatorName(m.senderName, currentOperator.name),
+    const fromOtherDevices = newlyArrived.filter(
+      (m) => !localSentMessageIdsRef.current.has(m.id),
     );
-    if (fromOthers.length === 0 || activeTab === 'chat') return;
+    if (fromOtherDevices.length === 0) return;
 
-    const now = Date.now();
-    if (now - lastChatAlertMsRef.current >= 2500) {
-      lastChatAlertMsRef.current = now;
-      playFaultAlertTone();
-      vibrateFaultAlert();
-      showToast('success', 'Sistem Mesajı — Sohbet alanında yeni mesaj var.');
+    const windowUnfocused =
+      document.visibilityState !== 'visible' ||
+      (typeof document.hasFocus === 'function' && !document.hasFocus());
+
+    if (activeTab !== 'chat' || windowUnfocused) {
+      const now = Date.now();
+      if (now - lastChatAlertMsRef.current >= 2500) {
+        lastChatAlertMsRef.current = now;
+        playFaultAlertTone();
+        vibrateFaultAlert();
+        showToast('success', 'Sistem Mesajı — Sistem mesajı geldi.');
+      }
+
+      if (windowUnfocused) {
+        const latest = fromOtherDevices[fromOtherDevices.length - 1];
+        void showLocalFaultNotification(
+          'Sistem Mesajı',
+          'Sistem mesajı geldi.',
+          `ekip-sohbeti-${latest.id}`,
+        );
+      }
     }
+  }, [messages, currentOperator, activeTab]);
 
-    if (
-      pushSettings.enabled &&
-      !sheetsWebhookUrl.trim() &&
-      document.visibilityState !== 'visible'
-    ) {
-      const latest = fromOthers[fromOthers.length - 1];
-      void showLocalFaultNotification(
-        'Sistem Mesajı',
-        'Sohbet alanında yeni mesaj var.',
-        `ekip-sohbeti-${latest.id}`,
-      );
-    }
-  }, [messages, currentOperator, activeTab, pushSettings.enabled, sheetsWebhookUrl]);
-
-  // Listen for foreground FCM messages (e.g., Admin assignment push, team chat push, or test push while app is open)
+  // Listen for foreground FCM messages (e.g., team chat push, fault push, or test push while app is open)
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     let active = true;
-    void subscribeForegroundPushMessages(({ title, body, type, tab }) => {
+    void subscribeForegroundPushMessages(({ title, body, faultId, tag, type, tab }) => {
       if (!active) return;
+      const windowUnfocused =
+        document.visibilityState !== 'visible' ||
+        (typeof document.hasFocus === 'function' && !document.hasFocus());
+
       if (type === 'team_chat' || tab === 'chat') {
         const now = Date.now();
         if (now - lastChatAlertMsRef.current >= 2500) {
           lastChatAlertMsRef.current = now;
           playFaultAlertTone();
           vibrateFaultAlert();
-          showToast('success', 'Sistem Mesajı — Sohbet alanında yeni mesaj var.');
+          showToast('success', `${title} — ${body}`);
+        }
+        if (windowUnfocused) {
+          void showLocalFaultNotification(
+            title || 'Sistem Mesajı',
+            body || 'Sistem mesajı geldi.',
+            tag || `ekip-sohbeti-${Date.now()}`,
+          );
         }
         return;
       }
       playFaultAlertTone();
       vibrateFaultAlert();
       showToast('success', `${title}${body ? ` — ${body}` : ''}`);
+      if (windowUnfocused) {
+        void showLocalFaultNotification(
+          title || 'Arıza Bildirimi',
+          body || 'Arıza geldi.',
+          tag || (faultId ? `ariza-${faultId}` : `bakim-takip-${Date.now()}`),
+        );
+      }
     }).then((unsub) => {
       if (active) {
         cleanup = unsub;
@@ -1842,7 +1863,8 @@ export default function App() {
                 machine: linked?.machine ?? null,
                 faultId: linked?.id ?? null,
               });
-              if (pushSettings.enabled && sheetsWebhookUrl) {
+              localSentMessageIdsRef.current.add(messageId);
+              if (sheetsWebhookUrl) {
                 void triggerTeamChatPushViaWebhook(sheetsWebhookUrl, {
                   messageId,
                   senderName: currentOperator.name,

@@ -26,7 +26,7 @@ messaging.onBackgroundMessage(function (payload) {
   var targetTab = data.tab || '';
   var isTeamChat = data.type === 'team_chat' || targetTab === 'chat';
   var title = data.title || (isTeamChat ? 'Sistem Mesajı' : 'Arıza Bildirimi');
-  var body = data.body || (isTeamChat ? 'Sohbet alanında yeni mesaj var.' : 'Müdahale etmek için uygulamayı açın.');
+  var body = data.body || (isTeamChat ? 'Sistem mesajı geldi.' : 'Arıza geldi.');
   var tag = data.tag || (isTeamChat ? 'ekip-sohbeti-' + Date.now() : data.faultId || 'bakim-takip-ariza');
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)

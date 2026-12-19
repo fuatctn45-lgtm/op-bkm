@@ -74,15 +74,16 @@ export function vibrateFaultAlert(): void {
   }
 }
 
-export function formatNewFaultPushMessage(fault: Pick<FaultRecord, 'machine' | 'costCenter' | 'jobType' | 'description' | 'userName'>): {
+export function formatNewFaultPushMessage(
+  _fault?: Pick<FaultRecord, 'machine' | 'costCenter' | 'jobType' | 'description' | 'userName'>,
+): {
   title: string;
   body: string;
 } {
-  const title = 'Arıza Bildirimi';
-  const machine = (fault.machine || 'Makine').trim();
-  const jobType = (fault.jobType || '').trim();
-  const body = jobType ? `${machine} — ${jobType}` : machine;
-  return { title, body };
+  return {
+    title: 'Arıza Bildirimi',
+    body: 'Arıza geldi.',
+  };
 }
 
 export function formatAssignmentPushMessage(
@@ -99,8 +100,16 @@ export function formatAssignmentPushMessage(
 export function formatTeamChatPushMessage(): { title: string; body: string } {
   return {
     title: 'Sistem Mesajı',
-    body: 'Sohbet alanında yeni mesaj var.',
+    body: 'Sistem mesajı geldi.',
   };
+}
+
+export function getSavedPushToken(): string {
+  try {
+    return localStorage.getItem(LAST_TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 export async function showLocalFaultNotification(
@@ -118,13 +127,15 @@ export async function showLocalFaultNotification(
       const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
       const activeReg = regs.find((r) => r.active);
       if (activeReg && typeof activeReg.showNotification === 'function') {
-        await activeReg.showNotification(title, {
+        const swOptions: NotificationOptions & { renotify?: boolean } = {
           body,
           icon,
           badge,
           tag: tag || 'bakim-takip-ariza',
+          renotify: true,
           requireInteraction: true,
-        });
+        };
+        await activeReg.showNotification(title, swOptions);
         return true;
       }
     }
@@ -381,6 +392,7 @@ export async function subscribeForegroundPushMessages(
     title: string;
     body: string;
     faultId?: string;
+    tag?: string;
     type?: string;
     tab?: string;
   }) => void,
@@ -391,12 +403,20 @@ export async function subscribeForegroundPushMessages(
     if (!supported) return () => {};
     const messaging = getMessaging(app);
     return onMessage(messaging, (payload: MessagePayload) => {
-      const title = payload.notification?.title || payload.data?.title || 'Arıza Bildirimi';
-      const body = payload.notification?.body || payload.data?.body || '';
-      const faultId = payload.data?.faultId;
       const type = payload.data?.type;
       const tab = payload.data?.tab;
-      onPayload({ title, body, faultId, type, tab });
+      const isChat = type === 'team_chat' || tab === 'chat';
+      const title =
+        payload.notification?.title ||
+        payload.data?.title ||
+        (isChat ? 'Sistem Mesajı' : 'Arıza Bildirimi');
+      const body =
+        payload.notification?.body ||
+        payload.data?.body ||
+        (isChat ? 'Sistem mesajı geldi.' : 'Arıza geldi.');
+      const faultId = payload.data?.faultId;
+      const tag = payload.data?.tag;
+      onPayload({ title, body, faultId, tag, type, tab });
     });
   } catch {
     return () => {};
@@ -444,14 +464,24 @@ export async function triggerTeamChatPushViaWebhook(
   input: {
     messageId: string;
     senderName: string;
+    senderToken?: string;
   },
-): Promise<void> {
-  if (!sheetsWebhookUrl.trim()) return;
+): Promise<{
+  ok: boolean;
+  sent?: number;
+  failed?: number;
+  tokensCount?: number;
+  skipped?: boolean;
+  error?: string;
+}> {
+  if (!sheetsWebhookUrl.trim()) return { ok: false, error: 'Webhook tanımlı değil.' };
   const { title, body } = formatTeamChatPushMessage();
-  await postToPushWebhook(sheetsWebhookUrl, {
+  const senderToken = (input.senderToken ?? getSavedPushToken()).trim();
+  return postToPushWebhook(sheetsWebhookUrl, {
     action: 'notify_team_chat',
     messageId: input.messageId,
     senderName: input.senderName,
+    senderToken,
     title,
     body,
   });
