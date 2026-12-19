@@ -110,7 +110,8 @@ export async function showLocalFaultNotification(
 ): Promise<boolean> {
   if (getNotificationPermissionState() !== 'granted') return false;
   const baseUrl = import.meta.env.BASE_URL || './';
-  const icon = `${baseUrl}notification-icon.png`;
+  const icon = `${baseUrl}notification-icon.png?v=akg2`;
+  const badge = `${baseUrl}notification-badge.png?v=akg2`;
 
   try {
     if ('serviceWorker' in navigator) {
@@ -120,7 +121,7 @@ export async function showLocalFaultNotification(
         await activeReg.showNotification(title, {
           body,
           icon,
-          badge: icon,
+          badge,
           tag: tag || 'bakim-takip-ariza',
           requireInteraction: true,
         });

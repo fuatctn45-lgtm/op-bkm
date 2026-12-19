@@ -29,7 +29,8 @@ messaging.onBackgroundMessage(function (payload) {
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)
   var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
-  var iconUrl = baseScope + 'notification-icon.png';
+  var iconUrl = baseScope + 'notification-icon.png?v=akg2';
+  var badgeUrl = baseScope + 'notification-badge.png?v=akg2';
 
   var targetTab = data.tab || '';
   var targetUrl = data.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);
@@ -37,7 +38,7 @@ messaging.onBackgroundMessage(function (payload) {
   return self.registration.showNotification(title, {
     body: body,
     icon: iconUrl,
-    badge: iconUrl,
+    badge: badgeUrl,
     tag: tag,
     renotify: false,
     requireInteraction: true,

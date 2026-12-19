@@ -287,8 +287,8 @@ function sendFcmPushToRecords(records, title, body, extraData) {
           notification: {
             title: String(title || 'Arıza Bildirimi'),
             body: String(body || ''),
-            icon: 'notification-icon.png',
-            badge: 'notification-icon.png',
+            icon: 'notification-icon.png?v=akg2',
+            badge: 'notification-badge.png?v=akg2',
             tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
             requireInteraction: true
           }
