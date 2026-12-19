@@ -26,7 +26,6 @@ export default defineConfig(() => {
         disable: isCapacitor,
         registerType: 'prompt',
         includeAssets: [
-          'icon.svg',
           'apple-touch-icon.png',
           'notification-icon.png',
           'notification-badge.png',
@@ -36,8 +35,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: base,
-          name: 'Bakım Müdahale & Arıza Takip',
-          short_name: 'Bakım Takip',
+          name: 'AKG',
+          short_name: 'AKG',
           description:
             'Android ve iOS uyumlu makine bakım müdahale, arıza takip, planlı bakım ve ekip mesajlaşma uygulaması.',
           theme_color: '#070A0D',
@@ -49,19 +48,19 @@ export default defineConfig(() => {
           lang: 'tr',
           icons: [
             {
-              src: `${base}pwa-192x192.png`,
+              src: `${base}pwa-192x192.png?v=akg3`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-512x512.png`,
+              src: `${base}pwa-512x512.png?v=akg3`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-maskable-512x512.png`,
+              src: `${base}pwa-maskable-512x512.png?v=akg3`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

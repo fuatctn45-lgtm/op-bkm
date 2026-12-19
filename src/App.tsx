@@ -710,7 +710,7 @@ export default function App() {
       lastChatAlertMsRef.current = now;
       playFaultAlertTone();
       vibrateFaultAlert();
-      showToast('success', 'Yeni Mesaj — Sohbet alanında yeni mesaj var.');
+      showToast('success', 'Sistem Mesajı — Sohbet alanında yeni mesaj var.');
     }
 
     if (
@@ -720,7 +720,7 @@ export default function App() {
     ) {
       const latest = fromOthers[fromOthers.length - 1];
       void showLocalFaultNotification(
-        'Arıza Bildirimi',
+        'Sistem Mesajı',
         'Sohbet alanında yeni mesaj var.',
         `ekip-sohbeti-${latest.id}`,
       );
@@ -739,7 +739,7 @@ export default function App() {
           lastChatAlertMsRef.current = now;
           playFaultAlertTone();
           vibrateFaultAlert();
-          showToast('success', 'Yeni Mesaj — Sohbet alanında yeni mesaj var.');
+          showToast('success', 'Sistem Mesajı — Sohbet alanında yeni mesaj var.');
         }
         return;
       }

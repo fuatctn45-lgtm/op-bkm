@@ -287,8 +287,8 @@ function sendFcmPushToRecords(records, title, body, extraData) {
           notification: {
             title: String(title || 'Arıza Bildirimi'),
             body: String(body || ''),
-            icon: 'notification-icon.png?v=akg2',
-            badge: 'notification-badge.png?v=akg2',
+            icon: 'notification-icon.png?v=akg3',
+            badge: 'notification-badge.png?v=akg3',
             tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
             renotify: true,
             requireInteraction: true
@@ -608,7 +608,7 @@ function doPost(e) {
       });
       var resChat = sendFcmPushToRecords(
         chatTargets,
-        'Arıza Bildirimi',
+        'Sistem Mesajı',
         'Sohbet alanında yeni mesaj var.',
         { faultId: '', tag: 'ekip-sohbeti-' + (msgId || Date.now()), type: 'team_chat', tab: 'chat' }
       );
@@ -624,7 +624,7 @@ function doPost(e) {
       }
       var resTest = sendFcmPushToRecords(
         testTokens,
-        data.title || '🔔 Arıza Bildirimi • Test',
+        data.title || 'Arıza Bildirimi • Test',
         data.body || 'Arıza Bildirimi sistemi aktif!',
         { faultId: 'test', tag: 'bakim-test' }
       );

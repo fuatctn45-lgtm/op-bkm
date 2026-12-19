@@ -90,7 +90,7 @@ export function formatAssignmentPushMessage(
   operatorName: string,
 ): { title: string; body: string } {
   const shortName = formatShortOperatorName(operatorName);
-  const title = `🔧 Arıza Bildirimi • ${fault.machine}`;
+  const title = `Arıza Bildirimi • ${fault.machine}`;
   const desc = fault.description ? ` (${fault.description})` : '';
   const body = `${shortName}, ${fault.machine} arızası size atandı${desc}. Başlamak için QR okutun.`;
   return { title, body };
@@ -98,7 +98,7 @@ export function formatAssignmentPushMessage(
 
 export function formatTeamChatPushMessage(): { title: string; body: string } {
   return {
-    title: 'Arıza Bildirimi',
+    title: 'Sistem Mesajı',
     body: 'Sohbet alanında yeni mesaj var.',
   };
 }
@@ -110,8 +110,8 @@ export async function showLocalFaultNotification(
 ): Promise<boolean> {
   if (getNotificationPermissionState() !== 'granted') return false;
   const baseUrl = import.meta.env.BASE_URL || './';
-  const icon = `${baseUrl}notification-icon.png?v=akg2`;
-  const badge = `${baseUrl}notification-badge.png?v=akg2`;
+  const icon = `${baseUrl}notification-icon.png?v=akg3`;
+  const badge = `${baseUrl}notification-badge.png?v=akg3`;
 
   try {
     if ('serviceWorker' in navigator) {
@@ -470,7 +470,7 @@ export async function sendTestPushViaWebhook(
   return postToPushWebhook(sheetsWebhookUrl, {
     action: 'test_push',
     targetOperatorName: operatorName,
-    title: '🔔 Arıza Bildirimi • Test',
+    title: 'Arıza Bildirimi • Test',
     body: `${formatShortOperatorName(operatorName)}, Arıza Bildirimi sistemi başarıyla çalışıyor!`,
   });
 }
