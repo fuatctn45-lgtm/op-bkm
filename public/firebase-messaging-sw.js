@@ -25,14 +25,15 @@ messaging.onBackgroundMessage(function (payload) {
   var data = (payload && payload.data) || {};
   var title = data.title || 'Arıza Bildirimi';
   var body = data.body || 'Müdahale etmek için uygulamayı açın.';
-  var tag = data.tag || data.faultId || 'bakim-takip-ariza';
+  var targetTab = data.tab || '';
+  var isTeamChat = data.type === 'team_chat' || targetTab === 'chat';
+  var tag = data.tag || (isTeamChat ? 'ekip-sohbeti-' + Date.now() : data.faultId || 'bakim-takip-ariza');
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)
   var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
   var iconUrl = baseScope + 'notification-icon.png?v=akg2';
   var badgeUrl = baseScope + 'notification-badge.png?v=akg2';
 
-  var targetTab = data.tab || '';
   var targetUrl = data.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);
 
   return self.registration.showNotification(title, {
@@ -40,7 +41,7 @@ messaging.onBackgroundMessage(function (payload) {
     icon: iconUrl,
     badge: badgeUrl,
     tag: tag,
-    renotify: false,
+    renotify: isTeamChat,
     requireInteraction: true,
     vibrate: [250, 100, 250, 100, 400],
     data: {

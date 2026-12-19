@@ -1042,9 +1042,10 @@ export function subscribePlannedMaintenance(
 export function subscribeMessages(
   onData: (messages: TeamMessage[]) => void,
   onError?: (err: Error) => void,
+  maxCount = 60,
 ) {
   const path = 'mesajlar';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(60));
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxCount));
   const isFirst = { current: true };
   return onSnapshot(
     q,
@@ -1067,7 +1068,11 @@ export function subscribeMessages(
           createdAt: toDateOrNull(data.createdAt),
         });
       }
-      list.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+      const fallbackMs = Date.now();
+      list.sort(
+        (a, b) =>
+          (a.createdAt?.getTime() ?? fallbackMs) - (b.createdAt?.getTime() ?? fallbackMs),
+      );
       onData(list);
     },
     (error) => {

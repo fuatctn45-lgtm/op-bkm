@@ -290,6 +290,7 @@ function sendFcmPushToRecords(records, title, body, extraData) {
             icon: 'notification-icon.png?v=akg2',
             badge: 'notification-badge.png?v=akg2',
             tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
+            renotify: true,
             requireInteraction: true
           }
         }
@@ -609,7 +610,7 @@ function doPost(e) {
         chatTargets,
         'Arıza Bildirimi',
         'Sohbet alanında yeni mesaj var.',
-        { faultId: '', tag: 'ekip-sohbeti', type: 'team_chat', tab: 'chat' }
+        { faultId: '', tag: 'ekip-sohbeti-' + (msgId || Date.now()), type: 'team_chat', tab: 'chat' }
       );
       return ContentService.createTextOutput(JSON.stringify(resChat)).setMimeType(ContentService.MimeType.JSON);
     }

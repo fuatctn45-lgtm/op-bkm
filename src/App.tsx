@@ -245,6 +245,9 @@ export default function App() {
   const welcomeCheckedForOpRef = useRef<string | null>(null);
   const seenFaultIdsRef = useRef<Set<string>>(new Set());
   const faultsBootstrappedRef = useRef(false);
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const messagesBootstrappedRef = useRef(false);
+  const lastChatAlertMsRef = useRef(0);
   const [pushSettings, setPushSettings] = useState<PushNotificationSettings>({
     ...DEFAULT_PUSH_SETTINGS,
   });
@@ -451,20 +454,44 @@ export default function App() {
     };
   }, []);
 
-  // Load team chat messages only when the Sohbet or Admin tab is open (0 reads on shop-floor fault tabs)
+  // Keep a lightweight live listener (limit 5) for incoming team messages on all signed-in tabs
+  // so the "Yeni Mesaj" badge and alerts fire immediately; expand to limit 60 when Chat or Admin is open.
+  const isSignedInOperator = Boolean(sessionOperator);
+  const needsFullChatHistory = activeTab === 'chat' || activeTab === 'admin';
   useEffect(() => {
-    if (activeTab !== 'chat' && activeTab !== 'admin') return;
+    if (!isSignedInOperator) {
+      messagesBootstrappedRef.current = false;
+      seenMessageIdsRef.current.clear();
+      return;
+    }
+    const maxCount = needsFullChatHistory ? 60 : 5;
     const unsubMessages = subscribeMessages(
       (list) => {
+        if (!messagesBootstrappedRef.current) {
+          for (const m of list) seenMessageIdsRef.current.add(m.id);
+          messagesBootstrappedRef.current = true;
+        } else if (needsFullChatHistory) {
+          // When expanding from limit(5) to limit(60), seed older historical IDs without alerting
+          const newestKnownMs = list.reduce(
+            (max, m) => (seenMessageIdsRef.current.has(m.id) ? Math.max(max, m.createdAt?.getTime() ?? 0) : max),
+            0,
+          );
+          for (const m of list) {
+            if (!seenMessageIdsRef.current.has(m.id) && (m.createdAt?.getTime() ?? 0) < newestKnownMs) {
+              seenMessageIdsRef.current.add(m.id);
+            }
+          }
+        }
         setMessages(list);
         setLastUpdatedAt(new Date());
       },
       () => {
         // Non-fatal if collection empty
       },
+      maxCount,
     );
     return () => unsubMessages();
-  }, [activeTab]);
+  }, [isSignedInOperator, needsFullChatHistory]);
 
   // Load performance logs & closed-fault archive only when Loglar or Admin tab is open
   useEffect(() => {
@@ -663,6 +690,43 @@ export default function App() {
     };
   }, []);
 
+  // Detect brand-new incoming team messages from other operators -> instant alert tone, vibration & toast
+  useEffect(() => {
+    if (!messagesBootstrappedRef.current || !currentOperator) return;
+    const newlyArrived = messages.filter((m) => !seenMessageIdsRef.current.has(m.id));
+    if (newlyArrived.length === 0) return;
+
+    for (const m of newlyArrived) {
+      seenMessageIdsRef.current.add(m.id);
+    }
+
+    const fromOthers = newlyArrived.filter(
+      (m) => !sameOperatorName(m.senderName, currentOperator.name),
+    );
+    if (fromOthers.length === 0 || activeTab === 'chat') return;
+
+    const now = Date.now();
+    if (now - lastChatAlertMsRef.current >= 2500) {
+      lastChatAlertMsRef.current = now;
+      playFaultAlertTone();
+      vibrateFaultAlert();
+      showToast('success', 'Yeni Mesaj — Sohbet alanında yeni mesaj var.');
+    }
+
+    if (
+      pushSettings.enabled &&
+      !sheetsWebhookUrl.trim() &&
+      document.visibilityState !== 'visible'
+    ) {
+      const latest = fromOthers[fromOthers.length - 1];
+      void showLocalFaultNotification(
+        'Arıza Bildirimi',
+        'Sohbet alanında yeni mesaj var.',
+        `ekip-sohbeti-${latest.id}`,
+      );
+    }
+  }, [messages, currentOperator, activeTab, pushSettings.enabled, sheetsWebhookUrl]);
+
   // Listen for foreground FCM messages (e.g., Admin assignment push, team chat push, or test push while app is open)
   useEffect(() => {
     let cleanup: (() => void) | null = null;
@@ -670,7 +734,13 @@ export default function App() {
     void subscribeForegroundPushMessages(({ title, body, type, tab }) => {
       if (!active) return;
       if (type === 'team_chat' || tab === 'chat') {
-        showToast('success', 'Arıza Bildirimi — Sohbet alanında yeni mesaj var.');
+        const now = Date.now();
+        if (now - lastChatAlertMsRef.current >= 2500) {
+          lastChatAlertMsRef.current = now;
+          playFaultAlertTone();
+          vibrateFaultAlert();
+          showToast('success', 'Yeni Mesaj — Sohbet alanında yeni mesaj var.');
+        }
         return;
       }
       playFaultAlertTone();
