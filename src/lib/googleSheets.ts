@@ -670,6 +670,85 @@ function doPost(e) {
 
     var sheet = getTargetSheet(data.sheet || ARCHIVE_SHEET, data.headers);
     var rows = Array.isArray(data.rows) ? data.rows : (Array.isArray(data.row) ? [data.row] : []);
+    var upsertKeyCols = Array.isArray(data.upsertKeyCols) ? data.upsertKeyCols : [];
+
+    if (upsertKeyCols.length > 0 && rows.length > 0) {
+      var updated = 0;
+      var inserted = 0;
+      var upsertLock = LockService.getScriptLock();
+      upsertLock.waitLock(10000);
+      try {
+        var maxKeyCol = 1;
+        for (var k = 0; k < upsertKeyCols.length; k++) {
+          var colIdx = Number(upsertKeyCols[k]);
+          if (colIdx + 1 > maxKeyCol) maxKeyCol = colIdx + 1;
+        }
+        var buildKey = function(arr) {
+          var parts = [];
+          for (var c = 0; c < upsertKeyCols.length; c++) {
+            parts.push(normTr(arr[Number(upsertKeyCols[c])] || ''));
+          }
+          return parts.join('||');
+        };
+
+        var lastRow = sheet.getLastRow();
+        var existingByKey = {};
+        if (lastRow >= 2) {
+          var existingVals = sheet.getRange(2, 1, lastRow - 1, maxKeyCol).getDisplayValues();
+          for (var e = 0; e < existingVals.length; e++) {
+            var ek = buildKey(existingVals[e]);
+            if (!ek.replace(/\\|/g, '')) continue;
+            if (!existingByKey[ek]) existingByKey[ek] = [];
+            existingByKey[ek].push(e + 2);
+          }
+        }
+
+        var duplicateRowsToDelete = [];
+        rows.forEach(function(r) {
+          if (!Array.isArray(r) || r.length === 0) return;
+          var key = buildKey(r);
+          var matches = existingByKey[key];
+          if (matches && matches.length > 0) {
+            var targetRow = matches[0];
+            sheet.getRange(targetRow, 1, 1, r.length).setValues([r]);
+            updated++;
+            for (var d = 1; d < matches.length; d++) {
+              duplicateRowsToDelete.push(matches[d]);
+            }
+            existingByKey[key] = [targetRow];
+          } else {
+            var appendRow = findNextEmptyRow(sheet);
+            sheet.getRange(appendRow, 1, 1, r.length).setValues([r]);
+            existingByKey[key] = [appendRow];
+            inserted++;
+          }
+        });
+
+        if (duplicateRowsToDelete.length > 0) {
+          duplicateRowsToDelete.sort(function(a, b) { return b - a; });
+          var seenDel = {};
+          for (var x = 0; x < duplicateRowsToDelete.length; x++) {
+            var rNum = duplicateRowsToDelete[x];
+            if (seenDel[rNum]) continue;
+            seenDel[rNum] = true;
+            sheet.deleteRow(rNum);
+          }
+        }
+      } finally {
+        upsertLock.releaseLock();
+      }
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          sheet: sheet.getName(),
+          written: updated + inserted,
+          updated: updated,
+          inserted: inserted,
+          nextRow: findNextEmptyRow(sheet)
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     var nextRow = findNextEmptyRow(sheet);
     rows.forEach(function(r) {
       if (Array.isArray(r) && r.length > 0) {
@@ -980,15 +1059,17 @@ export async function appendRowsToCustomSheet(
   sheetName: string,
   rows: string[][],
   headers?: readonly string[],
-): Promise<SheetsWebhookResult & { sheet?: string }> {
+  upsertKeyCols?: number[],
+): Promise<SheetsWebhookResult & { sheet?: string; updated?: number; inserted?: number }> {
   const { cleaned, error } = validateAppsScriptUrl(webhookUrl);
   if (error) return { ok: false, error };
-  if (rows.length === 0) return { ok: true, written: 0 };
+  if (rows.length === 0) return { ok: true, written: 0, updated: 0, inserted: 0 };
 
   const cleanSheet = sheetName.trim() || 'bakım op iş yükü';
   const body = JSON.stringify({
     sheet: cleanSheet,
     headers: headers ? Array.from(headers) : undefined,
+    upsertKeyCols: upsertKeyCols && upsertKeyCols.length > 0 ? upsertKeyCols : undefined,
     rows,
   });
 
@@ -1008,6 +1089,8 @@ export async function appendRowsToCustomSheet(
         ok?: boolean;
         error?: string;
         written?: number;
+        updated?: number;
+        inserted?: number;
         nextRow?: number;
         sheet?: string;
       };
@@ -1017,6 +1100,8 @@ export async function appendRowsToCustomSheet(
       return {
         ok: true,
         written: json.written ?? rows.length,
+        updated: json.updated,
+        inserted: json.inserted,
         nextRow: json.nextRow,
         sheet: json.sheet ?? cleanSheet,
       };

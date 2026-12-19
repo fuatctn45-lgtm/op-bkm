@@ -2250,18 +2250,21 @@ export default function App() {
                 return false;
               }
               let writtenCount = 0;
+              let updatedCount = 0;
               if (input.rows.length > 0) {
                 const res = await appendRowsToCustomSheet(
                   sheetsWebhookUrl,
                   input.sheetName,
                   input.rows,
                   input.headers,
+                  [0, 1, 2],
                 );
                 if (!res.ok) {
                   showToast('error', res.error || 'E-Tablo aktarımı başarısız oldu.');
                   return false;
                 }
                 writtenCount = res.written ?? input.rows.length;
+                updatedCount = res.updated ?? 0;
               }
 
               const nowIso = new Date().toISOString();
@@ -2276,7 +2279,7 @@ export default function App() {
                 setShiftWorkloadConfig(saved);
                 showToast(
                   'success',
-                  `Mesai raporu "${input.sheetName}" sayfasına yazıldı ve mesai sayacı sıfırlandı.`,
+                  `Mesai raporu "${input.sheetName}" sayfasında güncellendi ve mesai sayacı sıfırlandı.`,
                 );
                 return true;
               }
@@ -2292,7 +2295,7 @@ export default function App() {
                 showToast(
                   'success',
                   writtenCount > 0
-                    ? `Vardiya sonu: ${writtenCount} operatör "${input.sheetName}" sayfasına aktarıldı ve süreler sıfırlandı.`
+                    ? `Vardiya sonu: ${writtenCount} operatör "${input.sheetName}" sayfasına işlendi ve süreler sıfırlandı.`
                     : `Vardiya sonu kapatıldı ve operatör süreleri sıfırlandı.`,
                 );
                 return true;
@@ -2306,7 +2309,9 @@ export default function App() {
               setShiftWorkloadConfig(saved);
               showToast(
                 'success',
-                `${writtenCount} operatör kaydı "${input.sheetName}" sayfasına manuel gönderildi (süreler sıfırlanmadı).`,
+                updatedCount > 0
+                  ? `"${input.sheetName}" sayfasında ${updatedCount} mevcut satır üzerine güncellendi (toplam ${writtenCount} operatör, süreler sıfırlanmadı).`
+                  : `${writtenCount} operatör kaydı "${input.sheetName}" sayfasına manuel gönderildi (süreler sıfırlanmadı).`,
               );
               return true;
             }}
