@@ -504,3 +504,43 @@ export async function sendTestPushViaWebhook(
     body: `${formatShortOperatorName(operatorName)}, Arıza Bildirimi sistemi başarıyla çalışıyor!`,
   });
 }
+
+export async function triggerShiftEndWarningPushViaWebhook(
+  sheetsWebhookUrl: string,
+  input: {
+    shiftLabel: string;
+    messageId?: string;
+  },
+): Promise<{
+  ok: boolean;
+  sent?: number;
+  failed?: number;
+  tokensCount?: number;
+  error?: string;
+}> {
+  if (!sheetsWebhookUrl.trim()) return { ok: false, error: 'Webhook tanımlı değil.' };
+  const title = 'Vardiya Sonu Uyarısı';
+  const body = `${input.shiftLabel}: Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde vardiyanızı devredin veya işinizi kapatın.`;
+
+  const res = await postToPushWebhook(sheetsWebhookUrl, {
+    action: 'notify_shift_warning',
+    title,
+    body,
+  });
+
+  // If the deployed Apps Script hasn't been updated with notify_shift_warning yet,
+  // it falls through to sheet writer (sent === undefined). Fallback to notify_team_chat
+  // with empty senderToken so all registered devices still receive the push immediately.
+  if (res.ok && typeof res.sent === 'number') {
+    return res;
+  }
+
+  return postToPushWebhook(sheetsWebhookUrl, {
+    action: 'notify_team_chat',
+    messageId: input.messageId || `shift-warn-${Date.now()}`,
+    senderName: '',
+    senderToken: '',
+    title,
+    body,
+  });
+}

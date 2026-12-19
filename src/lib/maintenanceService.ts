@@ -31,10 +31,12 @@ import type {
   MachineQrMapping,
   MaintenanceOperator,
   OperatorRole,
+  OvertimeOperatorEntry,
   PerformanceLogRecord,
   PlannedMaintenanceOrder,
   QrBypassPreset,
   SheetOperatorSeed,
+  ShiftWorkloadConfig,
   TeamMessage,
   WaitingLogEntry,
 } from '../types/app';
@@ -3529,6 +3531,114 @@ export async function savePushSettings(settings: {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
   return normalized;
+}
+
+export function subscribeShiftWorkloadConfig(
+  onData: (config: ShiftWorkloadConfig) => void,
+) {
+  const ref = doc(db, 'ayarlar', 'shiftWorkloadConfig');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      recordFirestoreReads(1, 'ayarlar', snap.metadata.fromCache);
+      const d = snap.data() as Partial<ShiftWorkloadConfig> | undefined;
+      const overtimeEntries: OvertimeOperatorEntry[] = Array.isArray(d?.overtimeEntries)
+        ? d.overtimeEntries.filter(
+            (e): e is OvertimeOperatorEntry =>
+              Boolean(e && typeof e.operatorId === 'string' && typeof e.operatorName === 'string'),
+          )
+        : [];
+      onData({
+        sheetName:
+          typeof d?.sheetName === 'string' && d.sheetName.trim()
+            ? d.sheetName.trim()
+            : 'bakım op iş yükü',
+        lastResetAt: typeof d?.lastResetAt === 'string' ? d.lastResetAt : null,
+        lastClosedShiftKey: typeof d?.lastClosedShiftKey === 'string' ? d.lastClosedShiftKey : null,
+        lastManualExportAt: typeof d?.lastManualExportAt === 'string' ? d.lastManualExportAt : null,
+        lastWarningAt: typeof d?.lastWarningAt === 'string' ? d.lastWarningAt : null,
+        lastWarningShiftKey: typeof d?.lastWarningShiftKey === 'string' ? d.lastWarningShiftKey : null,
+        lastWarningBy: typeof d?.lastWarningBy === 'string' ? d.lastWarningBy : null,
+        autoTwoMinWarning:
+          typeof d?.autoTwoMinWarning === 'boolean' ? d.autoTwoMinWarning : true,
+        overtimeEntries,
+      });
+    },
+    () => {
+      onData({
+        sheetName: 'bakım op iş yükü',
+        lastResetAt: null,
+        lastClosedShiftKey: null,
+        lastManualExportAt: null,
+        lastWarningAt: null,
+        lastWarningShiftKey: null,
+        lastWarningBy: null,
+        autoTwoMinWarning: true,
+        overtimeEntries: [],
+      });
+    },
+  );
+}
+
+export async function saveShiftWorkloadConfig(
+  config: ShiftWorkloadConfig,
+): Promise<ShiftWorkloadConfig> {
+  const normalized: ShiftWorkloadConfig = {
+    sheetName: config.sheetName.trim() || 'bakım op iş yükü',
+    lastResetAt: config.lastResetAt ?? null,
+    lastClosedShiftKey: config.lastClosedShiftKey ?? null,
+    lastManualExportAt: config.lastManualExportAt ?? null,
+    lastWarningAt: config.lastWarningAt ?? null,
+    lastWarningShiftKey: config.lastWarningShiftKey ?? null,
+    lastWarningBy: config.lastWarningBy ?? null,
+    autoTwoMinWarning: Boolean(config.autoTwoMinWarning),
+    overtimeEntries: Array.isArray(config.overtimeEntries) ? config.overtimeEntries : [],
+  };
+  const path = 'ayarlar/shiftWorkloadConfig';
+  try {
+    await setDoc(doc(db, 'ayarlar', 'shiftWorkloadConfig'), {
+      ...normalized,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  return normalized;
+}
+
+export async function adminResolveShiftOperatorJob(input: {
+  fault: FaultRecord;
+  operator: MaintenanceOperator;
+  role: 'Ana Operatör' | 'Yardımcı';
+  allOperators: MaintenanceOperator[];
+  action: 'shift' | 'urgent' | 'part';
+  adminName: string;
+  logSettings: LogDurationSettings;
+}): Promise<void> {
+  if (input.role === 'Yardımcı') {
+    await leaveFaultAsHelper(
+      input.fault,
+      input.operator,
+      input.logSettings,
+      input.allOperators,
+    );
+    return;
+  }
+
+  const noteMap: Record<'shift' | 'urgent' | 'part', string> = {
+    shift: `${input.adminName} tarafından vardiya sonu devri yapıldı`,
+    urgent: `${input.adminName} tarafından vardiya sonunda durduruldu`,
+    part: `${input.adminName} tarafından vardiya sonunda parça bekliyor olarak durduruldu`,
+  };
+
+  await applyFaultPauseVariation(
+    input.fault,
+    input.operator,
+    input.allOperators,
+    input.action,
+    noteMap[input.action],
+    input.logSettings,
+  );
 }
 
 export async function saveOperatorPushToken(input: {

@@ -36,6 +36,7 @@ import { WelcomeTasksModal } from './components/mobile/WelcomeTasksModal';
 import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
 import { hashPin } from './lib/firebase';
 import {
+  appendRowsToCustomSheet,
   DEFAULT_SPREADSHEET_ID,
   DEFAULT_VERI_OPERATORS,
   fetchLiveEtiketQrMappings,
@@ -44,6 +45,7 @@ import {
   loadCachedEtiketQrMappings,
 } from './lib/googleSheets';
 import {
+  adminResolveShiftOperatorJob,
   applyFaultPauseVariation,
   assignFaultByAdmin,
   bulkImportMachineQrMappings,
@@ -77,6 +79,7 @@ import {
   saveMachineQrMapping,
   savePushSettings,
   saveSheetsWebhookUrl,
+  saveShiftWorkloadConfig,
   sendTeamMessage,
   setAllOperatorsQrBypass,
   setOperatorDiscipline,
@@ -93,6 +96,7 @@ import {
   subscribePerformanceLogs,
   subscribePushSettings,
   subscribeSheetsWebhookUrl,
+  subscribeShiftWorkloadConfig,
   syncOperatorsFromVeriSheet,
   syncPendingArchivesToWebhook,
   type CloseFaultInput,
@@ -108,10 +112,16 @@ import {
   showLocalFaultNotification,
   subscribeForegroundPushMessages,
   triggerNewFaultPushViaWebhook,
+  triggerShiftEndWarningPushViaWebhook,
   triggerTeamChatPushViaWebhook,
   vibrateFaultAlert,
   type PushPermissionState,
 } from './lib/pushNotificationService';
+import {
+  DEFAULT_SHIFT_WORKLOAD_CONFIG,
+  getPlantShiftInfo,
+  type ActiveOperatorJobInfo,
+} from './lib/shiftWorkload';
 import type {
   AppTab,
   ArchivedFaultRecord,
@@ -124,6 +134,7 @@ import type {
   PushNotificationSettings,
   QrBypassPreset,
   ReferenceLists,
+  ShiftWorkloadConfig,
   TeamMessage,
 } from './types/app';
 
@@ -252,6 +263,12 @@ export default function App() {
   const [pushSettings, setPushSettings] = useState<PushNotificationSettings>({
     ...DEFAULT_PUSH_SETTINGS,
   });
+  const [shiftWorkloadConfig, setShiftWorkloadConfig] = useState<ShiftWorkloadConfig>({
+    ...DEFAULT_SHIFT_WORKLOAD_CONFIG,
+  });
+  const lastAlertedShiftWarningRef = useRef<string | null>(null);
+  const autoWarnedShiftKeyRef = useRef<string | null>(null);
+  const [shiftBannerTickMs, setShiftBannerTickMs] = useState(() => Date.now());
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
     getNotificationPermissionState(),
   );
@@ -442,6 +459,7 @@ export default function App() {
     const unsubFactoryMachines = subscribeFactoryMachines((list) => setFactoryMachines(list));
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
+    const unsubShiftWorkload = subscribeShiftWorkloadConfig((cfg) => setShiftWorkloadConfig(cfg));
 
     return () => {
       unsubOps();
@@ -452,6 +470,7 @@ export default function App() {
       unsubFactoryMachines();
       unsubMachineQrs();
       unsubCleanup();
+      unsubShiftWorkload();
     };
   }, []);
 
@@ -779,6 +798,105 @@ export default function App() {
       if (cleanup) cleanup();
     };
   }, []);
+
+  const handleSendShiftEndBulkWarning = async (shiftKey: string, shiftLabel: string) => {
+    if (!currentOperator) return;
+    const warningText = `VARDİYA SONU UYARISI (${shiftLabel}): Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde vardiyanızı devredin veya işinizi kapatın.`;
+    const messageId = await sendTeamMessage({
+      senderName: currentOperator.name,
+      senderDiscipline: currentOperator.discipline,
+      senderUid: currentOperator.id,
+      text: warningText,
+      machine: null,
+      faultId: null,
+    });
+    localSentMessageIdsRef.current.add(messageId);
+    const nowIso = new Date().toISOString();
+    const updatedCfg: ShiftWorkloadConfig = {
+      ...shiftWorkloadConfig,
+      lastWarningAt: nowIso,
+      lastWarningShiftKey: shiftKey,
+      lastWarningBy: currentOperator.name,
+    };
+    await saveShiftWorkloadConfig(updatedCfg);
+    if (sheetsWebhookUrl) {
+      void triggerShiftEndWarningPushViaWebhook(sheetsWebhookUrl, {
+        shiftLabel,
+        messageId,
+      }).catch(() => {});
+    }
+    showToast(
+      'success',
+      'Tüm operatörlere 2 dakikalık vardiya sonu uyarısı gönderildi.',
+    );
+  };
+
+  // Live 1-second tick only while 2-minute shift-end warning banner is active
+  const shiftWarningRemainingSec = useMemo(() => {
+    if (!shiftWorkloadConfig.lastWarningAt) return 0;
+    const warnMs = new Date(shiftWorkloadConfig.lastWarningAt).getTime();
+    if (!Number.isFinite(warnMs)) return 0;
+    const elapsedSec = Math.floor((shiftBannerTickMs - warnMs) / 1000);
+    if (elapsedSec < 0 || elapsedSec >= 120) return 0;
+    return 120 - elapsedSec;
+  }, [shiftWorkloadConfig.lastWarningAt, shiftBannerTickMs]);
+
+  useEffect(() => {
+    if (!shiftWorkloadConfig.lastWarningAt) return;
+    const warnMs = new Date(shiftWorkloadConfig.lastWarningAt).getTime();
+    if (!Number.isFinite(warnMs)) return;
+    const elapsedSec = Math.floor((Date.now() - warnMs) / 1000);
+    if (elapsedSec >= 120) return;
+
+    // Alert operator devices immediately when a fresh shift-end warning arrives
+    if (lastAlertedShiftWarningRef.current !== shiftWorkloadConfig.lastWarningAt) {
+      lastAlertedShiftWarningRef.current = shiftWorkloadConfig.lastWarningAt;
+      if (elapsedSec < 90) {
+        playFaultAlertTone();
+        vibrateFaultAlert();
+        const unfocused =
+          document.visibilityState !== 'visible' ||
+          (typeof document.hasFocus === 'function' && !document.hasFocus());
+        if (unfocused) {
+          void showLocalFaultNotification(
+            'Vardiya Sonu Uyarısı',
+            'Vardiya sonu raporu çıkartılacak — 2 dk içinde vardiyanızı devredin.',
+            `vardiya-sonu-${warnMs}`,
+          );
+        }
+      }
+    }
+
+    setShiftBannerTickMs(Date.now());
+    const id = window.setInterval(() => setShiftBannerTickMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [shiftWorkloadConfig.lastWarningAt]);
+
+  // Automatic 2-minute pre-shift-end warning trigger when an Admin device is active (07:58 / 15:58 / 23:58)
+  useEffect(() => {
+    if (!isAdmin || !currentOperator || !shiftWorkloadConfig.autoTwoMinWarning) return;
+    const checkWindow = () => {
+      const shift = getPlantShiftInfo(new Date());
+      if (!shift.isWithinTwoMinWarningWindow) return;
+      if (
+        shiftWorkloadConfig.lastWarningShiftKey === shift.key ||
+        autoWarnedShiftKeyRef.current === shift.key
+      ) {
+        return;
+      }
+      autoWarnedShiftKeyRef.current = shift.key;
+      void handleSendShiftEndBulkWarning(shift.key, shift.label).catch(() => {});
+    };
+    checkWindow();
+    const id = window.setInterval(checkWindow, 15000);
+    return () => window.clearInterval(id);
+  }, [
+    isAdmin,
+    currentOperator?.id,
+    shiftWorkloadConfig.autoTwoMinWarning,
+    shiftWorkloadConfig.lastWarningShiftKey,
+    sheetsWebhookUrl,
+  ]);
 
   const handleTogglePushNotifications = async () => {
     if (!currentOperator || enablingPush) return;
@@ -1686,6 +1804,40 @@ export default function App() {
         </div>
       )}
 
+      {/* Live Top 2-Minute Shift-End Warning Banner for All Operators */}
+      {shiftWarningRemainingSec > 0 && (
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b-2 border-amber-400/80 bg-[#2A1806]/95 backdrop-blur-md text-white shadow-xl">
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-3 py-2.5 md:px-6">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-300">
+                <BellRing className="h-4 w-4 animate-bounce" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-xs font-bold text-amber-300">
+                  <span>VARDİYA SONU UYARISI</span>
+                  <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[#070A0D] tabular-nums">
+                    {String(Math.floor(shiftWarningRemainingSec / 60)).padStart(2, '0')}:
+                    {String(shiftWarningRemainingSec % 60).padStart(2, '0')}
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-amber-50">
+                  Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde işlerinizi devredin veya kapatın.
+                </p>
+              </div>
+            </div>
+            {myActiveFaults.length > 0 && activeTab !== 'active' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('active')}
+                className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
+              >
+                Aktif İşe Git
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Live Top Admin Alert Banner for Pending Wrong-Machine Requests */}
       {isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin' && (() => {
         const firstFault = pendingMachineRequests[0];
@@ -2056,6 +2208,107 @@ export default function App() {
             onEnablePushOnThisDevice={handleTogglePushNotifications}
             onSendTestPush={async () => {
               return sendTestPushViaWebhook(sheetsWebhookUrl, currentOperator.name);
+            }}
+            shiftWorkloadConfig={shiftWorkloadConfig}
+            onSaveShiftWorkloadConfig={async (nextCfg) => {
+              const saved = await saveShiftWorkloadConfig(nextCfg);
+              setShiftWorkloadConfig(saved);
+              showToast('success', 'Vardiya iş yükü ayarları kaydedildi.');
+            }}
+            onSendShiftEndBulkWarning={handleSendShiftEndBulkWarning}
+            onResolveShiftOperatorJob={async (
+              job: ActiveOperatorJobInfo,
+              action: 'shift' | 'urgent' | 'part',
+            ) => {
+              await adminResolveShiftOperatorJob({
+                fault: job.fault,
+                operator: job.operator,
+                role: job.role,
+                allOperators: operators,
+                action,
+                adminName: currentOperator.name,
+                logSettings,
+              });
+              const actionLabel =
+                action === 'shift'
+                  ? 'vardiya devri yapıldı'
+                  : action === 'part'
+                    ? 'parça bekliyor olarak durduruldu'
+                    : 'durduruldu';
+              showToast(
+                'success',
+                `${formatShortOperatorName(job.operator.name)} — ${job.fault.machine} ${actionLabel}.`,
+              );
+            }}
+            onOpenCloseFaultFromAdmin={(fault) => {
+              setClosingFault(fault);
+              setClosingMode('fault');
+            }}
+            onExportShiftWorkloadRows={async (input) => {
+              if (!sheetsWebhookUrl) {
+                showToast('error', 'Önce Mesaj & Sheets sekmesinden Google Sheets bağlantısını kurun.');
+                return false;
+              }
+              let writtenCount = 0;
+              if (input.rows.length > 0) {
+                const res = await appendRowsToCustomSheet(
+                  sheetsWebhookUrl,
+                  input.sheetName,
+                  input.rows,
+                  input.headers,
+                );
+                if (!res.ok) {
+                  showToast('error', res.error || 'E-Tablo aktarımı başarısız oldu.');
+                  return false;
+                }
+                writtenCount = res.written ?? input.rows.length;
+              }
+
+              const nowIso = new Date().toISOString();
+              if (input.overtimeOperatorIdToClear) {
+                const nextCfg: ShiftWorkloadConfig = {
+                  ...shiftWorkloadConfig,
+                  overtimeEntries: shiftWorkloadConfig.overtimeEntries.filter(
+                    (e) => e.operatorId !== input.overtimeOperatorIdToClear,
+                  ),
+                };
+                const saved = await saveShiftWorkloadConfig(nextCfg);
+                setShiftWorkloadConfig(saved);
+                showToast(
+                  'success',
+                  `Mesai raporu "${input.sheetName}" sayfasına yazıldı ve mesai sayacı sıfırlandı.`,
+                );
+                return true;
+              }
+
+              if (input.resetAfterExport) {
+                const nextCfg: ShiftWorkloadConfig = {
+                  ...shiftWorkloadConfig,
+                  lastResetAt: nowIso,
+                  lastClosedShiftKey: input.shiftKey,
+                };
+                const saved = await saveShiftWorkloadConfig(nextCfg);
+                setShiftWorkloadConfig(saved);
+                showToast(
+                  'success',
+                  writtenCount > 0
+                    ? `Vardiya sonu: ${writtenCount} operatör "${input.sheetName}" sayfasına aktarıldı ve süreler sıfırlandı.`
+                    : `Vardiya sonu kapatıldı ve operatör süreleri sıfırlandı.`,
+                );
+                return true;
+              }
+
+              const nextCfg: ShiftWorkloadConfig = {
+                ...shiftWorkloadConfig,
+                lastManualExportAt: nowIso,
+              };
+              const saved = await saveShiftWorkloadConfig(nextCfg);
+              setShiftWorkloadConfig(saved);
+              showToast(
+                'success',
+                `${writtenCount} operatör kaydı "${input.sheetName}" sayfasına manuel gönderildi (süreler sıfırlanmadı).`,
+              );
+              return true;
             }}
           />
         )}

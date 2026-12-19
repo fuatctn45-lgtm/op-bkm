@@ -67,9 +67,37 @@ function findNextEmptyRow(sheet) {
   return 2;
 }
 
-function getTargetSheet(sheetName) {
+function getTargetSheet(sheetName, headers) {
   var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  return ss.getSheetByName(sheetName || ARCHIVE_SHEET) || ss.getSheets()[0];
+  var cleanName = String(sheetName || ARCHIVE_SHEET).trim() || ARCHIVE_SHEET;
+  var sheet = ss.getSheetByName(cleanName);
+  if (!sheet) {
+    // Case-insensitive match before creating a new sheet tab
+    var all = ss.getSheets();
+    var targetNorm = cleanName.toLowerCase();
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].getName().trim().toLowerCase() === targetNorm) {
+        sheet = all[i];
+        break;
+      }
+    }
+  }
+  if (!sheet) {
+    if (cleanName !== ARCHIVE_SHEET && Array.isArray(headers) && headers.length > 0) {
+      sheet = ss.insertSheet(cleanName);
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    } else {
+      sheet = ss.getSheets()[0];
+    }
+  } else if (Array.isArray(headers) && headers.length > 0) {
+    var firstCell = String(sheet.getRange(1, 1).getValue() || '').trim();
+    if (!firstCell) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+    }
+  }
+  return sheet;
 }
 
 function getPushTokensSheet() {
@@ -629,7 +657,18 @@ function doPost(e) {
       return ContentService.createTextOutput(JSON.stringify(resTest)).setMimeType(ContentService.MimeType.JSON);
     }
 
-    var sheet = getTargetSheet(data.sheet || ARCHIVE_SHEET);
+    if (action === 'notify_shift_warning') {
+      var warnTokens = readAllTokenRecords();
+      var resWarn = sendFcmPushToRecords(
+        warnTokens,
+        String(data.title || 'Vardiya Sonu Uyarısı'),
+        String(data.body || 'Vardiya sonu raporu çıkartılacak — 2 dk içinde vardiyanızı devredin.'),
+        { faultId: '', tag: 'vardiya-sonu-uyari-' + Date.now(), type: 'shift_warning', tab: 'active' }
+      );
+      return ContentService.createTextOutput(JSON.stringify(resWarn)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var sheet = getTargetSheet(data.sheet || ARCHIVE_SHEET, data.headers);
     var rows = Array.isArray(data.rows) ? data.rows : (Array.isArray(data.row) ? [data.row] : []);
     var nextRow = findNextEmptyRow(sheet);
     rows.forEach(function(r) {
@@ -639,7 +678,7 @@ function doPost(e) {
       }
     });
     return ContentService.createTextOutput(
-      JSON.stringify({ ok: true, written: rows.length, nextRow: nextRow })
+      JSON.stringify({ ok: true, sheet: sheet.getName(), written: rows.length, nextRow: nextRow })
     ).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(
@@ -932,6 +971,67 @@ export async function sendRowsToSheetsWebhook(
       ok: false,
       error:
         'Google Sheets Web Uygulamasına ulaşılamadı. Apps Script’te "Erişim sahibi: Herkes" olarak yeni dağıtım yapın.',
+    };
+  }
+}
+
+export async function appendRowsToCustomSheet(
+  webhookUrl: string,
+  sheetName: string,
+  rows: string[][],
+  headers?: readonly string[],
+): Promise<SheetsWebhookResult & { sheet?: string }> {
+  const { cleaned, error } = validateAppsScriptUrl(webhookUrl);
+  if (error) return { ok: false, error };
+  if (rows.length === 0) return { ok: true, written: 0 };
+
+  const cleanSheet = sheetName.trim() || 'bakım op iş yükü';
+  const body = JSON.stringify({
+    sheet: cleanSheet,
+    headers: headers ? Array.from(headers) : undefined,
+    rows,
+  });
+
+  try {
+    const res = await fetch(cleaned, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Apps Script HTTP ${res.status} hatası döndürdü.` };
+    }
+    const text = await res.text();
+    try {
+      const json = JSON.parse(text) as {
+        ok?: boolean;
+        error?: string;
+        written?: number;
+        nextRow?: number;
+        sheet?: string;
+      };
+      if (json.ok === false) {
+        return { ok: false, error: json.error || 'Apps Script yazma hatası döndürdü.' };
+      }
+      return {
+        ok: true,
+        written: json.written ?? rows.length,
+        nextRow: json.nextRow,
+        sheet: json.sheet ?? cleanSheet,
+      };
+    } catch {
+      return {
+        ok: false,
+        error:
+          'Apps Script JSON yanıtı vermedi. Dağıtım ayarında "Erişim sahibi: Herkes" seçilip yeni sürüm olarak dağıtıldığından emin olun.',
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      error:
+        'Google Sheets Web Uygulamasına ulaşılamadı. Apps Script bağlantısını kontrol edin.',
     };
   }
 }

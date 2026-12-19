@@ -206,4 +206,27 @@ export interface MachineQrMapping {
   pairedBy?: string;
 }
 
+export interface OvertimeOperatorEntry {
+  operatorId: string;
+  operatorName: string;
+  faultId: string;
+  machine: string;
+  markedAt: string;
+  shiftKey: string;
+  shiftLabel: string;
+  baseResetAt: string | null;
+}
+
+export interface ShiftWorkloadConfig {
+  sheetName: string;
+  lastResetAt: string | null;
+  lastClosedShiftKey: string | null;
+  lastManualExportAt: string | null;
+  lastWarningAt: string | null;
+  lastWarningShiftKey: string | null;
+  lastWarningBy: string | null;
+  autoTwoMinWarning: boolean;
+  overtimeEntries: OvertimeOperatorEntry[];
+}
+
 export type AppTab = 'faults' | 'active' | 'logs' | 'chat' | 'admin';

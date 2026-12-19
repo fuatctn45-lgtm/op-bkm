@@ -29,7 +29,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { AdminQuotaPanel } from './AdminQuotaPanel';
+import { AdminShiftWorkloadPanel } from './AdminShiftWorkloadPanel';
 import { OperatorBreakdownModal } from './OperatorBreakdownModal';
+import type { ActiveOperatorJobInfo } from '../../lib/shiftWorkload';
 import { subscribeClientQuotaStats } from '../../lib/quotaTracker';
 import {
   buildOperatorBreakSummaryMap,
@@ -70,6 +72,7 @@ import type {
   PushNotificationSettings,
   QrBypassPreset,
   ReferenceLists,
+  ShiftWorkloadConfig,
   TeamMessage,
 } from '../../types/app';
 import { JobTypeIcon } from './JobTypeIcon';
@@ -136,6 +139,23 @@ interface AdminPanelViewProps {
     tokensCount?: number;
     error?: string;
   }>;
+  shiftWorkloadConfig: ShiftWorkloadConfig;
+  onSaveShiftWorkloadConfig: (next: ShiftWorkloadConfig) => Promise<void>;
+  onSendShiftEndBulkWarning: (shiftKey: string, shiftLabel: string) => Promise<void>;
+  onResolveShiftOperatorJob: (
+    job: ActiveOperatorJobInfo,
+    action: 'shift' | 'urgent' | 'part',
+  ) => Promise<void>;
+  onOpenCloseFaultFromAdmin: (fault: FaultRecord) => void;
+  onExportShiftWorkloadRows: (input: {
+    sheetName: string;
+    rows: string[][];
+    headers: readonly string[];
+    recordType: 'Vardiya Sonu' | 'Manuel Ara Kayıt' | 'Mesai';
+    resetAfterExport: boolean;
+    shiftKey: string;
+    overtimeOperatorIdToClear?: string;
+  }) => Promise<boolean>;
 }
 
 const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
@@ -147,7 +167,7 @@ const QR_BYPASS_PRESETS: { id: QrBypassPreset; label: string }[] = [
   { id: 'always', label: 'Süresiz' },
 ];
 
-type AdminSubTab = 'assign' | 'operators' | 'qr' | 'performance' | 'messages' | 'quota';
+type AdminSubTab = 'assign' | 'workload' | 'operators' | 'qr' | 'performance' | 'messages' | 'quota';
 
 interface OperatorWorkload {
   operator: MaintenanceOperator;
@@ -392,6 +412,12 @@ export function AdminPanelView({
   onSavePushSettings,
   onEnablePushOnThisDevice,
   onSendTestPush,
+  shiftWorkloadConfig,
+  onSaveShiftWorkloadConfig,
+  onSendShiftEndBulkWarning,
+  onResolveShiftOperatorJob,
+  onOpenCloseFaultFromAdmin,
+  onExportShiftWorkloadRows,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
@@ -1011,8 +1037,8 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 6-column grid on desktop */}
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-6 sm:gap-1">
+      {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 7-column grid on desktop */}
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-7 sm:gap-1">
         {(
           [
             {
@@ -1023,6 +1049,17 @@ export function AdminPanelView({
                   : 'Görev Ata',
               icon: UserCheck,
               alert: pendingMachineRequests.length > 0,
+            },
+            {
+              id: 'workload',
+              label:
+                shiftWorkloadConfig.overtimeEntries.length > 0
+                  ? `İş Yükü (${shiftWorkloadConfig.overtimeEntries.length}M)`
+                  : 'İş Yükü',
+              icon: Clock,
+              alert: faults.some(
+                (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
+              ) && shiftWorkloadConfig.overtimeEntries.length > 0,
             },
             { id: 'operators', label: `Operatör (${operators.length})`, icon: Users, alert: false },
             { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, icon: QrCode, alert: false },
@@ -3616,6 +3653,23 @@ export function AdminPanelView({
             )}
           </section>
         </div>
+      )}
+
+      {/* TAB: 3-SHIFT OPERATOR WORKLOAD & HANDOVER CONTROL */}
+      {subTab === 'workload' && (
+        <AdminShiftWorkloadPanel
+          currentAdmin={currentAdmin}
+          operators={operators}
+          faults={faults}
+          performanceLogs={performanceLogs}
+          sheetsWebhookUrl={sheetsWebhookUrl}
+          config={shiftWorkloadConfig}
+          onSaveConfig={onSaveShiftWorkloadConfig}
+          onSendBulkTwoMinWarning={onSendShiftEndBulkWarning}
+          onResolveOperatorJob={onResolveShiftOperatorJob}
+          onOpenCloseFault={onOpenCloseFaultFromAdmin}
+          onExportWorkloadRows={onExportShiftWorkloadRows}
+        />
       )}
 
       {/* TAB 6: FIREBASE DAILY QUOTA MONITOR */}
