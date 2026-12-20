@@ -57,6 +57,8 @@ export interface LiveQuotaCheckResult {
   firestoreMessage: string;
   bridgeReachable: boolean;
   bridgeHasQuotaTelemetry: boolean;
+  bridgeSecretConfigured: boolean;
+  bridgeSecurityWarning: string | null;
   pushConfigured: boolean;
   tokensCount: number;
   appsScriptQuota: AppsScriptQuotaSnapshot | null;
@@ -327,6 +329,8 @@ export async function checkLiveQuotaStatus(
   let bridgeHasQuotaTelemetry = false;
   let pushConfigured = false;
   let tokensCount = 0;
+  let bridgeSecretConfigured = false;
+  let bridgeSecurityWarning: string | null = null;
   let appsScriptQuota: AppsScriptQuotaSnapshot | null = null;
 
   const cleanedUrl = sheetsWebhookUrl.trim();
@@ -338,12 +342,21 @@ export async function checkLiveQuotaStatus(
         ok?: boolean;
         pushConfigured?: boolean;
         tokensCount?: number;
+        bridgeSecretConfigured?: boolean;
+        securityWarning?: string | null;
         quota?: Partial<AppsScriptQuotaSnapshot>;
       };
       if (parsed && parsed.ok) {
         bridgeReachable = true;
         pushConfigured = Boolean(parsed.pushConfigured);
         tokensCount = Number(parsed.tokensCount ?? 0) || 0;
+        bridgeSecretConfigured = Boolean(parsed.bridgeSecretConfigured);
+        bridgeSecurityWarning =
+          typeof parsed.securityWarning === 'string'
+            ? parsed.securityWarning
+            : bridgeSecretConfigured
+              ? null
+              : 'BRIDGE_SECRET ayarlı değil — Apps Script Proje Ayarları → Komut Dosyası Özellikleri bölümüne BRIDGE_SECRET eklemeniz önerilir.';
         if (parsed.quota && typeof parsed.quota === 'object') {
           bridgeHasQuotaTelemetry = true;
           appsScriptQuota = {
@@ -379,6 +392,8 @@ export async function checkLiveQuotaStatus(
     bridgeHasQuotaTelemetry,
     pushConfigured,
     tokensCount,
+    bridgeSecretConfigured,
+    bridgeSecurityWarning,
     appsScriptQuota,
   };
 }

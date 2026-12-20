@@ -1,5 +1,6 @@
 import { getMessaging, getToken, isSupported, onMessage, type MessagePayload } from 'firebase/messaging';
 import { app } from './firebase';
+import { getClientBridgeSecret } from './googleSheets';
 import { formatShortOperatorName, saveOperatorPushToken } from './maintenanceService';
 import type { FaultRecord, MaintenanceOperator } from '../types/app';
 
@@ -183,7 +184,10 @@ export async function postToPushWebhook(
     return { ok: false, error: 'Apps Script Web App adresi tanımlı değil.' };
   }
 
-  const body = JSON.stringify(payload);
+  const bridgeSecret = getClientBridgeSecret();
+  const body = JSON.stringify(
+    bridgeSecret ? { ...payload, bridgeSecret } : payload,
+  );
   try {
     const res = await fetch(cleaned, {
       method: 'POST',

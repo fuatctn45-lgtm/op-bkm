@@ -632,7 +632,18 @@ export default function App() {
     return currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
   }, [currentOperator]);
 
-  // Detect brand-new incoming open faults -> instant audio/vibration/banner/local notification + deduplicated Apps Script FCM push
+  const pendingFaultPushTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const t of pendingFaultPushTimersRef.current) {
+        window.clearTimeout(t);
+      }
+      pendingFaultPushTimersRef.current = [];
+    };
+  }, []);
+
+  // Detect brand-new incoming open faults -> instant audio/vibration/banner/local notification + low-contention coordinated Apps Script FCM push
   useEffect(() => {
     if (!faultsBootstrappedRef.current) return;
 
@@ -648,10 +659,91 @@ export default function App() {
     const newOpenFaults = newlyArrived.filter((f) => !f.status || f.status === 'Açık');
     if (newOpenFaults.length === 0) return;
 
-    // Trigger deduplicated lock-screen FCM push via Option B Apps Script bridge for instant (<2s) delivery
-    if (sheetsWebhookUrl) {
+    // Coordinate lock-screen FCM push via Apps Script bridge without thundering-herd simultaneous POSTs from every open device.
+    // Apps Script's 1-minute server trigger already guarantees delivery even if no browser triggers immediately.
+    if (sheetsWebhookUrl && document.visibilityState === 'visible') {
+      const DEDUPE_STORAGE_KEY = 'bakim_push_triggered_faults_v1';
+      const DEDUPE_TTL_MS = 10 * 60 * 1000;
+      const MAX_FRESH_FAULT_AGE_MS = 90 * 1000;
+      const now = Date.now();
+
+      const readTriggeredMap = (): Record<string, number> => {
+        try {
+          const raw = window.localStorage.getItem(DEDUPE_STORAGE_KEY);
+          if (!raw) return {};
+          const parsed = JSON.parse(raw) as Record<string, number>;
+          const pruned: Record<string, number> = {};
+          for (const [k, ts] of Object.entries(parsed)) {
+            if (typeof ts === 'number' && now - ts < DEDUPE_TTL_MS) {
+              pruned[k] = ts;
+            }
+          }
+          return pruned;
+        } catch {
+          return {};
+        }
+      };
+
+      const markTriggered = (faultId: string) => {
+        try {
+          const map = readTriggeredMap();
+          map[faultId] = Date.now();
+          window.localStorage.setItem(DEDUPE_STORAGE_KEY, JSON.stringify(map));
+        } catch {
+          // ignore storage errors
+        }
+      };
+
+      const stableBucketHash = (input: string): number => {
+        let h = 2166136261;
+        for (let i = 0; i < input.length; i++) {
+          h ^= input.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+      };
+
+      const triggeredMap = readTriggeredMap();
+      const actorKey = currentOperator?.id || currentOperator?.name || 'anon';
+
       for (const f of newOpenFaults) {
-        void triggerNewFaultPushViaWebhook(sheetsWebhookUrl, f).catch(() => {});
+        if (triggeredMap[f.id]) continue;
+
+        // Skip stale faults (e.g. reconnected device catching up); server trigger already handled them
+        const createdMs =
+          f.createdAt instanceof Date
+            ? f.createdAt.getTime()
+            : f.createdAt
+              ? Date.parse(String(f.createdAt))
+              : NaN;
+        if (Number.isFinite(createdMs) && now - createdMs > MAX_FRESH_FAULT_AGE_MS) {
+          continue;
+        }
+
+        // Priority coordination:
+        // - Visible Admin device acts as primary fast coordinator (350ms - 1100ms jitter).
+        // - Non-Admin visible devices sample ~1/3 deterministically per fault with 2.6s - 5.6s jitter
+        //   as fallback when no Admin screen is open (reducing simultaneous calls by ~67%+).
+        const shouldCoordinate =
+          isAdmin || stableBucketHash(`${f.id}:${actorKey}`) % 3 === 0;
+        if (!shouldCoordinate) continue;
+
+        const delayMs = isAdmin
+          ? 350 + Math.floor(Math.random() * 750)
+          : 2600 + Math.floor(Math.random() * 3000);
+
+        const timerId = window.setTimeout(() => {
+          pendingFaultPushTimersRef.current = pendingFaultPushTimersRef.current.filter(
+            (id) => id !== timerId,
+          );
+          if (document.visibilityState !== 'visible') return;
+          const latestMap = readTriggeredMap();
+          if (latestMap[f.id]) return;
+          markTriggered(f.id);
+          void triggerNewFaultPushViaWebhook(sheetsWebhookUrl, f).catch(() => {});
+        }, delayMs);
+
+        pendingFaultPushTimersRef.current.push(timerId);
       }
     }
 

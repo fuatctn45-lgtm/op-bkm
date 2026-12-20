@@ -19,18 +19,9 @@ const ETIKET_CACHE_STORAGE_KEY = 'bakim_takip_etiket_qr_cache_v1';
 const FACTORY_APPSHEET_BASE_URL =
   'https://www.appsheet.com/start/40b79839-494a-418a-a67f-8f1c8e84d57f#view=batkod_Detail&row=';
 
-// Exact operator roster fallback from ariza-takip-sistemi -> veri (A: OP İSİLERİ, B: şifre, C: YETKİ, D: FOTO)
-export const DEFAULT_VERI_OPERATORS: SheetOperatorSeed[] = [
-  { name: 'ENGİN VARDAR', pin: '1111', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'MUAMMER ACAR', pin: '2222', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'HÜSEYİN YAVUZ', pin: '3333', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'HARUN ÖĞÜT', pin: '4444', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'İNANÇ ŞEN', pin: '5555', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'YUNUS ÖZTÜRK', pin: '6666', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'AVNİ YÜKLÜ', pin: '7777', role: 'operator', discipline: 'Teknisyen' },
-  { name: 'AYKUT ÖZ', pin: '8888', role: 'admin', discipline: 'Admin' },
-  { name: 'FUAT ÇETİN', pin: '9999', role: 'admin', discipline: 'Admin' },
-];
+// Security hardening: never embed plaintext operator PINs in client bundle.
+// Live PIN verification uses the Google Sheets "veri" tab when online and Firestore bakimOplari SHA-256 pinHash records when offline.
+export const DEFAULT_VERI_OPERATORS: SheetOperatorSeed[] = [];
 
 export const ARIZA_GIRIS_HEADERS = [
   'TARİH',
@@ -1072,11 +1063,32 @@ function kurulumBildirimTetikleyici() {
   Logger.log('1 dakikalik kota-dostu (max 5 kayit) kapali-ekran ariza + otomatik vardiya sonu tetikleyicisi kuruldu.');
 }
 
+function getBridgeSecret_() {
+  return String(PropertiesService.getScriptProperties().getProperty('BRIDGE_SECRET') || '').trim();
+}
+
+function verifyBridgeSecret_(provided) {
+  var expected = getBridgeSecret_();
+  if (!expected) {
+    return { configured: false, ok: true };
+  }
+  var candidate = String(provided || '').trim();
+  if (!candidate || candidate.length !== expected.length) {
+    return { configured: true, ok: false };
+  }
+  var diff = 0;
+  for (var i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ candidate.charCodeAt(i);
+  }
+  return { configured: true, ok: diff === 0 };
+}
+
 function doGet(e) {
   try {
     var sheet = getTargetSheet((e && e.parameter && e.parameter.sheet) || ARCHIVE_SHEET);
     var pushConfigured = Boolean(getServiceAccountConfig());
     var tokensCount = readAllTokenRecords().length;
+    var bridgeSecretConfigured = Boolean(getBridgeSecret_());
     return ContentService.createTextOutput(
       JSON.stringify({
         ok: true,
@@ -1084,6 +1096,10 @@ function doGet(e) {
         nextRow: findNextEmptyRow(sheet),
         pushConfigured: pushConfigured,
         tokensCount: tokensCount,
+        bridgeSecretConfigured: bridgeSecretConfigured,
+        securityWarning: bridgeSecretConfigured
+          ? null
+          : 'BRIDGE_SECRET ayarlı değil — Apps Script Proje Ayarları → Komut Dosyası Özellikleri bölümüne BRIDGE_SECRET eklemeniz önerilir.',
         quota: getAppsScriptQuotaSummary_()
       })
     ).setMimeType(ContentService.MimeType.JSON);
@@ -1098,6 +1114,22 @@ function doPost(e) {
   try {
     var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     var data = JSON.parse(raw);
+    var providedSecret = String(
+      data.bridgeSecret ||
+      data.secret ||
+      (e && e.parameter && e.parameter.secret) ||
+      ''
+    ).trim();
+    var secretCheck = verifyBridgeSecret_(providedSecret);
+    if (!secretCheck.ok) {
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: false,
+          unauthorized: true,
+          error: 'Yetkisiz istek: Geçersiz veya eksik BRIDGE_SECRET anahtarı.'
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
     var action = String(data.action || '').trim();
 
     if (action === 'register_push_token') {
@@ -1381,12 +1413,46 @@ export function buildArizaGirisRow(fault: FaultRecord, payload: SheetClosePayloa
   ];
 }
 
+export const BRIDGE_SECRET_STORAGE_KEY = 'bakim_bridge_secret_v1';
+
+export function getClientBridgeSecret(): string {
+  try {
+    const stored =
+      typeof window !== 'undefined'
+        ? window.localStorage.getItem(BRIDGE_SECRET_STORAGE_KEY)
+        : null;
+    if (stored && stored.trim()) return stored.trim();
+  } catch {
+    // localStorage may be unavailable
+  }
+  const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_BRIDGE_SECRET;
+  return typeof envVal === 'string' ? envVal.trim() : '';
+}
+
+export function setClientBridgeSecret(secret: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const cleaned = secret.trim();
+    if (!cleaned) {
+      window.localStorage.removeItem(BRIDGE_SECRET_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(BRIDGE_SECRET_STORAGE_KEY, cleaned);
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export interface SheetsWebhookResult {
   ok: boolean;
   error?: string;
+  unauthorized?: boolean;
   sheet?: string;
   nextRow?: number;
   written?: number;
+  bridgeSecretConfigured?: boolean;
+  securityWarning?: string | null;
 }
 
 function validateAppsScriptUrl(webhookUrl: string): { cleaned: string; error?: string } {
@@ -1432,11 +1498,22 @@ export async function testSheetsWebhook(webhookUrl: string): Promise<SheetsWebho
         error?: string;
         sheet?: string;
         nextRow?: number;
+        bridgeSecretConfigured?: boolean;
+        securityWarning?: string | null;
       };
       if (json.ok === false) {
         return { ok: false, error: json.error || 'Apps Script hata döndürdü.' };
       }
-      return { ok: true, sheet: json.sheet, nextRow: json.nextRow };
+      return {
+        ok: true,
+        sheet: json.sheet,
+        nextRow: json.nextRow,
+        bridgeSecretConfigured: Boolean(json.bridgeSecretConfigured),
+        securityWarning:
+          typeof json.securityWarning === 'string' && json.securityWarning.trim()
+            ? json.securityWarning.trim()
+            : null,
+      };
     } catch {
       return {
         ok: false,
@@ -1460,10 +1537,13 @@ export async function sendRowsToSheetsWebhook(
   const { cleaned, error } = validateAppsScriptUrl(webhookUrl);
   if (error) return { ok: false, error };
 
-  const body = JSON.stringify({
+  const secret = getClientBridgeSecret();
+  const payload: Record<string, unknown> = {
     sheet: ARCHIVE_SHEET_NAME,
     rows,
-  });
+  };
+  if (secret) payload.bridgeSecret = secret;
+  const body = JSON.stringify(payload);
 
   try {
     // text/plain avoids CORS preflight (OPTIONS) on Google Apps Script Web Apps
@@ -1481,11 +1561,16 @@ export async function sendRowsToSheetsWebhook(
       const json = JSON.parse(text) as {
         ok?: boolean;
         error?: string;
+        unauthorized?: boolean;
         written?: number;
         nextRow?: number;
       };
       if (json.ok === false) {
-        return { ok: false, error: json.error || 'Apps Script yazma hatası döndürdü.' };
+        return {
+          ok: false,
+          unauthorized: Boolean(json.unauthorized),
+          error: json.error || 'Apps Script yazma hatası döndürdü.',
+        };
       }
       return { ok: true, written: json.written ?? rows.length, nextRow: json.nextRow };
     } catch {
@@ -1516,11 +1601,13 @@ export async function appendRowsToCustomSheet(
   if (rows.length === 0) return { ok: true, written: 0, updated: 0, inserted: 0 };
 
   const cleanSheet = sheetName.trim() || 'bakım op iş yükü';
+  const bridgeSecret = getClientBridgeSecret();
   const body = JSON.stringify({
     sheet: cleanSheet,
     headers: headers ? Array.from(headers) : undefined,
     upsertKeyCols: upsertKeyCols && upsertKeyCols.length > 0 ? upsertKeyCols : undefined,
     rows,
+    ...(bridgeSecret ? { bridgeSecret } : {}),
   });
 
   try {

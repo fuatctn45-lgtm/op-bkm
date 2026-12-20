@@ -121,7 +121,6 @@ import { DEFAULT_ETIKET_QR_CATALOG } from '../data/defaultEtiketCatalog';
 import {
   buildArizaGirisRow,
   DEFAULT_SPREADSHEET_ID,
-  DEFAULT_VERI_OPERATORS,
   fetchLiveVeriSheet,
   sendRowsToSheetsWebhook,
 } from './googleSheets';
@@ -2853,37 +2852,11 @@ export async function resolveOperatorByPin(
     return { operator: firestoreOnlyMatch ?? null, liveVeri };
   }
 
-  // 2. Offline fallback (Google Sheets unreachable): check cached Firestore bakimOplari first
+  // 2. Offline fallback (Google Sheets unreachable): verify strictly against Firestore bakimOplari SHA-256 pinHash records
   const fromFirestore = firestoreOperators.find((op) => op.pinHash === hashed);
   if (fromFirestore) return { operator: fromFirestore, liveVeri: null };
 
-  // 3. Offline fallback if Firestore is also empty: check built-in default roster
-  const seed = DEFAULT_VERI_OPERATORS.find((item) => item.pin === cleaned);
-  if (!seed) return { operator: null, liveVeri: null };
-
-  const opId = makeOperatorSlugId(seed.name);
-  const existingById = firestoreOperators.find(
-    (op) =>
-      op.id === opId ||
-      op.name.toLocaleUpperCase('tr-TR') === seed.name.toLocaleUpperCase('tr-TR'),
-  );
-  if (existingById) return { operator: null, liveVeri: null };
-
-  return {
-    operator: {
-      id: opId,
-      name: seed.name,
-      pinHash: hashed,
-      discipline: seed.discipline,
-      role: seed.role,
-      photoUrl: seed.photoUrl ?? null,
-      activeFaultId: null,
-      activeFaultMachine: null,
-      activeRole: null,
-      activeJobKind: null,
-    },
-    liveVeri: null,
-  };
+  return { operator: null, liveVeri: null };
 }
 
 export async function syncOperatorsFromVeriSheet(

@@ -14,12 +14,15 @@ import {
   Download,
   FileSpreadsheet,
   Gauge,
+  KeyRound,
   LockOpen,
   MessageSquare,
   QrCode,
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Upload,
   UserCheck,
@@ -44,7 +47,9 @@ import {
   formatTrDateAndTime,
   formatTrDuration,
   formatTrTime,
+  getClientBridgeSecret,
   REFERENCE_SHEET_NAME,
+  setClientBridgeSecret,
   testSheetsWebhook,
 } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
@@ -538,6 +543,12 @@ export function AdminPanelView({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [bridgeSecurityStatus, setBridgeSecurityStatus] = useState<{
+    configured: boolean;
+    warning: string | null;
+  } | null>(null);
+  const [bridgeSecretInput, setBridgeSecretInput] = useState(() => getClientBridgeSecret());
+  const [bridgeSecretFeedback, setBridgeSecretFeedback] = useState<string | null>(null);
   const [pushingArchives, setPushingArchives] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(false);
@@ -553,6 +564,21 @@ export function AdminPanelView({
   useEffect(() => {
     setWebhookInput(sheetsWebhookUrl);
   }, [sheetsWebhookUrl]);
+
+  useEffect(() => {
+    if (subTab !== 'messages' || !sheetsWebhookUrl.trim()) return;
+    let cancelled = false;
+    void testSheetsWebhook(sheetsWebhookUrl).then((res) => {
+      if (cancelled || !res.ok) return;
+      setBridgeSecurityStatus({
+        configured: Boolean(res.bridgeSecretConfigured),
+        warning: res.securityWarning ?? null,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, sheetsWebhookUrl]);
 
   useEffect(() => {
     setVapidInput(pushSettings.vapidKey);
@@ -2997,6 +3023,10 @@ export function AdminPanelView({
                       try {
                         const res = await testSheetsWebhook(webhookInput);
                         if (res.ok) {
+                          setBridgeSecurityStatus({
+                            configured: Boolean(res.bridgeSecretConfigured),
+                            warning: res.securityWarning ?? null,
+                          });
                           setWebhookFeedback({
                             type: 'success',
                             text: `Bağlantı başarılı! Hedef sekme: ${res.sheet || ARCHIVE_SHEET_NAME}${
@@ -3034,6 +3064,10 @@ export function AdminPanelView({
                             });
                             return;
                           }
+                          setBridgeSecurityStatus({
+                            configured: Boolean(testRes.bridgeSecretConfigured),
+                            warning: testRes.securityWarning ?? null,
+                          });
                         }
                         await onSaveSheetsWebhookUrl(cleaned);
                         if (cleaned) {
@@ -3065,6 +3099,104 @@ export function AdminPanelView({
                   {webhookFeedback.text}
                 </div>
               )}
+
+              {/* Optional BRIDGE_SECRET status & client secret configuration */}
+              <div
+                className={`rounded-xl border p-3 space-y-2.5 ${
+                  bridgeSecurityStatus?.configured
+                    ? 'border-emerald-400/30 bg-emerald-950/20'
+                    : 'border-amber-400/35 bg-amber-950/25'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold">
+                    {bridgeSecurityStatus?.configured ? (
+                      <>
+                        <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                        <span className="text-emerald-200">Köprü Paylaşımlı Anahtarı (BRIDGE_SECRET) Aktif</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+                        <span className="text-amber-200">Güvenlik Uyarısı: BRIDGE_SECRET Tanımlı Değil</span>
+                      </>
+                    )}
+                  </div>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                      bridgeSecurityStatus?.configured
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {bridgeSecurityStatus === null
+                      ? 'Kontrol Edilmedi'
+                      : bridgeSecurityStatus.configured
+                        ? 'Korumalı'
+                        : 'Opsiyonel Koruma'}
+                  </span>
+                </div>
+
+                {!bridgeSecurityStatus?.configured && (
+                  <p className="text-[11px] leading-relaxed text-amber-100/85">
+                    {bridgeSecurityStatus?.warning ||
+                      'Apps Script köprüsünde BRIDGE_SECRET tanımlı değil. Mevcut sistem çalışmaya devam eder; ancak /exec adresini bilen herkes yazma/bildirim isteği gönderebilir. Korumayı açmak için Apps Script → Proje Ayarları → Komut Dosyası Özellikleri bölümüne BRIDGE_SECRET ekleyip aynı anahtarı aşağıya kaydedin.'}
+                  </p>
+                )}
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="relative flex-1">
+                    <KeyRound
+                      className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={bridgeSecretInput}
+                      onChange={(e) => {
+                        setBridgeSecretInput(e.target.value);
+                        setBridgeSecretFeedback(null);
+                      }}
+                      placeholder="Bu cihaz için BRIDGE_SECRET (isteğe bağlı)"
+                      className="min-h-[40px] w-full rounded-lg border border-white/10 bg-[#0D1013] pl-8 pr-3 text-xs text-white placeholder:text-zinc-600 focus:border-[#22D3EE] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClientBridgeSecret(bridgeSecretInput);
+                        setBridgeSecretFeedback(
+                          bridgeSecretInput.trim()
+                            ? 'Köprü anahtarı bu cihaza kaydedildi (tüm POST isteklerine eklenir).'
+                            : 'Bu cihazdaki köprü anahtarı temizlendi.',
+                        );
+                      }}
+                      className="min-h-[40px] rounded-lg border border-white/15 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15"
+                    >
+                      Anahtarı Kaydet
+                    </button>
+                    {bridgeSecretInput.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBridgeSecretInput('');
+                          setClientBridgeSecret('');
+                          setBridgeSecretFeedback('Bu cihazdaki köprü anahtarı temizlendi.');
+                        }}
+                        className="min-h-[40px] rounded-lg border border-white/10 bg-[#0D1013] px-2.5 text-xs font-semibold text-zinc-400 hover:text-white"
+                      >
+                        Temizle
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {bridgeSecretFeedback && (
+                  <p className="text-[11px] font-medium text-[#22D3EE]">{bridgeSecretFeedback}</p>
+                )}
+              </div>
 
               <div className="flex flex-wrap gap-2">
                 <button
