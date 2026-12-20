@@ -227,6 +227,10 @@ export interface ShiftWorkloadConfig {
   lastWarningBy: string | null;
   autoTwoMinWarning: boolean;
   overtimeEntries: OvertimeOperatorEntry[];
+  /** Keys of format "${shiftKey}::${operatorId}" manually tagged as Mesai by Admin */
+  manualOvertimeShiftKeys?: string[];
+  /** Keys of format "${shiftKey}::${operatorId}" manually overridden to Normal by Admin */
+  manualNormalShiftKeys?: string[];
 }
 
 export type AppTab = 'faults' | 'active' | 'logs' | 'chat' | 'admin';

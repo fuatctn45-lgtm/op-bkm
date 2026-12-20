@@ -1180,7 +1180,7 @@ export function subscribePerformanceLogs(
     collection(db, path),
     where('operator', '>=', ''),
     orderBy('operator'),
-    limit(250),
+    limit(350),
   );
   const isFirst = { current: true };
   return onSnapshot(
@@ -3548,6 +3548,12 @@ export function subscribeShiftWorkloadConfig(
               Boolean(e && typeof e.operatorId === 'string' && typeof e.operatorName === 'string'),
           )
         : [];
+      const manualOvertimeShiftKeys = Array.isArray(d?.manualOvertimeShiftKeys)
+        ? d.manualOvertimeShiftKeys.filter((k): k is string => typeof k === 'string')
+        : [];
+      const manualNormalShiftKeys = Array.isArray(d?.manualNormalShiftKeys)
+        ? d.manualNormalShiftKeys.filter((k): k is string => typeof k === 'string')
+        : [];
       onData({
         sheetName:
           typeof d?.sheetName === 'string' && d.sheetName.trim()
@@ -3562,6 +3568,8 @@ export function subscribeShiftWorkloadConfig(
         autoTwoMinWarning:
           typeof d?.autoTwoMinWarning === 'boolean' ? d.autoTwoMinWarning : true,
         overtimeEntries,
+        manualOvertimeShiftKeys,
+        manualNormalShiftKeys,
       });
     },
     () => {
@@ -3575,6 +3583,8 @@ export function subscribeShiftWorkloadConfig(
         lastWarningBy: null,
         autoTwoMinWarning: true,
         overtimeEntries: [],
+        manualOvertimeShiftKeys: [],
+        manualNormalShiftKeys: [],
       });
     },
   );
@@ -3583,6 +3593,21 @@ export function subscribeShiftWorkloadConfig(
 export async function saveShiftWorkloadConfig(
   config: ShiftWorkloadConfig,
 ): Promise<ShiftWorkloadConfig> {
+  // Keep only recent 4 days of manual shift keys so config stays compact
+  const cutoffIso = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const pruneShiftKeys = (keys: string[] | undefined): string[] => {
+    if (!Array.isArray(keys)) return [];
+    return Array.from(
+      new Set(
+        keys.filter((k) => {
+          if (typeof k !== 'string' || !k.includes('::')) return false;
+          const datePart = k.slice(0, 10);
+          return datePart >= cutoffIso;
+        }),
+      ),
+    );
+  };
+
   const normalized: ShiftWorkloadConfig = {
     sheetName: config.sheetName.trim() || 'bakım op iş yükü',
     lastResetAt: config.lastResetAt ?? null,
@@ -3593,6 +3618,8 @@ export async function saveShiftWorkloadConfig(
     lastWarningBy: config.lastWarningBy ?? null,
     autoTwoMinWarning: Boolean(config.autoTwoMinWarning),
     overtimeEntries: Array.isArray(config.overtimeEntries) ? config.overtimeEntries : [],
+    manualOvertimeShiftKeys: pruneShiftKeys(config.manualOvertimeShiftKeys),
+    manualNormalShiftKeys: pruneShiftKeys(config.manualNormalShiftKeys),
   };
   const path = 'ayarlar/shiftWorkloadConfig';
   try {
@@ -4297,6 +4324,8 @@ export async function runDailyFirestoreCleanup(options?: {
   const now = new Date();
   const todayKey = getLocalDateKey(now);
   const startOfTodayMs = getStartOfTodayMs(now);
+  // Keep 1 full day behind (Today + Yesterday) for Admin shift workload verification; delete 2+ days old
+  const startOfYesterdayMs = startOfTodayMs - 24 * 60 * 60 * 1000;
   const force = Boolean(options?.force);
   const webhookUrl = (options?.sheetsWebhookUrl ?? '').trim();
   const localDoneKey = 'bakim_daily_cleanup_done_date_v1';
@@ -4406,13 +4435,13 @@ export async function runDailyFirestoreCleanup(options?: {
     // Non-blocking cleanup step
   }
 
-  // 2. Clean previous-day performance logs (performansLoglari)
+  // 2. Clean performance logs older than yesterday (1-day-behind retention: keeps Today + Yesterday for Admin verification)
   try {
-    const perfSnap = await getDocs(query(collection(db, 'performansLoglari'), limit(400)));
+    const perfSnap = await getDocs(query(collection(db, 'performansLoglari'), limit(500)));
     for (const d of perfSnap.docs) {
       const data = d.data() as Record<string, unknown>;
       const createdAt = toDateOrNull(data.createdAt);
-      if (!createdAt || createdAt.getTime() >= startOfTodayMs) continue;
+      if (!createdAt || createdAt.getTime() >= startOfYesterdayMs) continue;
       try {
         await deleteDoc(doc(db, 'performansLoglari', d.id));
         deletedPerformanceLogs += 1;

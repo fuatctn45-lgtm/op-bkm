@@ -817,10 +817,10 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
   if (alreadyClosedKey === endedShiftKey) return;
 
   var sheetName = readFsStr(cfgFields, ['sheetName']) || SHIFT_WORKLOAD_DEFAULT_SHEET;
-  var lastResetMs = readFsTsMs_(cfgFields.lastResetAt);
-  // Ended shift started 8 hours before current shift-end boundary
-  var endedShiftStartMs = now.getTime() - (8 * 60 + minute) * 60 * 1000;
-  var defaultBaselineMs = lastResetMs > endedShiftStartMs ? lastResetMs : endedShiftStartMs;
+  // Ended shift window is exactly the 8 hours ending at current boundary (08:00 / 16:00 / 00:00)
+  var endedShiftEndMs = now.getTime() - minute * 60 * 1000;
+  var endedShiftStartMs = endedShiftEndMs - 8 * 60 * 60 * 1000;
+  var multiShiftLookbackStartMs = endedShiftStartMs - 18 * 60 * 60 * 1000;
 
   var overtimeByName = {};
   var otArr = cfgFields.overtimeEntries && cfgFields.overtimeEntries.arrayValue && cfgFields.overtimeEntries.arrayValue.values;
@@ -834,39 +834,70 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     }
   }
 
-  var opDocs = firestoreRunQuery_(projectId, accessToken, { from: [{ collectionId: 'bakimOplari' }], limit: 50 });
+  var manualOvertimeOpIds = {};
+  var moArr = cfgFields.manualOvertimeShiftKeys && cfgFields.manualOvertimeShiftKeys.arrayValue && cfgFields.manualOvertimeShiftKeys.arrayValue.values;
+  if (Array.isArray(moArr)) {
+    for (var mi = 0; mi < moArr.length; mi++) {
+      var mVal = String((moArr[mi] && moArr[mi].stringValue) || '');
+      if (mVal.indexOf(endedShiftKey + '::') === 0) {
+        manualOvertimeOpIds[mVal.slice((endedShiftKey + '::').length)] = true;
+      }
+    }
+  }
+
+  var manualNormalOpIds = {};
+  var mnArr = cfgFields.manualNormalShiftKeys && cfgFields.manualNormalShiftKeys.arrayValue && cfgFields.manualNormalShiftKeys.arrayValue.values;
+  if (Array.isArray(mnArr)) {
+    for (var ni = 0; ni < mnArr.length; ni++) {
+      var nVal = String((mnArr[ni] && mnArr[ni].stringValue) || '');
+      if (nVal.indexOf(endedShiftKey + '::') === 0) {
+        manualNormalOpIds[nVal.slice((endedShiftKey + '::').length)] = true;
+      }
+    }
+  }
+
+  var opDocs = firestoreRunQuery_(projectId, accessToken, { from: [{ collectionId: 'bakimOplari' }], limit: 60 });
   var faultDocs = firestoreRunQuery_(projectId, accessToken, { from: [{ collectionId: 'arizalar' }], limit: 100 });
   var logDocs = firestoreRunQuery_(projectId, accessToken, {
     from: [{ collectionId: 'performansLoglari' }],
     orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
-    limit: 150
+    limit: 250
   });
   trackAppsScriptQuota_(opDocs.length + faultDocs.length + logDocs.length + 1, '');
 
-  // Check if any non-overtime operator forgot to hand over an active job
+  // Track operators who still hold an active/paused job at shift end (WITHOUT blocking the rest of the team!)
   var unhandedList = [];
+  var unhandedMachineByOpKey = {};
   for (var fi = 0; fi < faultDocs.length; fi++) {
     var ff = faultDocs[fi].fields || {};
     var fStatus = normTr(readFsStr(ff, ['status', 'durum']));
     if (fStatus !== 'MUDAHALEDE' && fStatus !== 'DURAKLATILDI') continue;
     var fMachine = readFsStr(ff, ['machine', 'makine']) || 'Makine';
     var assigned = readFsStr(ff, ['assignedTo']);
-    if (assigned && !overtimeByName[normTr(assigned)]) {
-      unhandedList.push(assigned + ' (' + fMachine + ')');
+    if (assigned) {
+      var aKey = normTr(assigned);
+      if (!overtimeByName[aKey]) {
+        unhandedList.push(assigned + ' (' + fMachine + ')');
+        unhandedMachineByOpKey[aKey] = fMachine;
+      }
     }
     var helperVals = ff.helpers && ff.helpers.arrayValue && ff.helpers.arrayValue.values;
     if (Array.isArray(helperVals)) {
       for (var hi = 0; hi < helperVals.length; hi++) {
         var hName = String((helperVals[hi] && helperVals[hi].stringValue) || '').trim();
-        if (hName && !overtimeByName[normTr(hName)]) {
-          unhandedList.push(hName + ' (' + fMachine + ')');
+        if (hName) {
+          var hKey = normTr(hName);
+          if (!overtimeByName[hKey]) {
+            unhandedList.push(hName + ' (' + fMachine + ')');
+            unhandedMachineByOpKey[hKey] = fMachine;
+          }
         }
       }
     }
   }
 
+  // Always notify Admin if anyone forgot an active job, while STILL exporting the shift cleanly
   if (unhandedList.length > 0) {
-    // Alert Admin tokens so Admin can decide: Mesaiye Kaldı vs Vardiya Devri vs Durdur vs Kapat
     var adminTokens = (tokens || []).filter(function(r) {
       return normTr(r.role) === 'ADMIN' || normTr(r.discipline) === 'ADMIN';
     });
@@ -875,42 +906,59 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       sendFcmPushToRecords(
         notifyTargets,
         'Vardiya Sonu Kontrol Gerekli',
-        unhandedList.slice(0, 3).join(', ') + ' vardiya sonunda devretmedi — Mesai mi, Devir mi, Kapatma mı? Admin → İş Yükü’nden onaylayın.',
+        unhandedList.slice(0, 3).join(', ') + ' vardiya sonunda işini açık bıraktı — diğer operatörler E-Tablo’ya aktarıldı. Admin → İş Yükü’nden kontrol edebilirsiniz.',
         { faultId: '', tag: 'vardiya-kontrol-' + endedShiftKey, type: 'shift_warning', tab: 'admin' }
       );
     }
-    return;
   }
 
-  // All non-overtime operators finished cleanly -> aggregate and upsert directly to E-Tablo & reset shift!
+  function getTrShiftIdFromMs_(ms) {
+    var h = Number(Utilities.formatDate(new Date(ms), tz, 'H'));
+    if (h < 8) return 'v1';
+    if (h < 16) return 'v2';
+    return 'v3';
+  }
+
   var opSummary = {};
   for (var iOp = 0; iOp < opDocs.length; iOp++) {
+    var opDocPath = String(opDocs[iOp].name || '');
+    var opDocId = opDocPath ? opDocPath.split('/').pop() : '';
     var of = opDocs[iOp].fields || {};
     var opName = readFsStr(of, ['name', 'ad']);
     if (!opName) continue;
     var key = normTr(opName);
-    if (overtimeByName[key]) continue;
     opSummary[key] = {
+      id: opDocId,
       name: opName,
       discipline: readFsStr(of, ['discipline', 'brans']) || 'Teknisyen',
       minutes: 0,
       closedCount: 0,
       closedMachines: {},
-      movements: {}
+      movements: {},
+      workedOtherShiftRecently: false
     };
   }
 
   for (var li = 0; li < logDocs.length; li++) {
     var lf = logDocs[li].fields || {};
     var logMs = readFsTsMs_(lf.createdAt);
-    if (logMs <= defaultBaselineMs) continue;
+    if (!logMs) continue;
     var lOp = readFsStr(lf, ['operator']);
     var lKey = normTr(lOp);
-    if (!lKey || overtimeByName[lKey]) continue;
+    if (!lKey) continue;
     if (!opSummary[lKey]) {
-      opSummary[lKey] = { name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {} };
+      opSummary[lKey] = { id: '', name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
     }
     var mins = Math.max(0, Math.round(readFsNum_(lf.minutes)));
+
+    // Auto multi-shift overtime detection (e.g. daytime operator called in for night breakdown)
+    if (logMs >= multiShiftLookbackStartMs && logMs < endedShiftStartMs && mins > 0) {
+      if (getTrShiftIdFromMs_(logMs) !== endedShiftId) {
+        opSummary[lKey].workedOtherShiftRecently = true;
+      }
+    }
+
+    if (logMs < endedShiftStartMs || logMs > now.getTime()) continue;
     var act = readFsStr(lf, ['action']);
     var mac = readFsStr(lf, ['machine']);
     opSummary[lKey].minutes += mins;
@@ -931,14 +979,21 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       var im = intVals[ii] && intVals[ii].mapValue && intVals[ii].mapValue.fields;
       if (!im || !(im.pendingPerformanceLog && im.pendingPerformanceLog.booleanValue === true)) continue;
       var endMs = readFsTsMs_(im.endedAt) || readFsTsMs_(im.startedAt);
-      if (endMs <= defaultBaselineMs) continue;
+      if (!endMs) continue;
       var iOpName = readFsStr(im, ['operator']);
       var iKey = normTr(iOpName);
-      if (!iKey || overtimeByName[iKey]) continue;
+      if (!iKey) continue;
       if (!opSummary[iKey]) {
-        opSummary[iKey] = { name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {} };
+        opSummary[iKey] = { id: '', name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
       }
-      opSummary[iKey].minutes += Math.max(0, Math.round(readFsNum_(im.minutes)));
+      var iMins = Math.max(0, Math.round(readFsNum_(im.minutes)));
+      if (endMs >= multiShiftLookbackStartMs && endMs < endedShiftStartMs && iMins > 0) {
+        if (getTrShiftIdFromMs_(endMs) !== endedShiftId) {
+          opSummary[iKey].workedOtherShiftRecently = true;
+        }
+      }
+      if (endMs < endedShiftStartMs || endMs > now.getTime()) continue;
+      opSummary[iKey].minutes += iMins;
       var iLab = classifyMovementTr_(readFsStr(im, ['action']));
       opSummary[iKey].movements[iLab] = (opSummary[iKey].movements[iLab] || 0) + 1;
     }
@@ -947,13 +1002,35 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
   var sheetRows = [];
   var summaryKeys = Object.keys(opSummary);
   for (var sk = 0; sk < summaryKeys.length; sk++) {
-    var s = opSummary[summaryKeys[sk]];
+    var opKey = summaryKeys[sk];
+    var s = opSummary[opKey];
     var movKeys = Object.keys(s.movements);
-    if (s.minutes <= 0 && s.closedCount <= 0 && movKeys.length === 0) continue;
+    var forgottenMachine = unhandedMachineByOpKey[opKey] || '';
+    if (s.minutes <= 0 && s.closedCount <= 0 && movKeys.length === 0 && !forgottenMachine) continue;
+
     var closedMachinesStr = Object.keys(s.closedMachines).join(', ') || '-';
-    var movStr = movKeys.map(function(m) {
+    var movArr = movKeys.map(function(m) {
       return s.movements[m] > 1 ? (m + ' (' + s.movements[m] + ')') : m;
-    }).join(', ') || '-';
+    });
+    if (forgottenMachine) {
+      movArr.push('Açık Unutuldu: ' + forgottenMachine);
+    }
+    var movStr = movArr.join(', ') || '-';
+
+    var isForcedNormal = Boolean(s.id && manualNormalOpIds[s.id]);
+    var isOvertime = !isForcedNormal && (
+      Boolean(overtimeByName[opKey]) ||
+      Boolean(s.id && manualOvertimeOpIds[s.id]) ||
+      Boolean(s.workedOtherShiftRecently)
+    );
+
+    var rowType = 'Vardiya Sonu (Otomatik)';
+    if (isOvertime) {
+      rowType = 'Mesai';
+    } else if (forgottenMachine) {
+      rowType = 'Kontrol Gerekli (Açık Unutuldu)';
+    }
+
     sheetRows.push([
       endedDateTr,
       endedShiftLabel,
@@ -963,7 +1040,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       s.closedCount > 0 ? ('Kapatılan İş (' + s.closedCount + ')') : '-',
       closedMachinesStr,
       movStr,
-      'Vardiya Sonu (Otomatik)',
+      rowType,
       nowTrFull
     ]);
   }

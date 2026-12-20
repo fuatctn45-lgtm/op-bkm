@@ -151,7 +151,7 @@ interface AdminPanelViewProps {
     sheetName: string;
     rows: string[][];
     headers: readonly string[];
-    recordType: 'Vardiya Sonu' | 'Manuel Ara Kayıt' | 'Mesai';
+    recordType: 'Vardiya Sonu' | 'Manuel Ara Kayıt' | 'Admin Doğrulama' | 'Mesai';
     resetAfterExport: boolean;
     shiftKey: string;
     overtimeOperatorIdToClear?: string;
@@ -2829,16 +2829,33 @@ export function AdminPanelView({
                     msg.createdAt && !isSameLocalDay(msg.createdAt, new Date())
                       ? `${String(msg.createdAt.getDate()).padStart(2, '0')}.${String(msg.createdAt.getMonth() + 1).padStart(2, '0')} `
                       : '';
+                  const normDisc = msg.senderDiscipline
+                    .trim()
+                    .replace(/[İı]/g, 'i')
+                    .toLowerCase();
+                  const isAdminRow =
+                    normDisc === 'admin' || normDisc === 'yönetici' || normDisc === 'yonetici';
                   return (
                     <div
                       key={msg.id}
-                      className="flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0"
+                      className={`flex items-start justify-between gap-3 py-3 first:pt-1 last:pb-0 ${
+                        isAdminRow
+                          ? 'my-1 rounded-lg border border-amber-400/30 border-l-4 border-l-amber-400 bg-[#241B0A]/80 px-3'
+                          : ''
+                      }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-white">
-                          {formatShortOperatorName(msg.senderName)}{' '}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-white">
+                          <span className={isAdminRow ? 'text-amber-200 font-bold' : ''}>
+                            {formatShortOperatorName(msg.senderName)}
+                          </span>
+                          {isAdminRow && (
+                            <span className="inline-flex items-center rounded border border-amber-400/45 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                              ADMIN
+                            </span>
+                          )}
                           <span className="font-normal text-zinc-400">
-                            · {msg.senderDiscipline} ·{' '}
+                            {isAdminRow ? '· ' : `· ${msg.senderDiscipline} · `}
                             {msg.createdAt ? `${datePrefix}${formatTrTime(msg.createdAt)}` : ''}
                           </span>
                         </div>
@@ -2847,7 +2864,9 @@ export function AdminPanelView({
                             {msg.machine}
                           </div>
                         )}
-                        <p className="mt-1 text-xs text-zinc-300 break-words">{msg.text}</p>
+                        <p className={`mt-1 text-xs break-words ${isAdminRow ? 'text-white' : 'text-zinc-300'}`}>
+                          {msg.text}
+                        </p>
                       </div>
                       <button
                         type="button"

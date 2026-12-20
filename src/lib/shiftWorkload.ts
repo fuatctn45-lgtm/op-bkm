@@ -35,6 +35,8 @@ export const DEFAULT_SHIFT_WORKLOAD_CONFIG: ShiftWorkloadConfig = {
   lastWarningBy: null,
   autoTwoMinWarning: true,
   overtimeEntries: [],
+  manualOvertimeShiftKeys: [],
+  manualNormalShiftKeys: [],
 };
 
 export const SHIFT_WORKLOAD_HEADERS = [
@@ -49,6 +51,12 @@ export const SHIFT_WORKLOAD_HEADERS = [
   'KAYIT TÜRÜ',
   'GÖNDERİM ZAMANI',
 ] as const;
+
+export type OvertimeDetectionSource =
+  | 'none'
+  | 'active_overtime'
+  | 'manual_tag'
+  | 'auto_multi_shift';
 
 export interface ActiveOperatorJobInfo {
   operator: MaintenanceOperator;
@@ -71,7 +79,13 @@ export interface OperatorShiftSummaryRow {
   closedMachines: string[];
   movementLabels: string[];
   activeJob: ActiveOperatorJobInfo | null;
+  /** True when the operator has an open job started before or during this past shift and never closed/handed over */
+  forgottenOpenMachine: string | null;
+  /** True when actively marked as ongoing overtime in overtimeEntries */
   isMarkedOvertime: boolean;
+  /** True when this operator's work in this shift should be labeled MESAİ (auto multi-shift, active overtime, or manual Admin tag) */
+  isOvertimeForShift: boolean;
+  overtimeSource: OvertimeDetectionSource;
   overtimeEntry: OvertimeOperatorEntry | null;
   hasAnyActivity: boolean;
 }
@@ -84,53 +98,100 @@ function localDateIsoKey(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-export function getPlantShiftInfo(now: Date = new Date()): PlantShiftInfo {
-  const hour = now.getHours();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+export function getShiftIdForDate(date: Date): PlantShiftId {
+  const h = date.getHours();
+  if (h < 8) return 'v1';
+  if (h < 16) return 'v2';
+  return 'v3';
+}
 
-  let id: PlantShiftId;
-  let label: string;
-  let shortLabel: string;
+export function getShiftMetaById(id: PlantShiftId): {
+  label: string;
+  shortLabel: string;
+  startHour: number;
+  endHour: number;
+} {
+  if (id === 'v1') {
+    return {
+      label: '1. Vardiya (00:00 - 08:00)',
+      shortLabel: '1. Vardiya',
+      startHour: 0,
+      endHour: 8,
+    };
+  }
+  if (id === 'v2') {
+    return {
+      label: '2. Vardiya (08:00 - 16:00)',
+      shortLabel: '2. Vardiya',
+      startHour: 8,
+      endHour: 16,
+    };
+  }
+  return {
+    label: '3. Vardiya (16:00 - 24:00)',
+    shortLabel: '3. Vardiya',
+    startHour: 16,
+    endHour: 24,
+  };
+}
 
-  if (hour < 8) {
-    id = 'v1';
-    label = '1. Vardiya (00:00 - 08:00)';
-    shortLabel = '1. Vardiya';
-    start.setHours(0, 0, 0, 0);
-    end.setHours(8, 0, 0, 0);
-  } else if (hour < 16) {
-    id = 'v2';
-    label = '2. Vardiya (08:00 - 16:00)';
-    shortLabel = '2. Vardiya';
-    start.setHours(8, 0, 0, 0);
-    end.setHours(16, 0, 0, 0);
-  } else {
-    id = 'v3';
-    label = '3. Vardiya (16:00 - 24:00)';
-    shortLabel = '3. Vardiya';
-    start.setHours(16, 0, 0, 0);
+export function getPlantShiftWindow(
+  dayOffset: 0 | -1,
+  shiftId: PlantShiftId,
+  now: Date = new Date(),
+): PlantShiftInfo {
+  const meta = getShiftMetaById(shiftId);
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + dayOffset,
+    meta.startHour,
+    0,
+    0,
+    0,
+  );
+  const end = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + dayOffset,
+    0,
+    0,
+    0,
+    0,
+  );
+  if (meta.endHour === 24) {
     end.setDate(end.getDate() + 1);
     end.setHours(0, 0, 0, 0);
+  } else {
+    end.setHours(meta.endHour, 0, 0, 0);
   }
 
   const msRemaining = Math.max(0, end.getTime() - now.getTime());
   const secondsRemaining = Math.ceil(msRemaining / 1000);
   const minutesRemaining = Math.ceil(msRemaining / 60000);
-  const isWithinTwoMinWarningWindow = secondsRemaining > 0 && secondsRemaining <= 125;
+  const isWithinTwoMinWarningWindow =
+    now.getTime() >= start.getTime() && secondsRemaining > 0 && secondsRemaining <= 125;
 
   return {
-    id,
-    key: `${localDateIsoKey(start)}_${id}`,
+    id: shiftId,
+    key: `${localDateIsoKey(start)}_${shiftId}`,
     dateStr: formatTrDate(start),
-    label,
-    shortLabel,
+    label: meta.label,
+    shortLabel: meta.shortLabel,
     start,
     end,
     minutesRemaining,
     secondsRemaining,
     isWithinTwoMinWarningWindow,
   };
+}
+
+export function getPlantShiftInfo(now: Date = new Date()): PlantShiftInfo {
+  return getPlantShiftWindow(0, getShiftIdForDate(now), now);
+}
+
+export function makeShiftOperatorTagKey(shiftKey: string, operatorId: string): string {
+  return `${shiftKey}::${operatorId}`;
 }
 
 function isClosureAction(action: string): boolean {
@@ -170,7 +231,6 @@ function computeLiveFaultMinutes(
   nowMs: number,
 ): number {
   if (fault.status === 'Duraklatıldı' && fault.breakPausedAt) {
-    // Pause duration is excluded; active segment already saved up to breakPausedAt or paused at break start
     const baseStart =
       role === 'Ana Operatör'
         ? fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null
@@ -204,8 +264,12 @@ export function buildShiftWorkloadReport(input: {
   performanceLogs: PerformanceLogRecord[];
   config: ShiftWorkloadConfig;
   now?: Date;
+  targetShift?: PlantShiftInfo;
 }): {
   shift: PlantShiftInfo;
+  currentShift: PlantShiftInfo;
+  isCurrentShift: boolean;
+  isFutureShift: boolean;
   rows: OperatorShiftSummaryRow[];
   activeUnhandledJobs: ActiveOperatorJobInfo[];
   overtimeRows: OperatorShiftSummaryRow[];
@@ -215,12 +279,27 @@ export function buildShiftWorkloadReport(input: {
 } {
   const now = input.now ?? new Date();
   const nowMs = now.getTime();
-  const shift = getPlantShiftInfo(now);
+  const currentShift = getPlantShiftInfo(now);
+  const shift = input.targetShift ?? currentShift;
+  const isCurrentShift = shift.key === currentShift.key;
+  const isFutureShift = shift.start.getTime() > nowMs;
 
+  const shiftStartMs = shift.start.getTime();
+  const shiftEndMs = shift.end.getTime();
   const globalResetMs = parseIsoMs(input.config.lastResetAt);
-  // Default baseline is the latest of: last official shift-end reset OR start of current shift
-  const defaultBaselineMs =
-    globalResetMs !== null ? Math.max(globalResetMs, shift.start.getTime()) : shift.start.getTime();
+
+  // Only apply an intra-shift manual reset when inspecting the live current shift.
+  // Past shifts always display their complete [shift.start, shift.end) window for Admin verification.
+  const defaultWindowStartMs =
+    isCurrentShift &&
+    globalResetMs !== null &&
+    globalResetMs > shiftStartMs &&
+    globalResetMs < shiftEndMs
+      ? globalResetMs
+      : shiftStartMs;
+
+  const manualOvertimeSet = new Set(input.config.manualOvertimeShiftKeys ?? []);
+  const manualNormalSet = new Set(input.config.manualNormalShiftKeys ?? []);
 
   const overtimeByOpId = new Map<string, OvertimeOperatorEntry>();
   for (const entry of input.config.overtimeEntries) {
@@ -269,28 +348,41 @@ export function buildShiftWorkloadReport(input: {
     }
   }
 
+  // Lookback window (18h prior to shift.start) to auto-detect multi-shift overtime
+  // e.g. Engin worked 2. Vardiya (08:00-16:00) and was called from home at 02:30 (1. Vardiya) or stayed in 3. Vardiya
+  const multiShiftLookbackStartMs = shiftStartMs - 18 * 60 * 60 * 1000;
+
   const rows: OperatorShiftSummaryRow[] = input.operators.map((op) => {
     const overtimeEntry = overtimeByOpId.get(op.id) ?? null;
     const isMarkedOvertime = Boolean(overtimeEntry);
 
-    // Overtime operators preserve their pre-reset baseline until their overtime report is submitted
-    const opBaselineMs =
-      overtimeEntry && parseIsoMs(overtimeEntry.baseResetAt) !== null
-        ? (parseIsoMs(overtimeEntry.baseResetAt) as number)
-        : overtimeEntry && parseIsoMs(overtimeEntry.markedAt) !== null
-          ? Math.min(defaultBaselineMs, parseIsoMs(overtimeEntry.markedAt) as number)
-          : defaultBaselineMs;
+    const opWindowStartMs =
+      isCurrentShift && overtimeEntry && parseIsoMs(overtimeEntry.baseResetAt) !== null
+        ? Math.min(defaultWindowStartMs, parseIsoMs(overtimeEntry.baseResetAt) as number)
+        : defaultWindowStartMs;
 
     let completedMinutes = 0;
     let closedJobsCount = 0;
     const closedMachineSet = new Set<string>();
     const movementCountMap = new Map<string, number>();
+    let workedOtherShiftRecently = false;
 
-    // 1. Completed performance logs after operator's baseline
+    // 1. Completed performance logs inside target shift window (+ multi-shift lookback check)
     for (const log of input.performanceLogs) {
       if (!sameOperatorName(log.operator, op.name)) continue;
-      const logMs = log.createdAt?.getTime() ?? 0;
-      if (logMs <= opBaselineMs) continue;
+      const logDate = log.createdAt;
+      const logMs = logDate?.getTime() ?? 0;
+      if (!logDate || logMs <= 0) continue;
+
+      // Multi-shift overtime check: worked a DIFFERENT shift ID within previous 18 hours
+      if (logMs >= multiShiftLookbackStartMs && logMs < shiftStartMs) {
+        const prevShiftId = getShiftIdForDate(logDate);
+        if (prevShiftId !== shift.id && (log.minutes || 0) > 0) {
+          workedOtherShiftRecently = true;
+        }
+      }
+
+      if (logMs < opWindowStartMs || logMs >= shiftEndMs) continue;
 
       const mins = Math.max(0, Math.round(log.minutes || 0));
       completedMinutes += mins;
@@ -304,13 +396,22 @@ export function buildShiftWorkloadReport(input: {
       }
     }
 
-    // 2. Pending intervention segments held on still-open faults (e.g. Parça Bekliyor / Vardiya Devri / Acil Geçiş)
+    // 2. Pending intervention segments held on still-open faults inside target shift window
     for (const fault of input.faults) {
       for (const entry of fault.interventions) {
         if (!entry.pendingPerformanceLog) continue;
         if (!sameOperatorName(entry.operator, op.name)) continue;
         const endMs = parseIsoMs(entry.endedAt) ?? parseIsoMs(entry.startedAt) ?? 0;
-        if (endMs <= opBaselineMs) continue;
+        if (endMs <= 0) continue;
+
+        if (endMs >= multiShiftLookbackStartMs && endMs < shiftStartMs) {
+          const prevShiftId = getShiftIdForDate(new Date(endMs));
+          if (prevShiftId !== shift.id && (entry.minutes || 0) > 0) {
+            workedOtherShiftRecently = true;
+          }
+        }
+
+        if (endMs < opWindowStartMs || endMs >= shiftEndMs) continue;
 
         const mins = Math.max(0, Math.round(entry.minutes || 0));
         completedMinutes += mins;
@@ -320,7 +421,20 @@ export function buildShiftWorkloadReport(input: {
     }
 
     const activeJob = activeJobByOpId.get(op.id) ?? null;
-    const liveMinutes = activeJob ? activeJob.liveMinutes : 0;
+
+    // Detect if this operator's currently-open job was started during a past shift and left unclosed
+    let forgottenOpenMachine: string | null = null;
+    if (!isCurrentShift && !isFutureShift && activeJob) {
+      const startMs =
+        activeJob.fault.activeStartedAt?.getTime() ??
+        activeJob.fault.startedAt?.getTime() ??
+        0;
+      if (startMs >= shiftStartMs && startMs < shiftEndMs) {
+        forgottenOpenMachine = activeJob.fault.machine;
+      }
+    }
+
+    const liveMinutes = isCurrentShift && activeJob ? activeJob.liveMinutes : 0;
     const totalMinutes = completedMinutes + liveMinutes;
 
     const movementLabels = Array.from(movementCountMap.entries()).map(([label, count]) =>
@@ -332,8 +446,26 @@ export function buildShiftWorkloadReport(input: {
       liveMinutes > 0 ||
       closedJobsCount > 0 ||
       movementLabels.length > 0 ||
-      Boolean(activeJob) ||
-      isMarkedOvertime;
+      Boolean(forgottenOpenMachine) ||
+      (isCurrentShift && (Boolean(activeJob) || isMarkedOvertime));
+
+    // Resolve overtime classification for this shift
+    const tagKey = makeShiftOperatorTagKey(shift.key, op.id);
+    let overtimeSource: OvertimeDetectionSource = 'none';
+    if (manualNormalSet.has(tagKey)) {
+      overtimeSource = 'none';
+    } else if (manualOvertimeSet.has(tagKey)) {
+      overtimeSource = 'manual_tag';
+    } else if (
+      overtimeEntry &&
+      (isCurrentShift || overtimeEntry.shiftKey === shift.key)
+    ) {
+      overtimeSource = 'active_overtime';
+    } else if (hasAnyActivity && workedOtherShiftRecently) {
+      overtimeSource = 'auto_multi_shift';
+    }
+
+    const isOvertimeForShift = overtimeSource !== 'none';
 
     return {
       operator: op,
@@ -343,36 +475,44 @@ export function buildShiftWorkloadReport(input: {
       closedJobsCount,
       closedMachines: Array.from(closedMachineSet),
       movementLabels,
-      activeJob,
+      activeJob: isCurrentShift ? activeJob : null,
+      forgottenOpenMachine,
       isMarkedOvertime,
+      isOvertimeForShift,
+      overtimeSource,
       overtimeEntry,
       hasAnyActivity,
     };
   });
 
-  // Sort: active/unhandled first, then by totalMinutes desc, then name
+  // Sort: unhandled active / forgotten first, then overtime, then totalMinutes desc, then name
   rows.sort((a, b) => {
-    const aActive = a.activeJob && !a.isMarkedOvertime ? 1 : 0;
-    const bActive = b.activeJob && !b.isMarkedOvertime ? 1 : 0;
-    if (aActive !== bActive) return bActive - aActive;
+    const aAlert = (a.activeJob && !a.isMarkedOvertime) || a.forgottenOpenMachine ? 1 : 0;
+    const bAlert = (b.activeJob && !b.isMarkedOvertime) || b.forgottenOpenMachine ? 1 : 0;
+    if (aAlert !== bAlert) return bAlert - aAlert;
     if (b.totalMinutes !== a.totalMinutes) return b.totalMinutes - a.totalMinutes;
     return a.operator.name.localeCompare(b.operator.name, 'tr');
   });
 
-  const activeUnhandledJobs = rows
-    .filter((r) => r.activeJob && !r.isMarkedOvertime)
-    .map((r) => r.activeJob as ActiveOperatorJobInfo);
+  const activeUnhandledJobs = isCurrentShift
+    ? rows
+        .filter((r) => r.activeJob && !r.isMarkedOvertime)
+        .map((r) => r.activeJob as ActiveOperatorJobInfo)
+    : Array.from(activeJobByOpId.values()).filter((job) => !job.isMarkedOvertime);
 
-  const overtimeRows = rows.filter((r) => r.isMarkedOvertime);
+  const overtimeRows = rows.filter((r) => r.isOvertimeForShift);
 
-  // Ready to export for standard shift-end report: all non-overtime operators who had movement/duration
-  const readyToExportRows = rows.filter((r) => !r.isMarkedOvertime && r.hasAnyActivity);
+  // Ready to export: everyone who had activity in this shift (overtime rows get labeled 'Mesai')
+  const readyToExportRows = rows.filter((r) => r.hasAnyActivity);
 
   const totalShiftMinutes = rows.reduce((sum, r) => sum + r.totalMinutes, 0);
   const totalClosedJobs = rows.reduce((sum, r) => sum + r.closedJobsCount, 0);
 
   return {
     shift,
+    currentShift,
+    isCurrentShift,
+    isFutureShift,
     rows,
     activeUnhandledJobs,
     overtimeRows,
@@ -385,7 +525,7 @@ export function buildShiftWorkloadReport(input: {
 export function formatShiftWorkloadSheetRows(input: {
   rows: OperatorShiftSummaryRow[];
   shift: PlantShiftInfo;
-  recordType: 'Vardiya Sonu' | 'Manuel Ara Kayıt' | 'Mesai';
+  recordType: 'Vardiya Sonu' | 'Manuel Ara Kayıt' | 'Admin Doğrulama' | 'Mesai';
   includeLiveMinutes: boolean;
   exportedAt?: Date;
 }): string[][] {
@@ -402,8 +542,17 @@ export function formatShiftWorkloadSheetRows(input: {
     const extraMovements = [...r.movementLabels];
     if (input.includeLiveMinutes && r.activeJob) {
       extraMovements.push(`Açık İş: ${r.activeJob.fault.machine} (${r.liveMinutes} dk)`);
+    } else if (r.forgottenOpenMachine) {
+      extraMovements.push(`Açık Unutuldu: ${r.forgottenOpenMachine}`);
     }
     const movementsCell = extraMovements.length > 0 ? extraMovements.join(', ') : '-';
+
+    let rowType: string = input.recordType;
+    if (r.isOvertimeForShift || input.recordType === 'Mesai') {
+      rowType = 'Mesai';
+    } else if (r.forgottenOpenMachine) {
+      rowType = 'Kontrol Gerekli (Açık Unutuldu)';
+    }
 
     return [
       input.shift.dateStr,
@@ -414,7 +563,7 @@ export function formatShiftWorkloadSheetRows(input: {
       closedCell,
       closedMachinesCell,
       movementsCell,
-      input.recordType,
+      rowType,
       exportedAtStr,
     ];
   });

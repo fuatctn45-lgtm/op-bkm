@@ -1,4 +1,4 @@
-import { MessageSquare, Send, Trash2, X } from 'lucide-react';
+import { MessageSquare, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatTrTime } from '../../lib/googleSheets';
 import { formatShortOperatorName, sameOperatorName } from '../../lib/maintenanceService';
@@ -157,6 +157,14 @@ export function TeamChatView({
           ) : (
             messages.map((msg) => {
               const isMine = sameOperatorName(msg.senderName, currentOperator.name);
+              const normSender = msg.senderName.trim().replace(/[İı]/g, 'i').toLowerCase();
+              const isSystemMsg =
+                normSender === 'sistem' || msg.senderUid === 'system-auto-shift';
+              const normDisc = msg.senderDiscipline.trim().replace(/[İı]/g, 'i').toLowerCase();
+              const isAdminMsg =
+                !isSystemMsg && (normDisc === 'admin' || normDisc === 'yönetici' || normDisc === 'yonetici');
+              const isGoldAuthority = isAdminMsg || isSystemMsg;
+
               return (
                 <div
                   key={msg.id}
@@ -164,21 +172,43 @@ export function TeamChatView({
                 >
                   <div
                     className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 ${
-                      isMine
-                        ? 'border border-[#22D3EE]/35 bg-[#0F242A] text-white'
-                        : 'border border-white/10 bg-[#1B1F24] text-zinc-100'
+                      isGoldAuthority
+                        ? 'border border-amber-400/35 border-l-4 border-l-amber-400 bg-[#241B0A] text-white shadow-[0_2px_14px_rgba(245,158,11,0.12)]'
+                        : isMine
+                          ? 'border border-[#22D3EE]/35 bg-[#0F242A] text-white'
+                          : 'border border-white/10 bg-[#1B1F24] text-zinc-100'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-3 text-[11px]">
-                      <span
-                        className={`font-semibold truncate ${
-                          isMine ? 'text-[#22D3EE]' : 'text-zinc-300'
-                        }`}
-                      >
-                        {formatShortOperatorName(msg.senderName)} · {msg.senderDiscipline}
-                      </span>
+                    <div className="flex items-center justify-between gap-2.5 text-[11px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`truncate ${
+                            isGoldAuthority
+                              ? 'font-bold text-amber-200'
+                              : isMine
+                                ? 'font-semibold text-[#22D3EE]'
+                                : 'font-semibold text-zinc-300'
+                          }`}
+                        >
+                          {isGoldAuthority
+                            ? isSystemMsg
+                              ? 'SİSTEM'
+                              : formatShortOperatorName(msg.senderName)
+                            : `${formatShortOperatorName(msg.senderName)} · ${msg.senderDiscipline}`}
+                        </span>
+                        {isGoldAuthority && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/45 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">
+                            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                            <span>{isSystemMsg ? 'SİSTEM' : 'ADMIN'}</span>
+                          </span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-mono tabular-nums text-zinc-400">
+                        <span
+                          className={`font-mono tabular-nums ${
+                            isGoldAuthority ? 'text-amber-200/75' : 'text-zinc-400'
+                          }`}
+                        >
                           {msg.createdAt ? formatChatTimestamp(msg.createdAt) : ''}
                         </span>
                         {isAdmin && (
@@ -202,7 +232,11 @@ export function TeamChatView({
                       </div>
                     )}
 
-                    <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed break-words text-zinc-100">
+                    <p
+                      className={`mt-1 whitespace-pre-wrap text-sm leading-relaxed break-words ${
+                        isGoldAuthority ? 'font-medium text-white' : 'text-zinc-100'
+                      }`}
+                    >
                       {msg.text}
                     </p>
                   </div>
