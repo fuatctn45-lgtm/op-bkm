@@ -1047,7 +1047,12 @@ export function subscribeMessages(
   maxCount = 60,
 ) {
   const path = 'mesajlar';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxCount));
+  const q = query(
+    collection(db, path),
+    where('createdAt', '>=', Timestamp.fromMillis(0)),
+    orderBy('createdAt', 'desc'),
+    limit(Math.min(Math.max(1, maxCount), 300)),
+  );
   const isFirst = { current: true };
   return onSnapshot(
     q,
@@ -1178,8 +1183,8 @@ export function subscribePerformanceLogs(
   const path = 'performansLoglari';
   const q = query(
     collection(db, path),
-    where('operator', '>=', ''),
-    orderBy('operator'),
+    where('createdAt', '>=', Timestamp.fromMillis(0)),
+    orderBy('createdAt', 'desc'),
     limit(350),
   );
   const isFirst = { current: true };
@@ -3321,7 +3326,14 @@ export async function deleteAllTeamMessagesByAdmin(): Promise<number> {
   try {
     // Delete in batches of 300 until collection is empty
     for (let round = 0; round < 20; round += 1) {
-      const snap = await getDocs(query(collection(db, path), limit(300)));
+      const snap = await getDocs(
+        query(
+          collection(db, path),
+          where('createdAt', '>=', Timestamp.fromMillis(0)),
+          orderBy('createdAt', 'desc'),
+          limit(300),
+        ),
+      );
       if (snap.empty) break;
       for (const d of snap.docs) {
         await deleteDoc(doc(db, path, d.id));
@@ -3981,9 +3993,9 @@ export async function manualRefreshAllData(): Promise<{
     getDocsFresh(
       query(
         collection(db, 'performansLoglari'),
-        where('operator', '>=', ''),
-        orderBy('operator'),
-        limit(250),
+        where('createdAt', '>=', Timestamp.fromMillis(0)),
+        orderBy('createdAt', 'desc'),
+        limit(350),
       ),
     ),
     getDocsFresh(query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150))),
@@ -4257,6 +4269,12 @@ export interface DailyCleanupStatus {
   lastDeletedCount: number;
 }
 
+export interface DailyCleanupStepError {
+  step: 'stateRead' | 'kapananArizalar' | 'performansLoglari' | 'arizalar' | 'stateWrite';
+  code: string;
+  message: string;
+}
+
 export interface DailyCleanupResult {
   skipped: boolean;
   deletedArchives: number;
@@ -4264,6 +4282,22 @@ export interface DailyCleanupResult {
   deletedMessages: number;
   deletedClosedFaults: number;
   totalDeleted: number;
+  errors: DailyCleanupStepError[];
+}
+
+function extractFirestoreErrorInfo(error: unknown): { code: string; message: string } {
+  const errObj = error as { code?: unknown; message?: unknown } | null | undefined;
+  const code =
+    typeof errObj?.code === 'string' && errObj.code.trim()
+      ? errObj.code.trim()
+      : 'unknown';
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : String(error);
+  return { code, message };
 }
 
 function getLocalDateKey(d: Date = new Date()): string {
@@ -4303,7 +4337,8 @@ export function subscribeDailyCleanupStatus(
       writeLocalTtlCache(cacheKey, resolved);
       onData(resolved);
     })
-    .catch(() => {
+    .catch((error) => {
+      console.warn('[dailyCleanup] Durum okunamadı:', extractFirestoreErrorInfo(error));
       if (!cancelled) onData({ lastRunDate: null, lastDeletedCount: 0 });
     });
   return () => {
@@ -4313,7 +4348,7 @@ export function subscribeDailyCleanupStatus(
 
 /**
  * Automatically purges previous-day closed archives (already synced to Sheets),
- * previous-day performance logs, and any stray closed faults
+ * performance logs older than yesterday (2+ days old / strictly >24h), and any stray closed faults
  * so Firestore stays lightweight without keeping old history.
  * Team chat messages (mesajlar) are intentionally preserved and only deleted manually by Admin.
  */
@@ -4326,9 +4361,21 @@ export async function runDailyFirestoreCleanup(options?: {
   const startOfTodayMs = getStartOfTodayMs(now);
   // Keep 1 full day behind (Today + Yesterday) for Admin shift workload verification; delete 2+ days old
   const startOfYesterdayMs = startOfTodayMs - 24 * 60 * 60 * 1000;
+  // Also enforce strict >24h + 60s skew margin to match firestore.rules delete guard on performansLoglari
+  const perfDeleteCutoffMs = Math.min(startOfYesterdayMs, now.getTime() - 24 * 60 * 60 * 1000 - 60_000);
   const force = Boolean(options?.force);
   const webhookUrl = (options?.sheetsWebhookUrl ?? '').trim();
   const localDoneKey = 'bakim_daily_cleanup_done_date_v1';
+  const errors: DailyCleanupStepError[] = [];
+
+  const recordStepError = (step: DailyCleanupStepError['step'], error: unknown) => {
+    recordFirestoreErrorIfQuota(error);
+    const { code, message } = extractFirestoreErrorInfo(error);
+    console.warn(`[dailyCleanup:${step}] ${code}: ${message}`, error);
+    if (!errors.some((e) => e.step === step && e.code === code)) {
+      errors.push({ step, code, message });
+    }
+  };
 
   if (!force) {
     try {
@@ -4340,6 +4387,7 @@ export async function runDailyFirestoreCleanup(options?: {
           deletedMessages: 0,
           deletedClosedFaults: 0,
           totalDeleted: 0,
+          errors,
         };
       }
     } catch {
@@ -4366,9 +4414,11 @@ export async function runDailyFirestoreCleanup(options?: {
           deletedMessages: 0,
           deletedClosedFaults: 0,
           totalDeleted: 0,
+          errors,
         };
       }
-    } catch {
+    } catch (error) {
+      recordStepError('stateRead', error);
       return {
         skipped: true,
         deletedArchives: 0,
@@ -4376,6 +4426,7 @@ export async function runDailyFirestoreCleanup(options?: {
         deletedMessages: 0,
         deletedClosedFaults: 0,
         totalDeleted: 0,
+        errors,
       };
     }
   }
@@ -4385,9 +4436,11 @@ export async function runDailyFirestoreCleanup(options?: {
   let deletedMessages = 0;
   let deletedClosedFaults = 0;
 
-  // 1. Clean previous-day closed fault archives (kapananArizalar)
+  // 1. Clean previous-day closed fault archives (kapananArizalar) — rules-compliant query (where machine >= '')
   try {
-    const archiveSnap = await getDocs(query(collection(db, 'kapananArizalar'), limit(300)));
+    const archiveSnap = await getDocs(
+      query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(300)),
+    );
     const unsyncedOlder: { id: string; row: string[] }[] = [];
     const safeToDeleteIds: string[] = [];
 
@@ -4418,8 +4471,8 @@ export async function runDailyFirestoreCleanup(options?: {
             safeToDeleteIds.push(item.id);
           }
         }
-      } catch {
-        // Keep unsynced records safe until Sheets push succeeds
+      } catch (error) {
+        console.warn('[dailyCleanup:kapananArizalar] Sheets aktarımı tamamlanamadı, kayıtlar korundu:', error);
       }
     }
 
@@ -4427,62 +4480,81 @@ export async function runDailyFirestoreCleanup(options?: {
       try {
         await deleteDoc(doc(db, 'kapananArizalar', id));
         deletedArchives += 1;
-      } catch {
-        // Non-blocking per-doc delete
+      } catch (error) {
+        recordStepError('kapananArizalar', error);
       }
     }
-  } catch {
-    // Non-blocking cleanup step
+  } catch (error) {
+    recordStepError('kapananArizalar', error);
   }
 
-  // 2. Clean performance logs older than yesterday (1-day-behind retention: keeps Today + Yesterday for Admin verification)
+  // 2. Clean performance logs older than yesterday (single-field createdAt index, strictly >24h)
   try {
-    const perfSnap = await getDocs(query(collection(db, 'performansLoglari'), limit(500)));
+    const perfSnap = await getDocs(
+      query(
+        collection(db, 'performansLoglari'),
+        where('createdAt', '>=', Timestamp.fromMillis(0)),
+        where('createdAt', '<', Timestamp.fromMillis(perfDeleteCutoffMs)),
+        orderBy('createdAt', 'asc'),
+        limit(500),
+      ),
+    );
     for (const d of perfSnap.docs) {
-      const data = d.data() as Record<string, unknown>;
-      const createdAt = toDateOrNull(data.createdAt);
-      if (!createdAt || createdAt.getTime() >= startOfYesterdayMs) continue;
       try {
         await deleteDoc(doc(db, 'performansLoglari', d.id));
         deletedPerformanceLogs += 1;
-      } catch {
-        // Non-blocking per-doc delete
+      } catch (error) {
+        recordStepError('performansLoglari', error);
       }
     }
-  } catch {
-    // Non-blocking cleanup step
+  } catch (error) {
+    recordStepError('performansLoglari', error);
   }
 
   // 3. Team chat messages (mesajlar) are NOT auto-deleted; only Admin can delete them manually.
 
-  // 4. Clean any stray closed faults left in arizalar collection
+  // 4. Clean any stray closed faults left in arizalar collection — rules-compliant single-field query (where machine >= '')
   try {
-    const closedFaultsSnap = await getDocs(
-      query(collection(db, 'arizalar'), where('status', '==', 'Kapandı'), limit(150)),
+    const faultsSnap = await getDocs(
+      query(collection(db, 'arizalar'), where('machine', '>=', ''), limit(200)),
     );
-    for (const d of closedFaultsSnap.docs) {
+    for (const d of faultsSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (String(data.status ?? '').trim() !== 'Kapandı') continue;
       try {
         await deleteDoc(doc(db, 'arizalar', d.id));
         deletedClosedFaults += 1;
-      } catch {
-        // Non-blocking per-doc delete
+      } catch (error) {
+        recordStepError('arizalar', error);
       }
     }
-  } catch {
-    // Non-blocking cleanup step
+  } catch (error) {
+    recordStepError('arizalar', error);
   }
 
   const totalDeleted =
     deletedArchives + deletedPerformanceLogs + deletedMessages + deletedClosedFaults;
 
-  try {
-    await setDoc(stateRef, {
-      lastRunDate: todayKey,
-      lastRunAt: serverTimestamp(),
-      lastDeletedCount: totalDeleted,
-    });
-  } catch {
-    // Non-blocking state update
+  // Only record daily cleanup completion marker if all cleanup steps succeeded without errors
+  if (errors.length === 0) {
+    try {
+      await setDoc(stateRef, {
+        lastRunDate: todayKey,
+        lastRunAt: serverTimestamp(),
+        lastDeletedCount: totalDeleted,
+      });
+      try {
+        localStorage.setItem(localDoneKey, todayKey);
+        writeLocalTtlCache('bakim_cache_daily_cleanup_v1', {
+          lastRunDate: todayKey,
+          lastDeletedCount: totalDeleted,
+        });
+      } catch {
+        // Ignore storage access errors
+      }
+    } catch (error) {
+      recordStepError('stateWrite', error);
+    }
   }
 
   return {
@@ -4492,5 +4564,6 @@ export async function runDailyFirestoreCleanup(options?: {
     deletedMessages,
     deletedClosedFaults,
     totalDeleted,
+    errors,
   };
 }

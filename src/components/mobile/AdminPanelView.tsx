@@ -58,6 +58,7 @@ import {
   normalizeOperatorName,
   resolveHelperJoinedAt,
   sameOperatorName,
+  type DailyCleanupResult,
   type DailyCleanupStatus,
 } from '../../lib/maintenanceService';
 import type {
@@ -126,7 +127,7 @@ interface AdminPanelViewProps {
   onRejectMachineChange: (faultId: string) => Promise<void>;
   onOpenMachineChangeModal: (fault: FaultRecord) => void;
   dailyCleanupStatus: DailyCleanupStatus;
-  onRunDailyCleanupNow: () => Promise<void>;
+  onRunDailyCleanupNow: () => Promise<DailyCleanupResult>;
   pushSettings: PushNotificationSettings;
   pushPermission: 'granted' | 'denied' | 'default' | 'unsupported';
   pushMode: 'fcm' | 'local-only' | 'none';
@@ -428,6 +429,7 @@ export function AdminPanelView({
   const [pendingDeleteFault, setPendingDeleteFault] = useState<FaultRecord | null>(null);
   const [deletingFault, setDeletingFault] = useState(false);
   const [runningCleanup, setRunningCleanup] = useState(false);
+  const [lastCleanupResult, setLastCleanupResult] = useState<DailyCleanupResult | null>(null);
   const [confirmClearAllMessages, setConfirmClearAllMessages] = useState(false);
   const [clearingAllMessages, setClearingAllMessages] = useState(false);
   const [hasQuotaAlert, setHasQuotaAlert] = useState(false);
@@ -3355,7 +3357,7 @@ export function AdminPanelView({
                       Otomatik Günlük Firestore Temizliği
                     </div>
                     <p className="mt-0.5 text-[11px] text-zinc-400">
-                      Kapanan arıza logları (Sheets’e aktarıldıktan sonra) ve önceki günün performans logları ertesi gün otomatik silinir. Ekip sohbeti otomatik silinmez, yalnızca Admin tarafından silinir.
+                      Kapanan arıza logları (Sheets’e aktarıldıktan sonra) ve 2 günden eski performans logları (Bugün + Dün korunur) otomatik silinir. Ekip sohbeti otomatik silinmez, yalnızca Admin tarafından silinir.
                     </p>
                   </div>
                   <span className="shrink-0 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
@@ -3383,7 +3385,8 @@ export function AdminPanelView({
                     onClick={async () => {
                       setRunningCleanup(true);
                       try {
-                        await onRunDailyCleanupNow();
+                        const res = await onRunDailyCleanupNow();
+                        setLastCleanupResult(res);
                       } finally {
                         setRunningCleanup(false);
                       }
@@ -3392,10 +3395,31 @@ export function AdminPanelView({
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
-                      {runningCleanup ? 'Temizleniyor...' : 'Dünden Kalanları Şimdi Temizle'}
+                      {runningCleanup ? 'Temizleniyor...' : 'Eski Kayıtları Şimdi Temizle'}
                     </span>
                   </button>
                 </div>
+
+                {lastCleanupResult && lastCleanupResult.errors.length > 0 && (
+                  <div className="rounded-xl border border-red-500/45 bg-red-950/35 px-3 py-2.5 text-[11px] text-red-100 space-y-1">
+                    <div className="font-bold text-red-300">
+                      Temizlik sırasında Firestore yetki / sorgu hatası oluştu:
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 font-mono text-[10px] text-red-200">
+                      {lastCleanupResult.errors.map((err, idx) => (
+                        <li key={`${err.step}-${err.code}-${idx}`}>
+                          <strong>{err.step}</strong>: {err.code} — {err.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {lastCleanupResult && lastCleanupResult.errors.length === 0 && (
+                  <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 px-3 py-2 text-[11px] text-emerald-200">
+                    Temizlik doğrulandı — Arşiv: <strong>{lastCleanupResult.deletedArchives}</strong> · Performans: <strong>{lastCleanupResult.deletedPerformanceLogs}</strong> · Kapalı Arıza: <strong>{lastCleanupResult.deletedClosedFaults}</strong>
+                  </div>
+                )}
               </div>
             </div>
           </section>

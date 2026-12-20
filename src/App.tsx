@@ -540,9 +540,22 @@ export default function App() {
     if (!webhookLoaded || !isAdminSession) return;
 
     const triggerDailyCleanup = () => {
-      void runDailyFirestoreCleanup({ sheetsWebhookUrl }).catch(() => {
-        // Non-fatal if temporarily offline
-      });
+      void runDailyFirestoreCleanup({ sheetsWebhookUrl })
+        .then((res) => {
+          if (res.errors.length > 0) {
+            console.warn('[dailyCleanup] Otomatik temizlikte hata oluştu:', res.errors);
+          } else if (!res.skipped) {
+            const d = new Date();
+            const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            setDailyCleanupStatus({
+              lastRunDate: todayKey,
+              lastDeletedCount: res.totalDeleted,
+            });
+          }
+        })
+        .catch((err) => {
+          console.warn('[dailyCleanup] Otomatik temizlik çalıştırılamadı:', err);
+        });
     };
 
     triggerDailyCleanup();
@@ -2157,12 +2170,27 @@ export default function App() {
                 force: true,
                 sheetsWebhookUrl,
               });
-              showToast(
-                'success',
-                res.totalDeleted > 0
-                  ? `Temizlik tamamlandı: ${res.totalDeleted} eski kayıt Firestore’dan silindi.`
-                  : 'Temizlenecek önceki günden kalma kapalı kayıt bulunmadı.',
-              );
+              if (res.errors.length > 0) {
+                const detail = res.errors.map((e) => `${e.step} (${e.code})`).join(', ');
+                showToast(
+                  'error',
+                  `Temizlik hatası: ${detail}.${res.totalDeleted > 0 ? ` (${res.totalDeleted} kayıt silindi)` : ''}`,
+                );
+              } else {
+                const d = new Date();
+                const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                setDailyCleanupStatus({
+                  lastRunDate: todayKey,
+                  lastDeletedCount: res.totalDeleted,
+                });
+                showToast(
+                  'success',
+                  res.totalDeleted > 0
+                    ? `Temizlik tamamlandı: ${res.totalDeleted} eski kayıt silindi (Arşiv: ${res.deletedArchives}, Performans: ${res.deletedPerformanceLogs}, Kapalı Arıza: ${res.deletedClosedFaults}).`
+                    : 'Temizlenecek eski kayıt bulunmadı.',
+                );
+              }
+              return res;
             }}
             pushSettings={pushSettings}
             pushPermission={pushPermission}

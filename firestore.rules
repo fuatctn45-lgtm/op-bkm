@@ -34,6 +34,10 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
     }
 
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
     function isValidSettings(data) {
       return data.keys().hasOnly([
           'sheetsWebhookUrl', 'helperMinLogMinutes', 'primaryMinLogMinutes',
@@ -43,7 +47,49 @@ service cloud.firestore {
         isOptionalNumberRange(data, 'helperMinLogMinutes', 0, 1440) &&
         isOptionalNumberRange(data, 'primaryMinLogMinutes', 0, 1440) &&
         isOptionalString(data, 'vapidKey', 256) &&
-        (!('enabled' in data) || data.enabled is bool);
+        (!('enabled' in data) || data.enabled is bool) &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidShiftWorkloadConfig(data) {
+      return data.keys().hasOnly([
+          'sheetName', 'lastResetAt', 'lastClosedShiftKey', 'lastManualExportAt',
+          'lastWarningAt', 'lastWarningShiftKey', 'lastWarningBy',
+          'autoTwoMinWarning', 'overtimeEntries',
+          'manualOvertimeShiftKeys', 'manualNormalShiftKeys', 'updatedAt'
+        ]) &&
+        isOptionalString(data, 'sheetName', 120) &&
+        isOptionalString(data, 'lastResetAt', 60) &&
+        isOptionalString(data, 'lastClosedShiftKey', 60) &&
+        isOptionalString(data, 'lastManualExportAt', 60) &&
+        isOptionalString(data, 'lastWarningAt', 60) &&
+        isOptionalString(data, 'lastWarningShiftKey', 60) &&
+        isOptionalString(data, 'lastWarningBy', 120) &&
+        (!('autoTwoMinWarning' in data) || data.autoTwoMinWarning is bool) &&
+        (!('overtimeEntries' in data) || (
+          data.overtimeEntries is list &&
+          data.overtimeEntries.size() <= 50 &&
+          (data.overtimeEntries.size() == 0 || data.overtimeEntries[0] is map)
+        )) &&
+        (!('manualOvertimeShiftKeys' in data) || (
+          data.manualOvertimeShiftKeys is list &&
+          data.manualOvertimeShiftKeys.size() <= 200 &&
+          (data.manualOvertimeShiftKeys.size() == 0 || data.manualOvertimeShiftKeys[0] is string)
+        )) &&
+        (!('manualNormalShiftKeys' in data) || (
+          data.manualNormalShiftKeys is list &&
+          data.manualNormalShiftKeys.size() <= 200 &&
+          (data.manualNormalShiftKeys.size() == 0 || data.manualNormalShiftKeys[0] is string)
+        )) &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidDailyCleanup(data) {
+      return data.keys().hasAll(['lastRunDate', 'lastDeletedCount']) &&
+        data.keys().hasOnly(['lastRunDate', 'lastRunAt', 'lastDeletedCount']) &&
+        data.lastRunDate is string && data.lastRunDate.size() >= 8 && data.lastRunDate.size() <= 20 &&
+        isOptionalTimestamp(data, 'lastRunAt') &&
+        data.lastDeletedCount is number && data.lastDeletedCount >= 0 && data.lastDeletedCount <= 100000;
     }
 
     function isValidMachineQrMapping(data) {
@@ -149,7 +195,7 @@ service cloud.firestore {
     // Active machine faults (created by external fault form, managed by PIN-identified operators)
     match /arizalar/{faultId} {
       allow get: if isValidId(faultId);
-      allow list: if resource.data.machine is string;
+      allow list: if resource.data.machine is string && request.query.limit <= 300;
       allow create: if isValidId(faultId) &&
         incoming().machine is string && incoming().machine.size() >= 1 && incoming().machine.size() <= 200;
       allow update: if isValidId(faultId) && isValidFaultUpdate(incoming());
@@ -174,35 +220,43 @@ service cloud.firestore {
       allow delete: if isValidId(orderId);
     }
 
-    // Operator-to-operator live chat messages
+    // Operator-to-operator live chat messages (ordered by createdAt, single-field index only)
     match /mesajlar/{msgId} {
       allow get: if isValidId(msgId);
-      allow list: if resource.data.text is string;
+      allow list: if resource.data.createdAt is timestamp && request.query.limit <= 300;
       allow create: if isValidId(msgId) && isValidMessage(incoming());
       allow update: if false;
       allow delete: if isValidId(msgId);
     }
 
-    // Performance ledger (Ad & Sure)
+    // Performance ledger (Ad & Sure) — ordered by createdAt desc (no alphabetical cutoff, no composite index)
+    // Recent records (<24h) remain immutable/protected; only aged (>24h) logs can be purged by daily cleanup
     match /performansLoglari/{logId} {
       allow get: if isValidId(logId);
-      allow list: if resource.data.operator is string;
+      allow list: if resource.data.createdAt is timestamp && request.query.limit <= 500;
       allow create: if isValidId(logId) && isValidPerformanceLog(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(logId) &&
+        resource.data.createdAt is timestamp &&
+        resource.data.createdAt < request.time - duration.value(24, 'h');
     }
 
-    // Shared app settings (Apps Script Sheets bridge URL & performance log duration thresholds)
+    // Shared app settings (document-ID-scoped schema validation)
     match /ayarlar/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if false;
-      allow create, update: if isValidId(settingId) && isValidSettings(incoming());
+      allow create, update: if isValidId(settingId) && (
+        (settingId in ['sheetsConfig', 'logConfig', 'pushConfig'] && isValidSettings(incoming())) ||
+        (settingId == 'shiftWorkloadConfig' && isValidShiftWorkloadConfig(incoming())) ||
+        (settingId == 'dailyCleanup' && isValidDailyCleanup(incoming()))
+      );
       allow delete: if false;
     }
 
     // Closed fault archive backup (16-column ariza-giris rows & sync status)
     match /kapananArizalar/{archiveId} {
       allow get: if isValidId(archiveId);
-      allow list: if resource.data.machine is string;
+      allow list: if resource.data.machine is string && request.query.limit <= 300;
       allow create: if isValidId(archiveId) &&
         incoming().keys().hasAll(['machine', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
         incoming().keys().hasOnly(['machine', 'costCenter', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
