@@ -542,6 +542,442 @@ function checkNewFaultsAndPush() {
       sendFcmPushToRecords(targets, title, body, { faultId: faultId, tag: 'ariza-' + faultId });
     }
   }
+
+  // Run autonomous 24/7 3-shift warning (07:58 / 15:58 / 23:58) & shift-end auto export/reset (08:00 / 16:00 / 00:00)
+  try {
+    checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens);
+  } catch (shiftErr) {
+    Logger.log('Auto shift automation error: ' + shiftErr);
+  }
+}
+
+var SHIFT_WORKLOAD_DEFAULT_SHEET = 'bakım op iş yükü';
+var SHIFT_WORKLOAD_HEADERS_ARR = [
+  'TARİH',
+  'VARDİYA',
+  'OPERATÖR',
+  'BÖLÜM',
+  'TOPLAM SÜRE (DK)',
+  'KAPATILAN İŞ',
+  'KAPATILAN MAKİNELER',
+  'DİĞER HAREKETLER',
+  'KAYIT TÜRÜ',
+  'GÖNDERİM ZAMANI'
+];
+
+function upsertRowsToSheet_(sheet, rows, upsertKeyCols) {
+  var updated = 0;
+  var inserted = 0;
+  var upsertLock = LockService.getScriptLock();
+  upsertLock.waitLock(10000);
+  try {
+    var maxKeyCol = 1;
+    for (var k = 0; k < upsertKeyCols.length; k++) {
+      var colIdx = Number(upsertKeyCols[k]);
+      if (colIdx + 1 > maxKeyCol) maxKeyCol = colIdx + 1;
+    }
+    var buildKey = function(arr) {
+      var parts = [];
+      for (var c = 0; c < upsertKeyCols.length; c++) {
+        parts.push(normTr(arr[Number(upsertKeyCols[c])] || ''));
+      }
+      return parts.join('||');
+    };
+
+    var lastRow = sheet.getLastRow();
+    var existingByKey = {};
+    if (lastRow >= 2) {
+      var existingVals = sheet.getRange(2, 1, lastRow - 1, maxKeyCol).getDisplayValues();
+      for (var e = 0; e < existingVals.length; e++) {
+        var ek = buildKey(existingVals[e]);
+        if (!ek.replace(/\\|/g, '')) continue;
+        if (!existingByKey[ek]) existingByKey[ek] = [];
+        existingByKey[ek].push(e + 2);
+      }
+    }
+
+    var duplicateRowsToDelete = [];
+    rows.forEach(function(r) {
+      if (!Array.isArray(r) || r.length === 0) return;
+      var key = buildKey(r);
+      var matches = existingByKey[key];
+      if (matches && matches.length > 0) {
+        var targetRow = matches[0];
+        sheet.getRange(targetRow, 1, 1, r.length).setValues([r]);
+        updated++;
+        for (var d = 1; d < matches.length; d++) {
+          duplicateRowsToDelete.push(matches[d]);
+        }
+        existingByKey[key] = [targetRow];
+      } else {
+        var appendRow = findNextEmptyRow(sheet);
+        sheet.getRange(appendRow, 1, 1, r.length).setValues([r]);
+        existingByKey[key] = [appendRow];
+        inserted++;
+      }
+    });
+
+    if (duplicateRowsToDelete.length > 0) {
+      duplicateRowsToDelete.sort(function(a, b) { return b - a; });
+      var seenDel = {};
+      for (var x = 0; x < duplicateRowsToDelete.length; x++) {
+        var rNum = duplicateRowsToDelete[x];
+        if (seenDel[rNum]) continue;
+        seenDel[rNum] = true;
+        sheet.deleteRow(rNum);
+      }
+    }
+  } finally {
+    upsertLock.releaseLock();
+  }
+  return {
+    written: updated + inserted,
+    updated: updated,
+    inserted: inserted,
+    nextRow: findNextEmptyRow(sheet)
+  };
+}
+
+function readFsNum_(field) {
+  if (!field) return 0;
+  if (typeof field.integerValue !== 'undefined') return Number(field.integerValue) || 0;
+  if (typeof field.doubleValue !== 'undefined') return Number(field.doubleValue) || 0;
+  if (typeof field.stringValue === 'string') return Number(field.stringValue) || 0;
+  return 0;
+}
+
+function readFsTsMs_(field) {
+  if (!field) return 0;
+  var raw = field.timestampValue || field.stringValue || '';
+  if (!raw) return 0;
+  var ms = new Date(raw).getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+function firestoreGetDoc_(projectId, accessToken, docPath) {
+  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents/' + docPath;
+  var res = UrlFetchApp.fetch(url, {
+    method: 'get',
+    headers: { Authorization: 'Bearer ' + accessToken },
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() !== 200) return null;
+  try { return JSON.parse(res.getContentText() || '{}'); } catch (e) { return null; }
+}
+
+function firestorePatchDoc_(projectId, accessToken, docPath, fieldsObj) {
+  var keys = Object.keys(fieldsObj);
+  var mask = keys.map(function(k) { return 'updateMask.fieldPaths=' + encodeURIComponent(k); }).join('&');
+  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents/' + docPath + '?' + mask;
+  UrlFetchApp.fetch(url, {
+    method: 'patch',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify({ fields: fieldsObj }),
+    muteHttpExceptions: true
+  });
+}
+
+function firestoreCreateDoc_(projectId, accessToken, collectionName, fieldsObj) {
+  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents/' + collectionName;
+  UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify({ fields: fieldsObj }),
+    muteHttpExceptions: true
+  });
+}
+
+function firestoreRunQuery_(projectId, accessToken, structuredQuery) {
+  var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents:runQuery';
+  var res = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + accessToken },
+    payload: JSON.stringify({ structuredQuery: structuredQuery }),
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() !== 200) return [];
+  var rows = [];
+  try { rows = JSON.parse(res.getContentText() || '[]'); } catch (e) { rows = []; }
+  var out = [];
+  if (Array.isArray(rows)) {
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i] && rows[i].document) out.push(rows[i].document);
+    }
+  }
+  return out;
+}
+
+function isClosureActionTr_(action) {
+  var up = normTr(action || '');
+  return up.indexOf('KAPAT') !== -1 || up.indexOf('TAMAMLA') !== -1 || up.indexOf('ARIZAYI GIDERDI') !== -1;
+}
+
+function classifyMovementTr_(action) {
+  var up = normTr(action || '');
+  if (up.indexOf('VARDIYA') !== -1) return 'Vardiya Devri';
+  if (up.indexOf('ARIZA DEVRI') !== -1 || up.indexOf('DEVRETTI') !== -1) return 'Arıza Devri';
+  if (up.indexOf('PARCA') !== -1) return 'Parça Bekliyor';
+  if (up.indexOf('DIS SERVIS') !== -1) return 'Dış Servis';
+  if (up.indexOf('ACIL') !== -1) return 'Acil Geçiş';
+  if (up.indexOf('YARDIMCI') !== -1) return 'Yardımcı Destek';
+  if (up.indexOf('MOLA') !== -1) return 'Mola';
+  if (up.indexOf('PLANLI') !== -1) return 'Planlı Bakım';
+  return String(action || '').trim() || 'Müdahale';
+}
+
+function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
+  var now = new Date();
+  var tz = 'Europe/Istanbul';
+  var hour = Number(Utilities.formatDate(now, tz, 'H'));
+  var minute = Number(Utilities.formatDate(now, tz, 'm'));
+  var todayIso = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var todayTr = Utilities.formatDate(now, tz, 'dd.MM.yyyy');
+  var nowTrFull = Utilities.formatDate(now, tz, 'dd.MM.yyyy HH:mm:ss');
+  var nowIso = now.toISOString();
+  var props = PropertiesService.getScriptProperties();
+
+  // 1) AUTOMATIC 2-MINUTE PRE-SHIFT WARNING (07:58-07:59, 15:58-15:59, 23:58-23:59 Turkey time)
+  var isWarnMinute = (minute === 58 || minute === 59) && (hour === 7 || hour === 15 || hour === 23);
+  if (isWarnMinute) {
+    var warnShiftId = hour === 7 ? 'v1' : (hour === 15 ? 'v2' : 'v3');
+    var warnShiftLabel = hour === 7 ? '1. Vardiya (00:00 - 08:00)' : (hour === 15 ? '2. Vardiya (08:00 - 16:00)' : '3. Vardiya (16:00 - 24:00)');
+    var warnShiftKey = todayIso + '_' + warnShiftId;
+
+    var warnLock = LockService.getScriptLock();
+    warnLock.waitLock(10000);
+    var shouldWarn = false;
+    try {
+      if (props.getProperty('AUTO_SHIFT_WARN_KEY') !== warnShiftKey) {
+        props.setProperty('AUTO_SHIFT_WARN_KEY', warnShiftKey);
+        shouldWarn = true;
+      }
+    } finally {
+      warnLock.releaseLock();
+    }
+
+    if (shouldWarn) {
+      var warnMsg = 'VARDİYA SONU UYARISI (' + warnShiftLabel + '): Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde vardiyanızı devredin veya işinizi kapatın.';
+      if (tokens && tokens.length) {
+        sendFcmPushToRecords(
+          tokens,
+          'Vardiya Sonu Uyarısı',
+          warnShiftLabel + ': Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde vardiyanızı devredin veya işinizi kapatın.',
+          { faultId: '', tag: 'vardiya-sonu-uyari-' + warnShiftKey, type: 'shift_warning', tab: 'active' }
+        );
+      }
+      firestoreCreateDoc_(projectId, accessToken, 'mesajlar', {
+        senderName: { stringValue: 'SİSTEM' },
+        senderDiscipline: { stringValue: 'Admin' },
+        senderUid: { stringValue: 'system-auto-shift' },
+        text: { stringValue: warnMsg },
+        machine: { nullValue: null },
+        faultId: { nullValue: null },
+        createdAt: { timestampValue: nowIso }
+      });
+      firestorePatchDoc_(projectId, accessToken, 'ayarlar/shiftWorkloadConfig', {
+        lastWarningAt: { stringValue: nowIso },
+        lastWarningShiftKey: { stringValue: warnShiftKey },
+        lastWarningBy: { stringValue: 'Sistem (Otomatik)' },
+        updatedAt: { timestampValue: nowIso }
+      });
+    }
+    return;
+  }
+
+  // 2) AUTOMATIC SHIFT-END REPORT EXPORT & RESET (08:00-08:04, 16:00-16:04, 00:00-00:04 Turkey time)
+  var isEndWindow = (minute >= 0 && minute <= 4) && (hour === 8 || hour === 16 || hour === 0);
+  if (!isEndWindow) return;
+
+  var endedRefDate = hour === 0 ? new Date(now.getTime() - 2 * 60 * 60 * 1000) : now;
+  var endedDateIso = Utilities.formatDate(endedRefDate, tz, 'yyyy-MM-dd');
+  var endedDateTr = Utilities.formatDate(endedRefDate, tz, 'dd.MM.yyyy');
+  var endedShiftId = hour === 8 ? 'v1' : (hour === 16 ? 'v2' : 'v3');
+  var endedShiftLabel = hour === 8 ? '1. Vardiya (00:00 - 08:00)' : (hour === 16 ? '2. Vardiya (08:00 - 16:00)' : '3. Vardiya (16:00 - 24:00)');
+  var endedShiftKey = endedDateIso + '_' + endedShiftId;
+
+  var exportLock = LockService.getScriptLock();
+  exportLock.waitLock(10000);
+  var shouldExport = false;
+  try {
+    if (props.getProperty('AUTO_SHIFT_EXPORT_KEY') !== endedShiftKey) {
+      props.setProperty('AUTO_SHIFT_EXPORT_KEY', endedShiftKey);
+      shouldExport = true;
+    }
+  } finally {
+    exportLock.releaseLock();
+  }
+  if (!shouldExport) return;
+
+  var cfgDoc = firestoreGetDoc_(projectId, accessToken, 'ayarlar/shiftWorkloadConfig');
+  var cfgFields = (cfgDoc && cfgDoc.fields) || {};
+  var alreadyClosedKey = readFsStr(cfgFields, ['lastClosedShiftKey']);
+  if (alreadyClosedKey === endedShiftKey) return;
+
+  var sheetName = readFsStr(cfgFields, ['sheetName']) || SHIFT_WORKLOAD_DEFAULT_SHEET;
+  var lastResetMs = readFsTsMs_(cfgFields.lastResetAt);
+  // Ended shift started 8 hours before current shift-end boundary
+  var endedShiftStartMs = now.getTime() - (8 * 60 + minute) * 60 * 1000;
+  var defaultBaselineMs = lastResetMs > endedShiftStartMs ? lastResetMs : endedShiftStartMs;
+
+  var overtimeByName = {};
+  var otArr = cfgFields.overtimeEntries && cfgFields.overtimeEntries.arrayValue && cfgFields.overtimeEntries.arrayValue.values;
+  if (Array.isArray(otArr)) {
+    for (var oi = 0; oi < otArr.length; oi++) {
+      var otMap = otArr[oi] && otArr[oi].mapValue && otArr[oi].mapValue.fields;
+      if (otMap) {
+        var otName = normTr(readFsStr(otMap, ['operatorName']));
+        if (otName) overtimeByName[otName] = true;
+      }
+    }
+  }
+
+  var opDocs = firestoreRunQuery_(projectId, accessToken, { from: [{ collectionId: 'bakimOplari' }], limit: 50 });
+  var faultDocs = firestoreRunQuery_(projectId, accessToken, { from: [{ collectionId: 'arizalar' }], limit: 100 });
+  var logDocs = firestoreRunQuery_(projectId, accessToken, {
+    from: [{ collectionId: 'performansLoglari' }],
+    orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
+    limit: 150
+  });
+  trackAppsScriptQuota_(opDocs.length + faultDocs.length + logDocs.length + 1, '');
+
+  // Check if any non-overtime operator forgot to hand over an active job
+  var unhandedList = [];
+  for (var fi = 0; fi < faultDocs.length; fi++) {
+    var ff = faultDocs[fi].fields || {};
+    var fStatus = normTr(readFsStr(ff, ['status', 'durum']));
+    if (fStatus !== 'MUDAHALEDE' && fStatus !== 'DURAKLATILDI') continue;
+    var fMachine = readFsStr(ff, ['machine', 'makine']) || 'Makine';
+    var assigned = readFsStr(ff, ['assignedTo']);
+    if (assigned && !overtimeByName[normTr(assigned)]) {
+      unhandedList.push(assigned + ' (' + fMachine + ')');
+    }
+    var helperVals = ff.helpers && ff.helpers.arrayValue && ff.helpers.arrayValue.values;
+    if (Array.isArray(helperVals)) {
+      for (var hi = 0; hi < helperVals.length; hi++) {
+        var hName = String((helperVals[hi] && helperVals[hi].stringValue) || '').trim();
+        if (hName && !overtimeByName[normTr(hName)]) {
+          unhandedList.push(hName + ' (' + fMachine + ')');
+        }
+      }
+    }
+  }
+
+  if (unhandedList.length > 0) {
+    // Alert Admin tokens so Admin can decide: Mesaiye Kaldı vs Vardiya Devri vs Durdur vs Kapat
+    var adminTokens = (tokens || []).filter(function(r) {
+      return normTr(r.role) === 'ADMIN' || normTr(r.discipline) === 'ADMIN';
+    });
+    var notifyTargets = adminTokens.length ? adminTokens : (tokens || []);
+    if (notifyTargets.length) {
+      sendFcmPushToRecords(
+        notifyTargets,
+        'Vardiya Sonu Kontrol Gerekli',
+        unhandedList.slice(0, 3).join(', ') + ' vardiya sonunda devretmedi — Mesai mi, Devir mi, Kapatma mı? Admin → İş Yükü’nden onaylayın.',
+        { faultId: '', tag: 'vardiya-kontrol-' + endedShiftKey, type: 'shift_warning', tab: 'admin' }
+      );
+    }
+    return;
+  }
+
+  // All non-overtime operators finished cleanly -> aggregate and upsert directly to E-Tablo & reset shift!
+  var opSummary = {};
+  for (var iOp = 0; iOp < opDocs.length; iOp++) {
+    var of = opDocs[iOp].fields || {};
+    var opName = readFsStr(of, ['name', 'ad']);
+    if (!opName) continue;
+    var key = normTr(opName);
+    if (overtimeByName[key]) continue;
+    opSummary[key] = {
+      name: opName,
+      discipline: readFsStr(of, ['discipline', 'brans']) || 'Teknisyen',
+      minutes: 0,
+      closedCount: 0,
+      closedMachines: {},
+      movements: {}
+    };
+  }
+
+  for (var li = 0; li < logDocs.length; li++) {
+    var lf = logDocs[li].fields || {};
+    var logMs = readFsTsMs_(lf.createdAt);
+    if (logMs <= defaultBaselineMs) continue;
+    var lOp = readFsStr(lf, ['operator']);
+    var lKey = normTr(lOp);
+    if (!lKey || overtimeByName[lKey]) continue;
+    if (!opSummary[lKey]) {
+      opSummary[lKey] = { name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {} };
+    }
+    var mins = Math.max(0, Math.round(readFsNum_(lf.minutes)));
+    var act = readFsStr(lf, ['action']);
+    var mac = readFsStr(lf, ['machine']);
+    opSummary[lKey].minutes += mins;
+    if (isClosureActionTr_(act)) {
+      opSummary[lKey].closedCount += 1;
+      if (mac) opSummary[lKey].closedMachines[mac] = true;
+    } else {
+      var mLab = classifyMovementTr_(act);
+      opSummary[lKey].movements[mLab] = (opSummary[lKey].movements[mLab] || 0) + 1;
+    }
+  }
+
+  for (var fi2 = 0; fi2 < faultDocs.length; fi2++) {
+    var ff2 = faultDocs[fi2].fields || {};
+    var intVals = ff2.interventions && ff2.interventions.arrayValue && ff2.interventions.arrayValue.values;
+    if (!Array.isArray(intVals)) continue;
+    for (var ii = 0; ii < intVals.length; ii++) {
+      var im = intVals[ii] && intVals[ii].mapValue && intVals[ii].mapValue.fields;
+      if (!im || !(im.pendingPerformanceLog && im.pendingPerformanceLog.booleanValue === true)) continue;
+      var endMs = readFsTsMs_(im.endedAt) || readFsTsMs_(im.startedAt);
+      if (endMs <= defaultBaselineMs) continue;
+      var iOpName = readFsStr(im, ['operator']);
+      var iKey = normTr(iOpName);
+      if (!iKey || overtimeByName[iKey]) continue;
+      if (!opSummary[iKey]) {
+        opSummary[iKey] = { name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {} };
+      }
+      opSummary[iKey].minutes += Math.max(0, Math.round(readFsNum_(im.minutes)));
+      var iLab = classifyMovementTr_(readFsStr(im, ['action']));
+      opSummary[iKey].movements[iLab] = (opSummary[iKey].movements[iLab] || 0) + 1;
+    }
+  }
+
+  var sheetRows = [];
+  var summaryKeys = Object.keys(opSummary);
+  for (var sk = 0; sk < summaryKeys.length; sk++) {
+    var s = opSummary[summaryKeys[sk]];
+    var movKeys = Object.keys(s.movements);
+    if (s.minutes <= 0 && s.closedCount <= 0 && movKeys.length === 0) continue;
+    var closedMachinesStr = Object.keys(s.closedMachines).join(', ') || '-';
+    var movStr = movKeys.map(function(m) {
+      return s.movements[m] > 1 ? (m + ' (' + s.movements[m] + ')') : m;
+    }).join(', ') || '-';
+    sheetRows.push([
+      endedDateTr,
+      endedShiftLabel,
+      s.name,
+      s.discipline,
+      String(s.minutes),
+      s.closedCount > 0 ? ('Kapatılan İş (' + s.closedCount + ')') : '-',
+      closedMachinesStr,
+      movStr,
+      'Vardiya Sonu (Otomatik)',
+      nowTrFull
+    ]);
+  }
+
+  if (sheetRows.length > 0) {
+    var targetSheet = getTargetSheet(sheetName, SHIFT_WORKLOAD_HEADERS_ARR);
+    upsertRowsToSheet_(targetSheet, sheetRows, [0, 1, 2]);
+  }
+
+  firestorePatchDoc_(projectId, accessToken, 'ayarlar/shiftWorkloadConfig', {
+    lastResetAt: { stringValue: nowIso },
+    lastClosedShiftKey: { stringValue: endedShiftKey },
+    updatedAt: { timestampValue: nowIso }
+  });
 }
 
 function kurulumBildirimTetikleyici() {
@@ -556,7 +992,7 @@ function kurulumBildirimTetikleyici() {
     .everyMinutes(1)
     .create();
   checkNewFaultsAndPush();
-  Logger.log('1 dakikalik kota-dostu (max 5 kayit) kapali-ekran ariza bildirim tetikleyicisi kuruldu.');
+  Logger.log('1 dakikalik kota-dostu (max 5 kayit) kapali-ekran ariza + otomatik vardiya sonu tetikleyicisi kuruldu.');
 }
 
 function doGet(e) {
@@ -673,78 +1109,15 @@ function doPost(e) {
     var upsertKeyCols = Array.isArray(data.upsertKeyCols) ? data.upsertKeyCols : [];
 
     if (upsertKeyCols.length > 0 && rows.length > 0) {
-      var updated = 0;
-      var inserted = 0;
-      var upsertLock = LockService.getScriptLock();
-      upsertLock.waitLock(10000);
-      try {
-        var maxKeyCol = 1;
-        for (var k = 0; k < upsertKeyCols.length; k++) {
-          var colIdx = Number(upsertKeyCols[k]);
-          if (colIdx + 1 > maxKeyCol) maxKeyCol = colIdx + 1;
-        }
-        var buildKey = function(arr) {
-          var parts = [];
-          for (var c = 0; c < upsertKeyCols.length; c++) {
-            parts.push(normTr(arr[Number(upsertKeyCols[c])] || ''));
-          }
-          return parts.join('||');
-        };
-
-        var lastRow = sheet.getLastRow();
-        var existingByKey = {};
-        if (lastRow >= 2) {
-          var existingVals = sheet.getRange(2, 1, lastRow - 1, maxKeyCol).getDisplayValues();
-          for (var e = 0; e < existingVals.length; e++) {
-            var ek = buildKey(existingVals[e]);
-            if (!ek.replace(/\\|/g, '')) continue;
-            if (!existingByKey[ek]) existingByKey[ek] = [];
-            existingByKey[ek].push(e + 2);
-          }
-        }
-
-        var duplicateRowsToDelete = [];
-        rows.forEach(function(r) {
-          if (!Array.isArray(r) || r.length === 0) return;
-          var key = buildKey(r);
-          var matches = existingByKey[key];
-          if (matches && matches.length > 0) {
-            var targetRow = matches[0];
-            sheet.getRange(targetRow, 1, 1, r.length).setValues([r]);
-            updated++;
-            for (var d = 1; d < matches.length; d++) {
-              duplicateRowsToDelete.push(matches[d]);
-            }
-            existingByKey[key] = [targetRow];
-          } else {
-            var appendRow = findNextEmptyRow(sheet);
-            sheet.getRange(appendRow, 1, 1, r.length).setValues([r]);
-            existingByKey[key] = [appendRow];
-            inserted++;
-          }
-        });
-
-        if (duplicateRowsToDelete.length > 0) {
-          duplicateRowsToDelete.sort(function(a, b) { return b - a; });
-          var seenDel = {};
-          for (var x = 0; x < duplicateRowsToDelete.length; x++) {
-            var rNum = duplicateRowsToDelete[x];
-            if (seenDel[rNum]) continue;
-            seenDel[rNum] = true;
-            sheet.deleteRow(rNum);
-          }
-        }
-      } finally {
-        upsertLock.releaseLock();
-      }
+      var upsertRes = upsertRowsToSheet_(sheet, rows, upsertKeyCols);
       return ContentService.createTextOutput(
         JSON.stringify({
           ok: true,
           sheet: sheet.getName(),
-          written: updated + inserted,
-          updated: updated,
-          inserted: inserted,
-          nextRow: findNextEmptyRow(sheet)
+          written: upsertRes.written,
+          updated: upsertRes.updated,
+          inserted: upsertRes.inserted,
+          nextRow: upsertRes.nextRow
         })
       ).setMimeType(ContentService.MimeType.JSON);
     }

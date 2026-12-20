@@ -139,13 +139,6 @@ export function AdminShiftWorkloadPanel({
     }
   };
 
-  const handleToggleAutoWarning = async () => {
-    await onSaveConfig({
-      ...config,
-      autoTwoMinWarning: !config.autoTwoMinWarning,
-    });
-  };
-
   const handleSendWarning = async () => {
     if (sendingWarning) return;
     setSendingWarning(true);
@@ -441,17 +434,12 @@ export function AdminShiftWorkloadPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/20 pt-2.5 text-xs">
-          <label className="flex cursor-pointer items-center gap-2 text-zinc-200">
-            <input
-              type="checkbox"
-              checked={config.autoTwoMinWarning}
-              onChange={() => void handleToggleAutoWarning()}
-              className="h-4 w-4 rounded accent-[#22D3EE]"
-            />
+          <div className="flex items-center gap-2 text-emerald-300">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Vardiya bitimine 2 dk kala (07:58 · 15:58 · 23:58) Admin açıkken otomatik uyar
+              <strong>7/24 Otomatik Aktif:</strong> Admin kapalı olsa bile <strong>07:58 · 15:58 · 23:58</strong>’de toplu mesaj/bildirim gider, <strong>08:00 · 16:00 · 00:00</strong>’da E-Tablo kaydı ve sıfırlama otomatik yapılır.
             </span>
-          </label>
+          </div>
           {config.lastWarningAt && (
             <span className="font-mono text-[11px] text-amber-300/90">
               Son uyarı: {formatTrDateTime(new Date(config.lastWarningAt))}

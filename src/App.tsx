@@ -119,7 +119,6 @@ import {
 } from './lib/pushNotificationService';
 import {
   DEFAULT_SHIFT_WORKLOAD_CONFIG,
-  getPlantShiftInfo,
   type ActiveOperatorJobInfo,
 } from './lib/shiftWorkload';
 import type {
@@ -267,7 +266,6 @@ export default function App() {
     ...DEFAULT_SHIFT_WORKLOAD_CONFIG,
   });
   const lastAlertedShiftWarningRef = useRef<string | null>(null);
-  const autoWarnedShiftKeyRef = useRef<string | null>(null);
   const [shiftBannerTickMs, setShiftBannerTickMs] = useState(() => Date.now());
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
     getNotificationPermissionState(),
@@ -871,32 +869,6 @@ export default function App() {
     const id = window.setInterval(() => setShiftBannerTickMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [shiftWorkloadConfig.lastWarningAt]);
-
-  // Automatic 2-minute pre-shift-end warning trigger when an Admin device is active (07:58 / 15:58 / 23:58)
-  useEffect(() => {
-    if (!isAdmin || !currentOperator || !shiftWorkloadConfig.autoTwoMinWarning) return;
-    const checkWindow = () => {
-      const shift = getPlantShiftInfo(new Date());
-      if (!shift.isWithinTwoMinWarningWindow) return;
-      if (
-        shiftWorkloadConfig.lastWarningShiftKey === shift.key ||
-        autoWarnedShiftKeyRef.current === shift.key
-      ) {
-        return;
-      }
-      autoWarnedShiftKeyRef.current = shift.key;
-      void handleSendShiftEndBulkWarning(shift.key, shift.label).catch(() => {});
-    };
-    checkWindow();
-    const id = window.setInterval(checkWindow, 15000);
-    return () => window.clearInterval(id);
-  }, [
-    isAdmin,
-    currentOperator?.id,
-    shiftWorkloadConfig.autoTwoMinWarning,
-    shiftWorkloadConfig.lastWarningShiftKey,
-    sheetsWebhookUrl,
-  ]);
 
   const handleTogglePushNotifications = async () => {
     if (!currentOperator || enablingPush) return;
