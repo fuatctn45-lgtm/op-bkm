@@ -35,8 +35,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: base,
-          name: 'AKG',
-          short_name: 'AKG',
+          name: 'Bakım Takip',
+          short_name: 'Bakım Takip',
           description:
             'Android ve iOS uyumlu makine bakım müdahale, arıza takip, planlı bakım ve ekip mesajlaşma uygulaması.',
           theme_color: '#070A0D',
