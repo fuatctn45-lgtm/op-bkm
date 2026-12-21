@@ -24,15 +24,8 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         disable: isCapacitor,
-        registerType: 'prompt',
-        includeAssets: [
-          'apple-touch-icon.png',
-          'notification-icon.png',
-          'notification-badge.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        registerType: 'autoUpdate',
+        injectRegister: null,
         manifest: {
           id: base,
           name: 'Bakım Takip',
@@ -46,6 +39,7 @@ export default defineConfig(() => {
           start_url: base,
           scope: base,
           lang: 'tr',
+          prefer_related_applications: false,
           icons: [
             {
               src: `${base}pwa-192x192.png?v=akg3`,
@@ -78,6 +72,7 @@ export default defineConfig(() => {
           ],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
+          skipWaiting: true,
           clientsClaim: true,
           runtimeCaching: [
             {

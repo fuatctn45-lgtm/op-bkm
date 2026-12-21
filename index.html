@@ -62,6 +62,24 @@
         }
 
         window.__BAKIM_MOUNTED__ = false;
+        window.__BAKIM_DEFERRED_PROMPT__ = null;
+        window.__BAKIM_APP_INSTALLED__ = false;
+
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__BAKIM_DEFERRED_PROMPT__ = e;
+          try {
+            window.dispatchEvent(new CustomEvent('bakim:installpromptready'));
+          } catch (err) {}
+        });
+
+        window.addEventListener('appinstalled', function () {
+          window.__BAKIM_APP_INSTALLED__ = true;
+          window.__BAKIM_DEFERRED_PROMPT__ = null;
+          try {
+            window.dispatchEvent(new CustomEvent('bakim:appinstalled'));
+          } catch (err) {}
+        });
 
         function clearSwAndReload(force) {
           var key = 'bakim_boot_sw_reset_v1';

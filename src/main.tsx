@@ -14,6 +14,12 @@ createRoot(document.getElementById('root')!).render(
 (window as unknown as { __BAKIM_MOUNTED__?: boolean }).__BAKIM_MOUNTED__ = true;
 try {
   sessionStorage.removeItem('bakim_boot_sw_reset_v1');
+  const currentUrl = new URL(window.location.href);
+  if (currentUrl.searchParams.has('_v') || currentUrl.searchParams.has('_r')) {
+    currentUrl.searchParams.delete('_v');
+    currentUrl.searchParams.delete('_r');
+    window.history.replaceState(null, '', currentUrl.toString());
+  }
 } catch {
-  // Ignore restricted storage contexts
+  // Ignore restricted storage/history contexts
 }

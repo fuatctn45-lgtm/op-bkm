@@ -1,6 +1,5 @@
 import { RefreshCw, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { registerSW } from 'virtual:pwa-register';
 
 declare const __APP_BUILD_ID__: string | undefined;
 
@@ -8,6 +7,8 @@ const CURRENT_BUILD_ID =
   typeof __APP_BUILD_ID__ === 'string' && __APP_BUILD_ID__.trim()
     ? __APP_BUILD_ID__.trim()
     : '';
+
+const AUTO_UPDATE_SESSION_KEY = 'bakim_auto_updated_build_v2';
 
 function isAppServiceWorker(reg: ServiceWorkerRegistration): boolean {
   const url =
@@ -18,12 +19,138 @@ function isAppServiceWorker(reg: ServiceWorkerRegistration): boolean {
   return Boolean(url) && !url.includes('firebase-messaging-sw.js');
 }
 
+function isFcmServiceWorker(reg: ServiceWorkerRegistration): boolean {
+  const url =
+    reg.active?.scriptURL ||
+    reg.waiting?.scriptURL ||
+    reg.installing?.scriptURL ||
+    '';
+  return url.includes('firebase-messaging-sw.js');
+}
+
+function isSafeToAutoReload(bootedAtMs: number): boolean {
+  if (typeof document === 'undefined') return false;
+  // Never interrupt an active QR camera feed
+  if (document.querySelector('video')) return false;
+  // Never interrupt while user is typing into a form field
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT' ||
+      (active as HTMLElement).isContentEditable)
+  ) {
+    return false;
+  }
+  // Safe right after app launch or anytime user isn't editing/scanning
+  return Date.now() - bootedAtMs >= 0;
+}
+
+function getNormalizedBase(): string {
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  return baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+}
+
 export function PWAUpdatePrompt() {
   const [needRefresh, setNeedRefresh] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
-  const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
   const registrationRef = useRef<ServiceWorkerRegistration | undefined>(undefined);
+  const latestRemoteBuildRef = useRef<string>('');
   const dismissedRef = useRef(false);
+  const applyingRef = useRef(false);
+  const bootedAtRef = useRef<number>(Date.now());
+
+  const applyUpdateNow = async (
+    targetBuildId?: string,
+    options?: { alreadyActivated?: boolean },
+  ) => {
+    if (applyingRef.current) return;
+    applyingRef.current = true;
+    setIsUpdating(true);
+
+    const buildMarker = targetBuildId || latestRemoteBuildRef.current || String(Date.now());
+    try {
+      sessionStorage.setItem(AUTO_UPDATE_SESSION_KEY, buildMarker);
+    } catch {
+      // Ignore storage restrictions
+    }
+
+    let reloaded = false;
+    const hardNavigateFresh = () => {
+      if (reloaded) return;
+      reloaded = true;
+      try {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('_v', String(Date.now()));
+        window.location.replace(nextUrl.toString());
+      } catch {
+        window.location.reload();
+      }
+    };
+
+    if (options?.alreadyActivated) {
+      hardNavigateFresh();
+      return;
+    }
+
+    const fallbackTimer = window.setTimeout(hardNavigateFresh, 2600);
+
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        const appRegs = regs.filter(isAppServiceWorker);
+        const fcmRegs = regs.filter(isFcmServiceWorker);
+
+        // Also nudge FCM SW so Android notification click updates roll out together
+        fcmRegs.forEach((fcmReg) => {
+          void fcmReg.update().catch(() => {});
+        });
+
+        // Give the browser one fresh cache-bypassing update check first
+        await Promise.all(appRegs.map((reg) => reg.update().catch(() => {})));
+
+        let activatedOrInstalling = false;
+        for (const reg of appRegs) {
+          if (reg.waiting) {
+            activatedOrInstalling = true;
+            navigator.serviceWorker.addEventListener('controllerchange', hardNavigateFresh, {
+              once: true,
+            });
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          } else if (reg.installing) {
+            activatedOrInstalling = true;
+            navigator.serviceWorker.addEventListener('controllerchange', hardNavigateFresh, {
+              once: true,
+            });
+          } else {
+            // Stale active SW did not find an update even though version.json changed -> unregister it
+            await reg.unregister().catch(() => false);
+          }
+        }
+
+        if (activatedOrInstalling) {
+          // Wait for controllerchange; fallbackTimer ensures reload never hangs
+          return;
+        }
+      }
+
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await caches.keys().catch(() => []);
+        await Promise.all(
+          keys
+            .filter((k) => k.includes('workbox'))
+            .map((k) => caches.delete(k).catch(() => false)),
+        );
+      }
+
+      window.clearTimeout(fallbackTimer);
+      hardNavigateFresh();
+    } catch {
+      window.clearTimeout(fallbackTimer);
+      hardNavigateFresh();
+    }
+  };
 
   useEffect(() => {
     const isNativeCapacitor = Boolean(
@@ -31,7 +158,7 @@ export function PWAUpdatePrompt() {
         window as unknown as {
           Capacitor?: { isNativePlatform?: () => boolean };
         }
-      ).Capacitor?.isNativePlatform?.()
+      ).Capacitor?.isNativePlatform?.(),
     );
     if (isNativeCapacitor || typeof navigator === 'undefined') {
       return;
@@ -62,16 +189,48 @@ export function PWAUpdatePrompt() {
     let intervalId: number | undefined;
     let initialTimerId: number | undefined;
     let lastVersionCheckAt = 0;
+    const normalizedBase = getNormalizedBase();
+    const hadControllerAtBoot = Boolean(
+      'serviceWorker' in navigator && navigator.serviceWorker.controller,
+    );
 
-    const triggerUpdateBanner = () => {
-      if (cancelled || dismissedRef.current) return;
-      setNeedRefresh(true);
+    const triggerUpdateOrAutoApply = (
+      remoteBuildId?: string,
+      opts?: { alreadyActivated?: boolean },
+    ) => {
+      if (cancelled) return;
+      if (remoteBuildId) {
+        latestRemoteBuildRef.current = remoteBuildId;
+      }
+
+      const marker = remoteBuildId || latestRemoteBuildRef.current || 'sw-update';
+      let alreadyAutoApplied = false;
+      try {
+        alreadyAutoApplied = sessionStorage.getItem(AUTO_UPDATE_SESSION_KEY) === marker;
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (!alreadyAutoApplied && isSafeToAutoReload(bootedAtRef.current)) {
+        dismissedRef.current = false;
+        setNeedRefresh(true);
+        window.setTimeout(() => {
+          if (!cancelled && isSafeToAutoReload(bootedAtRef.current)) {
+            void applyUpdateNow(marker, opts);
+          }
+        }, 450);
+        return;
+      }
+
+      if (!dismissedRef.current) {
+        setNeedRefresh(true);
+      }
     };
 
     const watchRegistration = (registration: ServiceWorkerRegistration) => {
       if (!isAppServiceWorker(registration)) return;
       if (registration.waiting) {
-        triggerUpdateBanner();
+        triggerUpdateOrAutoApply();
       }
       if (registrationRef.current === registration) return;
       registrationRef.current = registration;
@@ -84,118 +243,106 @@ export function PWAUpdatePrompt() {
             installing.state === 'installed' &&
             navigator.serviceWorker.controller
           ) {
-            triggerUpdateBanner();
+            triggerUpdateOrAutoApply();
           }
         });
       });
     };
 
-    const safeSwUpdate = () => {
-      if (!navigator.onLine) return;
-      if (registrationRef.current) {
-        registrationRef.current.update().catch(() => {});
-        if (registrationRef.current.waiting) {
-          triggerUpdateBanner();
-        }
-        return;
-      }
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker
-          .getRegistrations()
-          .then((regs) => {
-            const appReg = regs.find(isAppServiceWorker);
-            if (!appReg) return;
-            watchRegistration(appReg);
-            appReg.update().catch(() => {});
-          })
-          .catch(() => {});
-      }
+    const checkServiceWorkers = () => {
+      if (!navigator.onLine || !('serviceWorker' in navigator)) return;
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          for (const reg of regs) {
+            if (isAppServiceWorker(reg)) {
+              watchRegistration(reg);
+              reg.update().catch(() => {});
+            } else if (isFcmServiceWorker(reg)) {
+              reg.update().catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
     };
 
     const checkRemoteVersion = async (force = false) => {
       if (cancelled || !navigator.onLine || !CURRENT_BUILD_ID) return;
       const now = Date.now();
-      if (!force && now - lastVersionCheckAt < 25_000) return;
+      if (!force && now - lastVersionCheckAt < 20_000) return;
       lastVersionCheckAt = now;
 
       try {
-        const baseUrl = import.meta.env.BASE_URL || '/';
-        const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
         const res = await fetch(`${normalizedBase}version.json?t=${now}`, {
           cache: 'no-store',
         });
         if (!res.ok) return;
         const data = (await res.json()) as { buildId?: unknown };
-        if (
-          typeof data?.buildId === 'string' &&
-          data.buildId.trim() &&
-          data.buildId.trim() !== CURRENT_BUILD_ID
-        ) {
-          safeSwUpdate();
+        const remoteBuildId =
+          typeof data?.buildId === 'string' ? data.buildId.trim() : '';
+        if (remoteBuildId && remoteBuildId !== CURRENT_BUILD_ID) {
+          checkServiceWorkers();
           dismissedRef.current = false;
-          triggerUpdateBanner();
+          triggerUpdateOrAutoApply(remoteBuildId);
         }
       } catch {
         // Ignore transient network or offline errors
       }
     };
 
+    const handleControllerChange = () => {
+      if (cancelled || !hadControllerAtBoot) return;
+      triggerUpdateOrAutoApply(latestRemoteBuildRef.current || `ctrl-${Date.now()}`, {
+        alreadyActivated: true,
+      });
+    };
+
     const handleCheckNow = () => {
       if (document.visibilityState === 'visible') {
-        safeSwUpdate();
-        void checkRemoteVersion(false);
+        checkServiceWorkers();
+        void checkRemoteVersion(true);
       }
     };
 
     const handleOnline = () => {
-      safeSwUpdate();
+      checkServiceWorkers();
       void checkRemoteVersion(true);
     };
 
-    const updateSW = registerSW({
-      immediate: true,
-      onNeedRefresh() {
-        dismissedRef.current = false;
-        triggerUpdateBanner();
-      },
-      onRegisteredSW(_swUrl, registration) {
-        if (!registration) return;
-        watchRegistration(registration);
-      },
-      onRegisterError() {
-        // Ignore registration errors in restricted iframe contexts
-      },
-    });
-
-    updateSWRef.current = updateSW;
-
-    // Also inspect any already-registered app service worker immediately
+    // Register main app SW with updateViaCache: 'none' so GitHub Pages HTTP
+    // cache headers never block Android phones from receiving sw.js updates.
     if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
       navigator.serviceWorker
-        .getRegistrations()
-        .then((regs) => {
-          const appReg = regs.find(isAppServiceWorker);
-          if (appReg) {
-            watchRegistration(appReg);
-          }
+        .register(`${normalizedBase}sw.js`, {
+          scope: normalizedBase,
+          updateViaCache: 'none',
         })
-        .catch(() => {});
+        .then((reg) => {
+          if (cancelled) return;
+          watchRegistration(reg);
+          void reg.update().catch(() => {});
+        })
+        .catch(() => {
+          // Ignore registration errors in restricted iframe contexts
+        });
     }
 
     initialTimerId = window.setTimeout(() => {
-      safeSwUpdate();
+      checkServiceWorkers();
       void checkRemoteVersion(true);
-    }, 3000);
+    }, 800);
 
     intervalId = window.setInterval(() => {
       if (navigator.onLine && document.visibilityState === 'visible') {
-        safeSwUpdate();
+        checkServiceWorkers();
         void checkRemoteVersion(false);
       }
-    }, 2 * 60 * 1000);
+    }, 60 * 1000);
 
     document.addEventListener('visibilitychange', handleCheckNow);
     window.addEventListener('focus', handleCheckNow);
+    window.addEventListener('pageshow', handleCheckNow);
     window.addEventListener('online', handleOnline);
 
     return () => {
@@ -206,8 +353,12 @@ export function PWAUpdatePrompt() {
       if (intervalId !== undefined) {
         window.clearInterval(intervalId);
       }
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      }
       document.removeEventListener('visibilitychange', handleCheckNow);
       window.removeEventListener('focus', handleCheckNow);
+      window.removeEventListener('pageshow', handleCheckNow);
       window.removeEventListener('online', handleOnline);
     };
   }, []);
@@ -215,62 +366,6 @@ export function PWAUpdatePrompt() {
   if (!needRefresh) {
     return null;
   }
-
-  const handleApplyUpdate = async () => {
-    setIsUpdating(true);
-
-    let reloaded = false;
-    const reloadOnce = () => {
-      if (reloaded) return;
-      reloaded = true;
-      window.location.reload();
-    };
-
-    // Failsafe so the button never stays stuck on "Yükleniyor..."
-    const fallbackTimer = window.setTimeout(reloadOnce, 2800);
-
-    try {
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.addEventListener('controllerchange', reloadOnce, {
-          once: true,
-        });
-
-        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
-        const appReg = registrationRef.current || regs.find(isAppServiceWorker);
-
-        if (appReg && !appReg.waiting) {
-          await appReg.update().catch(() => {});
-        }
-
-        if (appReg?.waiting) {
-          appReg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          if (updateSWRef.current) {
-            await updateSWRef.current(true).catch(() => {});
-          }
-          return;
-        }
-      }
-
-      if (updateSWRef.current) {
-        await updateSWRef.current(true).catch(() => {});
-      }
-
-      // If update was detected via version.json without a waiting SW yet, clear precaches and reload cleanly
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        const keys = await caches.keys().catch(() => []);
-        await Promise.all(
-          keys
-            .filter((k) => k.includes('workbox-precache'))
-            .map((k) => caches.delete(k).catch(() => false)),
-        );
-      }
-      window.clearTimeout(fallbackTimer);
-      reloadOnce();
-    } catch {
-      window.clearTimeout(fallbackTimer);
-      reloadOnce();
-    }
-  };
 
   return (
     <div
@@ -287,10 +382,12 @@ export function PWAUpdatePrompt() {
         </div>
         <div>
           <div className="text-xs font-bold text-white">
-            Sistem Güncellemesi Hazır
+            {isUpdating ? 'Yeni Sürüm Yükleniyor...' : 'Sistem Güncellemesi Hazır'}
           </div>
           <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
-            Uygulamanın yeni sürümü yayınlandı. Güncel sürümü yüklemek için dokunun.
+            {isUpdating
+              ? 'Güncel uygulama dosyaları indiriliyor, sayfa yenilenecek.'
+              : 'Uygulamanın yeni sürümü yayınlandı. Güncel sürümü yüklemek için dokunun.'}
           </p>
         </div>
       </div>
@@ -299,7 +396,7 @@ export function PWAUpdatePrompt() {
         <button
           type="button"
           disabled={isUpdating}
-          onClick={handleApplyUpdate}
+          onClick={() => void applyUpdateNow()}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#22D3EE] px-3 py-1.5 text-xs font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-60 whitespace-nowrap"
         >
           <RefreshCw
@@ -308,17 +405,19 @@ export function PWAUpdatePrompt() {
           />
           <span>{isUpdating ? 'Güncelleniyor...' : 'Şimdi Güncelle'}</span>
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            dismissedRef.current = true;
-            setNeedRefresh(false);
-          }}
-          aria-label="Sistem güncellemesi uyarısını kapat"
-          className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        {!isUpdating && (
+          <button
+            type="button"
+            onClick={() => {
+              dismissedRef.current = true;
+              setNeedRefresh(false);
+            }}
+            aria-label="Sistem güncellemesi uyarısını kapat"
+            className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
     </div>
   );
