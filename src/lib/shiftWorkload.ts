@@ -1,10 +1,12 @@
 import { formatTrDate, formatTrDateTime } from './googleSheets';
 import { sameOperatorName } from './maintenanceService';
+import { resolveOperatorScheduledStatus } from './shiftSchedule';
 import type {
   FaultRecord,
   MaintenanceOperator,
   OvertimeOperatorEntry,
   PerformanceLogRecord,
+  ShiftScheduleConfig,
   ShiftWorkloadConfig,
 } from '../types/app';
 
@@ -56,6 +58,8 @@ export type OvertimeDetectionSource =
   | 'none'
   | 'active_overtime'
   | 'manual_tag'
+  | 'planned_overtime'
+  | 'outside_planned_shift'
   | 'auto_multi_shift';
 
 export interface ActiveOperatorJobInfo {
@@ -83,10 +87,13 @@ export interface OperatorShiftSummaryRow {
   forgottenOpenMachine: string | null;
   /** True when actively marked as ongoing overtime in overtimeEntries */
   isMarkedOvertime: boolean;
-  /** True when this operator's work in this shift should be labeled MESAİ (auto multi-shift, active overtime, or manual Admin tag) */
+  /** True when this operator's work in this shift should be labeled MESAİ (planned overtime, off-shift, multi-shift, active overtime, or manual Admin tag) */
   isOvertimeForShift: boolean;
   overtimeSource: OvertimeDetectionSource;
   overtimeEntry: OvertimeOperatorEntry | null;
+  /** Operator's planned status for this shift according to Admin 2-week Vardiya Planı */
+  scheduledStatus: 'planned_shift' | 'planned_overtime' | 'off_shift' | 'unscheduled';
+  scheduledLabel: string;
   hasAnyActivity: boolean;
 }
 
@@ -263,6 +270,7 @@ export function buildShiftWorkloadReport(input: {
   faults: FaultRecord[];
   performanceLogs: PerformanceLogRecord[];
   config: ShiftWorkloadConfig;
+  scheduleConfig?: ShiftScheduleConfig | null;
   now?: Date;
   targetShift?: PlantShiftInfo;
 }): {
@@ -449,6 +457,13 @@ export function buildShiftWorkloadReport(input: {
       Boolean(forgottenOpenMachine) ||
       (isCurrentShift && (Boolean(activeJob) || isMarkedOvertime));
 
+    const scheduledMatch = resolveOperatorScheduledStatus(
+      input.scheduleConfig,
+      op.id,
+      shift.start,
+      shift.id,
+    );
+
     // Resolve overtime classification for this shift
     const tagKey = makeShiftOperatorTagKey(shift.key, op.id);
     let overtimeSource: OvertimeDetectionSource = 'none';
@@ -461,6 +476,10 @@ export function buildShiftWorkloadReport(input: {
       (isCurrentShift || overtimeEntry.shiftKey === shift.key)
     ) {
       overtimeSource = 'active_overtime';
+    } else if (scheduledMatch.status === 'planned_overtime') {
+      overtimeSource = 'planned_overtime';
+    } else if (hasAnyActivity && scheduledMatch.status === 'off_shift') {
+      overtimeSource = 'outside_planned_shift';
     } else if (hasAnyActivity && workedOtherShiftRecently) {
       overtimeSource = 'auto_multi_shift';
     }
@@ -481,16 +500,23 @@ export function buildShiftWorkloadReport(input: {
       isOvertimeForShift,
       overtimeSource,
       overtimeEntry,
+      scheduledStatus: scheduledMatch.status,
+      scheduledLabel: scheduledMatch.label,
       hasAnyActivity,
     };
   });
 
-  // Sort: unhandled active / forgotten first, then overtime, then totalMinutes desc, then name
+  // Sort: unhandled active / forgotten first, then totalMinutes desc, then planned-on-shift, then name
   rows.sort((a, b) => {
     const aAlert = (a.activeJob && !a.isMarkedOvertime) || a.forgottenOpenMachine ? 1 : 0;
     const bAlert = (b.activeJob && !b.isMarkedOvertime) || b.forgottenOpenMachine ? 1 : 0;
     if (aAlert !== bAlert) return bAlert - aAlert;
     if (b.totalMinutes !== a.totalMinutes) return b.totalMinutes - a.totalMinutes;
+    const aPlanned =
+      a.scheduledStatus === 'planned_shift' || a.scheduledStatus === 'planned_overtime' ? 1 : 0;
+    const bPlanned =
+      b.scheduledStatus === 'planned_shift' || b.scheduledStatus === 'planned_overtime' ? 1 : 0;
+    if (aPlanned !== bPlanned) return bPlanned - aPlanned;
     return a.operator.name.localeCompare(b.operator.name, 'tr');
   });
 

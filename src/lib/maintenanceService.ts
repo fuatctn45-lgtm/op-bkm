@@ -35,10 +35,15 @@ import type {
   PerformanceLogRecord,
   PlannedMaintenanceOrder,
   QrBypassPreset,
+  ScheduleDayCode,
   SheetOperatorSeed,
+  ShiftScheduleConfig,
+  ShiftSlotCode,
   ShiftWorkloadConfig,
   TeamMessage,
   WaitingLogEntry,
+  WeekendOvertimeEntry,
+  WeeklyShiftPlan,
 } from '../types/app';
 import { db, handleFirestoreError, hashPin, OperationType } from './firebase';
 import {
@@ -3609,6 +3614,158 @@ export async function saveShiftWorkloadConfig(
   const path = 'ayarlar/shiftWorkloadConfig';
   try {
     await setDoc(doc(db, 'ayarlar', 'shiftWorkloadConfig'), {
+      ...normalized,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+  return normalized;
+}
+
+const VALID_SHIFT_SLOTS = new Set<ShiftSlotCode>(['v1', 'v2', 'v3', 'off']);
+const VALID_OVERTIME_SHIFTS = new Set<'v1' | 'v2' | 'v3'>(['v1', 'v2', 'v3']);
+const VALID_SCHEDULE_DAYS = new Set<ScheduleDayCode>([
+  'mon',
+  'tue',
+  'wed',
+  'thu',
+  'fri',
+  'sat',
+  'sun',
+]);
+const VALID_DISCIPLINES = new Set<Discipline>(['Teknisyen', 'Mekanik', 'Elektrik', 'Admin']);
+
+function sanitizeShiftScheduleConfig(
+  raw: Partial<ShiftScheduleConfig> | undefined,
+): ShiftScheduleConfig {
+  const weeks: Record<string, WeeklyShiftPlan> = {};
+  if (raw?.weeks && typeof raw.weeks === 'object') {
+    for (const [weekKey, planRaw] of Object.entries(raw.weeks)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(weekKey) || !planRaw || typeof planRaw !== 'object') {
+        continue;
+      }
+      const assignments: Record<string, ShiftSlotCode> = {};
+      if (planRaw.assignments && typeof planRaw.assignments === 'object') {
+        for (const [opId, slot] of Object.entries(planRaw.assignments)) {
+          if (typeof opId === 'string' && opId.trim() && VALID_SHIFT_SLOTS.has(slot as ShiftSlotCode)) {
+            assignments[opId.trim()] = slot as ShiftSlotCode;
+          }
+        }
+      }
+      const overtime: WeekendOvertimeEntry[] = Array.isArray(planRaw.overtime)
+        ? planRaw.overtime
+            .filter(
+              (e): e is WeekendOvertimeEntry =>
+                Boolean(
+                  e &&
+                    typeof e.id === 'string' &&
+                    typeof e.operatorId === 'string' &&
+                    typeof e.operatorName === 'string' &&
+                    typeof e.dateIso === 'string' &&
+                    /^\d{4}-\d{2}-\d{2}$/.test(e.dateIso) &&
+                    VALID_SCHEDULE_DAYS.has(e.day) &&
+                    VALID_OVERTIME_SHIFTS.has(e.shift),
+                ),
+            )
+            .slice(0, 60)
+            .map((e) => ({
+              id: e.id.trim().slice(0, 80),
+              operatorId: e.operatorId.trim().slice(0, 120),
+              operatorName: e.operatorName.trim().slice(0, 120),
+              discipline: VALID_DISCIPLINES.has(e.discipline) ? e.discipline : 'Teknisyen',
+              day: e.day,
+              dateIso: e.dateIso,
+              shift: e.shift,
+              note: typeof e.note === 'string' ? e.note.trim().slice(0, 160) : '',
+            }))
+        : [];
+
+      weeks[weekKey] = {
+        weekStartIso: weekKey,
+        assignments,
+        overtime,
+        note: typeof planRaw.note === 'string' ? planRaw.note.trim().slice(0, 300) : '',
+      };
+    }
+  }
+
+  const savedEmails = Array.isArray(raw?.savedEmails)
+    ? Array.from(
+        new Set(
+          raw.savedEmails
+            .filter((e): e is string => typeof e === 'string')
+            .map((e) => e.trim().toLowerCase())
+            .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && e.length <= 160),
+        ),
+      ).slice(0, 20)
+    : [];
+
+  const lastUsedEmail =
+    typeof raw?.lastUsedEmail === 'string' && raw.lastUsedEmail.trim().length <= 160
+      ? raw.lastUsedEmail.trim().toLowerCase()
+      : savedEmails[0] ?? null;
+
+  return {
+    weeks,
+    savedEmails,
+    lastUsedEmail,
+    updatedBy:
+      typeof raw?.updatedBy === 'string' && raw.updatedBy.trim()
+        ? raw.updatedBy.trim().slice(0, 120)
+        : null,
+  };
+}
+
+export function subscribeShiftScheduleConfig(
+  onData: (config: ShiftScheduleConfig) => void,
+) {
+  const ref = doc(db, 'ayarlar', 'shiftScheduleConfig');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      recordFirestoreReads(1, 'ayarlar', snap.metadata.fromCache);
+      const d = snap.data() as Partial<ShiftScheduleConfig> | undefined;
+      onData(sanitizeShiftScheduleConfig(d));
+    },
+    () => {
+      onData({
+        weeks: {},
+        savedEmails: [],
+        lastUsedEmail: null,
+        updatedBy: null,
+      });
+    },
+  );
+}
+
+export async function saveShiftScheduleConfig(
+  config: ShiftScheduleConfig,
+): Promise<ShiftScheduleConfig> {
+  const sanitized = sanitizeShiftScheduleConfig(config);
+  // Keep rolling window of up to 8 recent/upcoming weeks so doc stays compact and within Firestore limits
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - 21);
+  const cutoffIso = `${cutoffDate.getFullYear()}-${String(cutoffDate.getMonth() + 1).padStart(
+    2,
+    '0',
+  )}-${String(cutoffDate.getDate()).padStart(2, '0')}`;
+
+  const keptWeekEntries = Object.entries(sanitized.weeks)
+    .filter(([weekKey]) => weekKey >= cutoffIso)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-8);
+
+  const normalized: ShiftScheduleConfig = {
+    weeks: Object.fromEntries(keptWeekEntries),
+    savedEmails: sanitized.savedEmails.slice(0, 20),
+    lastUsedEmail: sanitized.lastUsedEmail,
+    updatedBy: sanitized.updatedBy ?? null,
+  };
+
+  const path = 'ayarlar/shiftScheduleConfig';
+  try {
+    await setDoc(doc(db, 'ayarlar', 'shiftScheduleConfig'), {
       ...normalized,
       updatedAt: serverTimestamp(),
     });

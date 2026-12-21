@@ -79,6 +79,7 @@ import {
   saveMachineQrMapping,
   savePushSettings,
   saveSheetsWebhookUrl,
+  saveShiftScheduleConfig,
   saveShiftWorkloadConfig,
   sendTeamMessage,
   setAllOperatorsQrBypass,
@@ -96,6 +97,7 @@ import {
   subscribePerformanceLogs,
   subscribePushSettings,
   subscribeSheetsWebhookUrl,
+  subscribeShiftScheduleConfig,
   subscribeShiftWorkloadConfig,
   syncOperatorsFromVeriSheet,
   syncPendingArchivesToWebhook,
@@ -117,6 +119,7 @@ import {
   vibrateFaultAlert,
   type PushPermissionState,
 } from './lib/pushNotificationService';
+import { DEFAULT_SHIFT_SCHEDULE_CONFIG } from './lib/shiftSchedule';
 import {
   DEFAULT_SHIFT_WORKLOAD_CONFIG,
   type ActiveOperatorJobInfo,
@@ -133,6 +136,7 @@ import type {
   PushNotificationSettings,
   QrBypassPreset,
   ReferenceLists,
+  ShiftScheduleConfig,
   ShiftWorkloadConfig,
   TeamMessage,
 } from './types/app';
@@ -264,6 +268,9 @@ export default function App() {
   });
   const [shiftWorkloadConfig, setShiftWorkloadConfig] = useState<ShiftWorkloadConfig>({
     ...DEFAULT_SHIFT_WORKLOAD_CONFIG,
+  });
+  const [shiftScheduleConfig, setShiftScheduleConfig] = useState<ShiftScheduleConfig>({
+    ...DEFAULT_SHIFT_SCHEDULE_CONFIG,
   });
   const lastAlertedShiftWarningRef = useRef<string | null>(null);
   const [shiftBannerTickMs, setShiftBannerTickMs] = useState(() => Date.now());
@@ -458,6 +465,7 @@ export default function App() {
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
     const unsubShiftWorkload = subscribeShiftWorkloadConfig((cfg) => setShiftWorkloadConfig(cfg));
+    const unsubShiftSchedule = subscribeShiftScheduleConfig((cfg) => setShiftScheduleConfig(cfg));
 
     return () => {
       unsubOps();
@@ -469,6 +477,7 @@ export default function App() {
       unsubMachineQrs();
       unsubCleanup();
       unsubShiftWorkload();
+      unsubShiftSchedule();
     };
   }, []);
 
@@ -1665,9 +1674,9 @@ export default function App() {
   ];
 
   return (
-    <div className="flex min-h-[100dvh] w-full flex-col bg-[#070A0D] text-zinc-100">
+    <div className="flex min-h-[100dvh] w-full flex-col bg-[#070A0D] text-zinc-100 print:min-h-0 print:bg-white print:text-slate-900">
       {/* Compact Sticky Top App Bar with Notch Safe-Area */}
-      <header className="sticky top-0 z-30 w-full border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe">
+      <header className="sticky top-0 z-30 w-full border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe print:hidden">
         <div className="mx-auto flex h-13 sm:h-14 w-full max-w-6xl items-center justify-between gap-1.5 sm:gap-2.5 px-2 sm:px-4 md:gap-6 md:px-6">
           {/* Zone 1: Home Icon Button */}
           <button
@@ -1831,7 +1840,7 @@ export default function App() {
 
       {/* Live Top Incoming New Fault Alert Banner */}
       {incomingFaultBanner && (
-        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b border-red-500/60 bg-[#220B0E]/95 backdrop-blur-md text-white shadow-xl">
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b border-red-500/60 bg-[#220B0E]/95 backdrop-blur-md text-white shadow-xl print:hidden">
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
             <button
               type="button"
@@ -1883,7 +1892,7 @@ export default function App() {
 
       {/* Live Top 2-Minute Shift-End Warning Banner for All Operators */}
       {shiftWarningRemainingSec > 0 && (
-        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b-2 border-amber-400/80 bg-[#2A1806]/95 backdrop-blur-md text-white shadow-xl">
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b-2 border-amber-400/80 bg-[#2A1806]/95 backdrop-blur-md text-white shadow-xl print:hidden">
           <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-3 py-2.5 md:px-6">
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-300">
@@ -1920,7 +1929,7 @@ export default function App() {
         const firstFault = pendingMachineRequests[0];
         const req = firstFault.machineChangeRequest!;
         return (
-          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg">
+          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg print:hidden">
             <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
               <button
                 type="button"
@@ -1957,7 +1966,7 @@ export default function App() {
         const pausedFault = activeFaultForCurrentOp;
         const isPrimaryOnPaused = sameOperatorName(pausedFault.assignedTo, currentOperator.name);
         return (
-          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/70 bg-amber-400 text-[#070A0D] shadow-lg">
+          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/70 bg-amber-400 text-[#070A0D] shadow-lg print:hidden">
             <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 md:px-6">
               <button
                 type="button"
@@ -1999,7 +2008,7 @@ export default function App() {
 
       {/* Toast Feedback Banner */}
       {toast && (
-        <div className="mx-auto w-full max-w-6xl px-2 sm:px-4 pt-2 md:px-6">
+        <div className="mx-auto w-full max-w-6xl px-2 sm:px-4 pt-2 md:px-6 print:hidden">
           <div
             role="status"
             className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-xs font-medium ${
@@ -2029,7 +2038,7 @@ export default function App() {
       )}
 
       {/* Main Scrollable Viewport — Full-screen edge-to-edge on phones */}
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-2 py-2.5 pb-safe-nav sm:px-4 sm:py-4 md:px-6 md:py-6 md:pb-10">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-2 py-2.5 pb-safe-nav sm:px-4 sm:py-4 md:px-6 md:py-6 md:pb-10 print:m-0 print:max-w-none print:p-0">
         {activeTab === 'faults' && (
           <LiveFaultBoard
             faults={faults}
@@ -2307,6 +2316,12 @@ export default function App() {
               setShiftWorkloadConfig(saved);
               showToast('success', 'Vardiya iş yükü ayarları kaydedildi.');
             }}
+            shiftScheduleConfig={shiftScheduleConfig}
+            onSaveShiftScheduleConfig={async (nextSchedule) => {
+              const saved = await saveShiftScheduleConfig(nextSchedule);
+              setShiftScheduleConfig(saved);
+              showToast('success', 'Vardiya ve mesai planı kaydedildi.');
+            }}
             onSendShiftEndBulkWarning={handleSendShiftEndBulkWarning}
             onResolveShiftOperatorJob={async (
               job: ActiveOperatorJobInfo,
@@ -2414,7 +2429,7 @@ export default function App() {
       {/* Mobile Fixed Bottom Thumb-Zone Navigation Bar */}
       <nav
         aria-label="Mobil gezinme"
-        className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#0A0D10]/95 backdrop-blur-md pb-safe md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#0A0D10]/95 backdrop-blur-md pb-safe md:hidden print:hidden"
       >
         <div
           className={`grid h-[62px] items-stretch ${

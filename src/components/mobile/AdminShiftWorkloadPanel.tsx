@@ -32,6 +32,7 @@ import type {
   FaultRecord,
   MaintenanceOperator,
   PerformanceLogRecord,
+  ShiftScheduleConfig,
   ShiftWorkloadConfig,
 } from '../../types/app';
 
@@ -42,6 +43,7 @@ interface AdminShiftWorkloadPanelProps {
   performanceLogs: PerformanceLogRecord[];
   sheetsWebhookUrl: string;
   config: ShiftWorkloadConfig;
+  scheduleConfig?: ShiftScheduleConfig;
   onSaveConfig: (next: ShiftWorkloadConfig) => Promise<void>;
   onSendBulkTwoMinWarning: (shiftKey: string, shiftLabel: string) => Promise<void>;
   onResolveOperatorJob: (
@@ -83,6 +85,7 @@ export function AdminShiftWorkloadPanel({
   performanceLogs,
   sheetsWebhookUrl,
   config,
+  scheduleConfig,
   onSaveConfig,
   onSendBulkTwoMinWarning,
   onResolveOperatorJob,
@@ -127,10 +130,11 @@ export function AdminShiftWorkloadPanel({
         faults,
         performanceLogs,
         config,
+        scheduleConfig,
         now,
         targetShift,
       }),
-    [operators, faults, performanceLogs, config, now, targetShift],
+    [operators, faults, performanceLogs, config, scheduleConfig, now, targetShift],
   );
 
   const todayDateStr = useMemo(() => formatTrDate(now), [now]);
@@ -141,7 +145,12 @@ export function AdminShiftWorkloadPanel({
 
   const visibleRows = useMemo(() => {
     if (showZeroOps) return report.rows;
-    return report.rows.filter((r) => r.hasAnyActivity);
+    return report.rows.filter(
+      (r) =>
+        r.hasAnyActivity ||
+        r.scheduledStatus === 'planned_shift' ||
+        r.scheduledStatus === 'planned_overtime',
+    );
   }, [report.rows, showZeroOps]);
 
   const warningRemainingSec = useMemo(() => {
@@ -815,6 +824,17 @@ export function AdminShiftWorkloadPanel({
                         </div>
                         <div className="text-[10px] text-zinc-500">
                           {r.operator.discipline}
+                          {r.scheduledStatus === 'planned_shift' && (
+                            <span className="ml-1.5 text-[#22D3EE]/90">• Planlı Vardiya</span>
+                          )}
+                          {r.overtimeSource === 'planned_overtime' && (
+                            <span className="ml-1.5 text-amber-300/90">• Planlı Mesai</span>
+                          )}
+                          {r.overtimeSource === 'outside_planned_shift' && (
+                            <span className="ml-1.5 text-amber-300/90">
+                              • Plan Dışı ({r.scheduledLabel})
+                            </span>
+                          )}
                           {r.overtimeSource === 'auto_multi_shift' && (
                             <span className="ml-1.5 text-amber-300/90">• Otomatik (2. Vardiya)</span>
                           )}

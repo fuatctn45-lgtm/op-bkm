@@ -92,6 +92,21 @@ service cloud.firestore {
         data.lastDeletedCount is number && data.lastDeletedCount >= 0 && data.lastDeletedCount <= 100000;
     }
 
+    function isValidShiftScheduleConfig(data) {
+      return data.keys().hasOnly([
+          'weeks', 'savedEmails', 'lastUsedEmail', 'updatedBy', 'updatedAt'
+        ]) &&
+        (!('weeks' in data) || (data.weeks is map && data.weeks.size() <= 12)) &&
+        (!('savedEmails' in data) || (
+          data.savedEmails is list &&
+          data.savedEmails.size() <= 20 &&
+          (data.savedEmails.size() == 0 || data.savedEmails[0] is string)
+        )) &&
+        isOptionalString(data, 'lastUsedEmail', 160) &&
+        isOptionalString(data, 'updatedBy', 120) &&
+        isOptionalTimestamp(data, 'updatedAt');
+    }
+
     function isValidMachineQrMapping(data) {
       return data.keys().hasAll(['machine', 'qrCode', 'qrToken']) &&
         data.keys().hasOnly([
@@ -248,6 +263,7 @@ service cloud.firestore {
       allow create, update: if isValidId(settingId) && (
         (settingId in ['sheetsConfig', 'logConfig', 'pushConfig'] && isValidSettings(incoming())) ||
         (settingId == 'shiftWorkloadConfig' && isValidShiftWorkloadConfig(incoming())) ||
+        (settingId == 'shiftScheduleConfig' && isValidShiftScheduleConfig(incoming())) ||
         (settingId == 'dailyCleanup' && isValidDailyCleanup(incoming()))
       );
       allow delete: if false;

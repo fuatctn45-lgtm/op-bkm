@@ -233,4 +233,37 @@ export interface ShiftWorkloadConfig {
   manualNormalShiftKeys?: string[];
 }
 
+export type ShiftSlotCode = 'v1' | 'v2' | 'v3' | 'off';
+
+export type ScheduleDayCode = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface WeekendOvertimeEntry {
+  id: string;
+  operatorId: string;
+  operatorName: string;
+  discipline: Discipline;
+  day: ScheduleDayCode;
+  dateIso: string; // YYYY-MM-DD
+  shift: 'v1' | 'v2' | 'v3';
+  note?: string;
+}
+
+export interface WeeklyShiftPlan {
+  weekStartIso: string; // Monday YYYY-MM-DD
+  /** Map of operatorId -> weekly shift ('v1' | 'v2' | 'v3' | 'off') */
+  assignments: Record<string, ShiftSlotCode>;
+  /** Weekend & extra overtime entries for this week */
+  overtime: WeekendOvertimeEntry[];
+  note?: string;
+}
+
+export interface ShiftScheduleConfig {
+  /** Map of Monday ISO date ('YYYY-MM-DD') -> WeeklyShiftPlan */
+  weeks: Record<string, WeeklyShiftPlan>;
+  /** Saved recipient email addresses for shift & overtime reports */
+  savedEmails: string[];
+  lastUsedEmail: string | null;
+  updatedBy?: string | null;
+}
+
 export type AppTab = 'faults' | 'active' | 'logs' | 'chat' | 'admin';

@@ -47,7 +47,24 @@ var ARCHIVE_SHEET = '${ARCHIVE_SHEET_NAME}';
 var PUSH_TOKENS_SHEET = 'push-tokens';
 var FIREBASE_PROJECT_ID = 'arizabildirim-89dfa';
 
+/**
+ * Apps Script editöründe "Çalıştır" butonuna bastığınızda bu fonksiyon güvenle çalışır:
+ * Google E-Tablo + E-Posta (MailApp) izinlerini onaylatır ve bağlantı durumunu yazar.
+ */
+function yetkilendirVeKontrolEt() {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var mailQuota = MailApp.getRemainingDailyQuota();
+  var triggers = ScriptApp.getProjectTriggers();
+  Logger.log('E-Tablo bağlantısı başarılı: ' + ss.getName());
+  Logger.log('E-Posta (MailApp) izni aktif. Kalan günlük mail hakkı: ' + mailQuota);
+  Logger.log('Kurulu tetikleyici sayısı: ' + triggers.length);
+  Logger.log('Hazır! Şimdi sağ üstten Dağıt -> Dağıtımları yönet -> Yeni sürüm (veya Yeni dağıtım) yapabilirsiniz.');
+}
+
 function findNextEmptyRow(sheet) {
+  if (!sheet) {
+    sheet = getTargetSheet(ARCHIVE_SHEET);
+  }
   var lastRow = Math.max(sheet.getLastRow(), 1);
   var colA = sheet.getRange(1, 1, lastRow, 1).getValues();
   for (var i = colA.length - 1; i >= 0; i--) {
@@ -854,7 +871,49 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
     limit: 250
   });
-  trackAppsScriptQuota_(opDocs.length + faultDocs.length + logDocs.length + 1, '');
+  var schedDoc = firestoreGetDoc_(projectId, accessToken, 'ayarlar/shiftScheduleConfig');
+  trackAppsScriptQuota_(opDocs.length + faultDocs.length + logDocs.length + 2, '');
+
+  // Resolve planned shift / weekend overtime map for the ended shift from ayarlar/shiftScheduleConfig
+  var endedShiftDateObj = new Date(endedShiftStartMs + 60 * 60 * 1000);
+  var endedDateIso = Utilities.formatDate(endedShiftDateObj, tz, 'yyyy-MM-dd');
+  var endedDowNum = Number(Utilities.formatDate(endedShiftDateObj, tz, 'u')); // 1=Mon ... 7=Sun
+  var isEndedWeekend = endedDowNum === 6 || endedDowNum === 7;
+  var mondayDateObj = new Date(endedShiftDateObj.getTime() - (endedDowNum - 1) * 24 * 60 * 60 * 1000);
+  var endedWeekMondayIso = Utilities.formatDate(mondayDateObj, tz, 'yyyy-MM-dd');
+
+  var plannedAssignByOpId = {};
+  var plannedOvertimeOpIds = {};
+  var hasWeekSchedule = false;
+  var schedWeeksFields = schedDoc && schedDoc.fields && schedDoc.fields.weeks && schedDoc.fields.weeks.mapValue && schedDoc.fields.weeks.mapValue.fields;
+  var endedWeekFields = schedWeeksFields && schedWeeksFields[endedWeekMondayIso] && schedWeeksFields[endedWeekMondayIso].mapValue && schedWeeksFields[endedWeekMondayIso].mapValue.fields;
+  if (endedWeekFields) {
+    var assignMapFields = endedWeekFields.assignments && endedWeekFields.assignments.mapValue && endedWeekFields.assignments.mapValue.fields;
+    if (assignMapFields) {
+      var aIds = Object.keys(assignMapFields);
+      for (var ai = 0; ai < aIds.length; ai++) {
+        var slotVal = String((assignMapFields[aIds[ai]] && assignMapFields[aIds[ai]].stringValue) || '').trim();
+        if (slotVal) {
+          plannedAssignByOpId[aIds[ai]] = slotVal;
+          hasWeekSchedule = true;
+        }
+      }
+    }
+    var weekOtVals = endedWeekFields.overtime && endedWeekFields.overtime.arrayValue && endedWeekFields.overtime.arrayValue.values;
+    if (Array.isArray(weekOtVals)) {
+      for (var woi = 0; woi < weekOtVals.length; woi++) {
+        var wOtFields = weekOtVals[woi] && weekOtVals[woi].mapValue && weekOtVals[woi].mapValue.fields;
+        if (!wOtFields) continue;
+        var otDate = readFsStr(wOtFields, ['dateIso']);
+        var otShift = readFsStr(wOtFields, ['shift']);
+        var otOpId = readFsStr(wOtFields, ['operatorId']);
+        if (otOpId && otDate === endedDateIso && otShift === endedShiftId) {
+          plannedOvertimeOpIds[otOpId] = true;
+          hasWeekSchedule = true;
+        }
+      }
+    }
+  }
 
   // Track operators who still hold an active/paused job at shift end (WITHOUT blocking the rest of the team!)
   var unhandedList = [];
@@ -1009,9 +1068,20 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     var movStr = movArr.join(', ') || '-';
 
     var isForcedNormal = Boolean(s.id && manualNormalOpIds[s.id]);
+    var isScheduledOvertime = Boolean(s.id && plannedOvertimeOpIds[s.id]);
+    var isOffPlannedShift = false;
+    if (hasWeekSchedule && s.id && !isScheduledOvertime) {
+      if (isEndedWeekend) {
+        isOffPlannedShift = true;
+      } else if (plannedAssignByOpId[s.id] && plannedAssignByOpId[s.id] !== endedShiftId) {
+        isOffPlannedShift = true;
+      }
+    }
     var isOvertime = !isForcedNormal && (
       Boolean(overtimeByName[opKey]) ||
       Boolean(s.id && manualOvertimeOpIds[s.id]) ||
+      isScheduledOvertime ||
+      isOffPlannedShift ||
       Boolean(s.workedOtherShiftRecently)
     );
 
@@ -1211,6 +1281,42 @@ function doPost(e) {
         { faultId: '', tag: 'vardiya-sonu-uyari-' + Date.now(), type: 'shift_warning', tab: 'active' }
       );
       return ContentService.createTextOutput(JSON.stringify(resWarn)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'send_shift_schedule_email') {
+      var rawTo = String(data.to || '').trim();
+      var emailParts = rawTo.split(/[,;\\s]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+      var validEmails = [];
+      for (var ei = 0; ei < emailParts.length && validEmails.length < 10; ei++) {
+        if (/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(emailParts[ei])) {
+          validEmails.push(emailParts[ei]);
+        }
+      }
+      if (validEmails.length === 0) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: false, error: 'Geçerli bir alıcı e-posta adresi girilmedi.' })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var subject = String(data.subject || 'Bakım Vardiya ve Mesai Planı').trim().slice(0, 200);
+      var plainBody = String(data.body || '').slice(0, 40000);
+      var htmlBody = String(data.htmlBody || '').slice(0, 120000);
+      var mailOptions = {
+        to: validEmails.join(','),
+        subject: subject,
+        body: plainBody || 'Vardiya ve mesai planı ektedir.',
+        name: 'Bakım Takip'
+      };
+      if (htmlBody) {
+        mailOptions.htmlBody = htmlBody;
+      }
+      MailApp.sendEmail(mailOptions);
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          sentTo: validEmails,
+          remainingDailyQuota: MailApp.getRemainingDailyQuota()
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
     }
 
     var sheet = getTargetSheet(data.sheet || ARCHIVE_SHEET, data.headers);
@@ -1654,6 +1760,84 @@ export async function appendRowsToCustomSheet(
       ok: false,
       error:
         'Google Sheets Web Uygulamasına ulaşılamadı. Apps Script bağlantısını kontrol edin.',
+    };
+  }
+}
+
+export async function sendShiftScheduleEmailViaWebhook(
+  webhookUrl: string,
+  payload: {
+    to: string;
+    subject: string;
+    body: string;
+    htmlBody: string;
+  },
+): Promise<{
+  ok: boolean;
+  sentTo?: string[];
+  remainingDailyQuota?: number;
+  error?: string;
+}> {
+  const { cleaned, error } = validateAppsScriptUrl(webhookUrl);
+  if (error) return { ok: false, error };
+
+  const bridgeSecret = getClientBridgeSecret();
+  const body = JSON.stringify({
+    action: 'send_shift_schedule_email',
+    to: payload.to.trim(),
+    subject: payload.subject.trim(),
+    body: payload.body,
+    htmlBody: payload.htmlBody,
+    ...(bridgeSecret ? { bridgeSecret } : {}),
+  });
+
+  try {
+    const res = await fetch(cleaned, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Apps Script HTTP ${res.status} hatası döndürdü.` };
+    }
+    const text = await res.text();
+    try {
+      const json = JSON.parse(text) as {
+        ok?: boolean;
+        sentTo?: string[];
+        remainingDailyQuota?: number;
+        error?: string;
+      };
+      if (json.ok === false) {
+        return {
+          ok: false,
+          error: json.error || 'E-posta gönderilemedi.',
+        };
+      }
+      if (!Array.isArray(json.sentTo)) {
+        return {
+          ok: false,
+          error:
+            'Apps Script kodunuz eski sürümde. E-posta göndermek için Mesaj & Sheets sekmesindeki güncel Apps Script kodunu kopyalayıp yeni sürüm olarak dağıtın.',
+        };
+      }
+      return {
+        ok: true,
+        sentTo: json.sentTo,
+        remainingDailyQuota: json.remainingDailyQuota,
+      };
+    } catch {
+      return {
+        ok: false,
+        error:
+          'Apps Script geçerli yanıt vermedi. Yeni dağıtım sırasında e-posta (MailApp) iznini onayladığınızdan emin olun.',
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      error: 'Apps Script köprüsüne ulaşılamadı. İnternet ve köprü bağlantısını kontrol edin.',
     };
   }
 }

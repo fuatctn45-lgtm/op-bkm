@@ -134,6 +134,10 @@
         "lastRunDate": { "type": "string", "maxLength": 20 },
         "lastRunAt": { "type": "string", "format": "date-time" },
         "lastDeletedCount": { "type": "number" },
+        "weeks": { "type": "object" },
+        "savedEmails": { "type": "array" },
+        "lastUsedEmail": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
