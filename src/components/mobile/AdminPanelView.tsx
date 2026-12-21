@@ -3176,6 +3176,8 @@ export function AdminPanelView({
           operators={operators}
           faults={faults}
           performanceLogs={performanceLogs}
+          archivedFaults={archivedFaults}
+          logSettings={logSettings}
           sheetsWebhookUrl={sheetsWebhookUrl}
           config={shiftWorkloadConfig}
           scheduleConfig={shiftScheduleConfig}

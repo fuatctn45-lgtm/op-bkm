@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowRightLeft,
+  BarChart2,
   BellRing,
   Calendar,
   CheckCircle2,
@@ -15,6 +16,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { OperatorBreakdownModal } from './OperatorBreakdownModal';
 import { formatTrDate, formatTrDateTime } from '../../lib/googleSheets';
 import { formatShortOperatorName } from '../../lib/maintenanceService';
 import {
@@ -29,7 +31,9 @@ import {
   type PlantShiftId,
 } from '../../lib/shiftWorkload';
 import type {
+  ArchivedFaultRecord,
   FaultRecord,
+  LogDurationSettings,
   MaintenanceOperator,
   PerformanceLogRecord,
   ShiftScheduleConfig,
@@ -41,6 +45,8 @@ interface AdminShiftWorkloadPanelProps {
   operators: MaintenanceOperator[];
   faults: FaultRecord[];
   performanceLogs: PerformanceLogRecord[];
+  archivedFaults?: ArchivedFaultRecord[];
+  logSettings?: LogDurationSettings;
   sheetsWebhookUrl: string;
   config: ShiftWorkloadConfig;
   scheduleConfig?: ShiftScheduleConfig;
@@ -83,6 +89,8 @@ export function AdminShiftWorkloadPanel({
   operators,
   faults,
   performanceLogs,
+  archivedFaults = [],
+  logSettings,
   sheetsWebhookUrl,
   config,
   scheduleConfig,
@@ -103,6 +111,10 @@ export function AdminShiftWorkloadPanel({
   const [exportingShiftEnd, setExportingShiftEnd] = useState(false);
   const [confirmShiftEndReset, setConfirmShiftEndReset] = useState(false);
   const [showZeroOps, setShowZeroOps] = useState(false);
+  const [selectedGanttOperator, setSelectedGanttOperator] = useState<{
+    name: string;
+    discipline?: string;
+  } | null>(null);
 
   useEffect(() => {
     setSheetNameInput(config.sheetName);
@@ -804,16 +816,38 @@ export function AdminShiftWorkloadPanel({
                   return (
                     <tr
                       key={r.operator.id}
-                      className={
-                        r.isOvertimeForShift
-                          ? 'bg-amber-500/[0.05] hover:bg-amber-500/[0.08]'
-                          : 'hover:bg-white/[0.02]'
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setSelectedGanttOperator({
+                          name: r.operator.name,
+                          discipline: r.operator.discipline,
+                        })
                       }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedGanttOperator({
+                            name: r.operator.name,
+                            discipline: r.operator.discipline,
+                          });
+                        }
+                      }}
+                      title="8 saatlik vardiya Gantt zaman çizelgesini aç"
+                      className={`cursor-pointer transition-colors ${
+                        r.isOvertimeForShift
+                          ? 'bg-amber-500/[0.05] hover:bg-amber-500/[0.11]'
+                          : 'hover:bg-[#22D3EE]/[0.05]'
+                      }`}
                     >
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-white">
-                            {formatShortOperatorName(r.operator.name)}
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                            <span>{formatShortOperatorName(r.operator.name)}</span>
+                            <BarChart2
+                              className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]/80"
+                              aria-hidden="true"
+                            />
                           </span>
                           {r.isOvertimeForShift && (
                             <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/40">
@@ -896,7 +930,10 @@ export function AdminShiftWorkloadPanel({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => void handleToggleRowOvertime(r)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleRowOvertime(r);
+                              }}
                               title={
                                 r.isOvertimeForShift
                                   ? 'Normal vardiyaya çevir'
@@ -1023,6 +1060,22 @@ export function AdminShiftWorkloadPanel({
           </p>
         )}
       </section>
+
+      {selectedGanttOperator && (
+        <OperatorBreakdownModal
+          operatorName={selectedGanttOperator.name}
+          discipline={selectedGanttOperator.discipline}
+          faults={faults}
+          performanceLogs={performanceLogs}
+          archivedFaults={archivedFaults}
+          initialDayOffset={selectedDayOffset}
+          initialShiftId={report.shift.id}
+          helperMinLogMinutes={logSettings?.helperMinLogMinutes ?? 0}
+          primaryMinLogMinutes={logSettings?.primaryMinLogMinutes ?? 0}
+          now={now}
+          onClose={() => setSelectedGanttOperator(null)}
+        />
+      )}
     </div>
   );
 }

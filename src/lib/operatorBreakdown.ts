@@ -613,3 +613,583 @@ export function buildOperatorDailyBreakdown(params: {
     shiftWork,
   };
 }
+
+export type GanttTransitionKind =
+  | 'urgent'
+  | 'closed'
+  | 'waiting'
+  | 'handover'
+  | 'to-break'
+  | 'from-break'
+  | 'helper-done'
+  | 'switch';
+
+export interface GanttBarExitMeta {
+  kind: GanttTransitionKind;
+  shortLabel: string;
+  fullLabel: string;
+}
+
+export interface GanttTransition {
+  id: string;
+  fromBarId: string;
+  toBarId: string;
+  fromLaneId: string;
+  toLaneId: string;
+  fromMachine: string;
+  toMachine: string;
+  kind: GanttTransitionKind;
+  shortLabel: string;
+  fullLabel: string;
+  gapMinutes: number;
+  rawAction: string;
+}
+
+export interface GanttBarItem {
+  id: string;
+  laneId: string;
+  event: OperatorTimelineEvent;
+  clippedStart: Date;
+  clippedEnd: Date;
+  clippedMinutes: number;
+  clippedFromStart: boolean;
+  clippedFromEnd: boolean;
+  /** 0..100 percentage from shift start */
+  startPct: number;
+  /** Visual width percentage (min 1.0% so short jobs stay tappable on mobile) */
+  widthPct: number;
+}
+
+export interface GanttLaneRow {
+  id: string;
+  kind: 'machine' | 'breaks';
+  label: string;
+  jobType: string;
+  totalMinutes: number;
+  bars: GanttBarItem[];
+  hasLive: boolean;
+  firstStartMs: number;
+}
+
+export interface OperatorShiftGanttData {
+  operatorName: string;
+  dayOffset: 0 | -1;
+  shiftId: ShiftKey;
+  shiftLabel: string;
+  shiftShortLabel: string;
+  dateStr: string;
+  windowStart: Date;
+  windowEnd: Date;
+  hourTicks: { hourLabel: string; pct: number }[];
+  isCurrentShift: boolean;
+  isFutureShift: boolean;
+  nowPct: number | null;
+  elapsedShiftMinutes: number;
+  bars: GanttBarItem[];
+  lanes: GanttLaneRow[];
+  transitions: GanttTransition[];
+  totalWorkMinutes: number;
+  primaryWorkMinutes: number;
+  helperWorkMinutes: number;
+  liveWorkMinutes: number;
+  workSessionCount: number;
+  breaks: OperatorBreakSummary;
+  coveredWorkMinutes: number;
+  coveredBreakMinutes: number;
+  idleMinutes: number;
+  utilizationPct: number;
+}
+
+export function getGanttBarExitMeta(event: OperatorTimelineEvent): GanttBarExitMeta | null {
+  if (event.isLive) return null;
+  if (event.kind === 'break-meal') {
+    return {
+      kind: 'from-break',
+      shortLabel: 'Moladan Döndü',
+      fullLabel: 'Yemek molasından döndü',
+    };
+  }
+  if (event.kind === 'break-tea') {
+    return {
+      kind: 'from-break',
+      shortLabel: 'Moladan Döndü',
+      fullLabel: 'Çay molasından döndü',
+    };
+  }
+
+  const upper = (event.action || '').toLocaleUpperCase('tr-TR');
+  if (upper.includes('ACİL') || upper.includes('ACIL')) {
+    return {
+      kind: 'urgent',
+      shortLabel: 'Acil Geçiş',
+      fullLabel: 'Acil başka arızaya geçti',
+    };
+  }
+  if (upper.includes('KAPAT')) {
+    return {
+      kind: 'closed',
+      shortLabel: 'Arızayı Kapattı',
+      fullLabel: 'Arızayı kapattı',
+    };
+  }
+  if (upper.includes('TAMAMLA')) {
+    return {
+      kind: 'closed',
+      shortLabel: 'Bakım Bitti',
+      fullLabel: 'Planlı bakımı tamamladı',
+    };
+  }
+  if (upper.includes('PARÇA') || upper.includes('PARCA')) {
+    return {
+      kind: 'waiting',
+      shortLabel: 'Parça Bekliyor',
+      fullLabel: 'Parça bekliyor durumuna aldı',
+    };
+  }
+  if (upper.includes('DIŞ SERVİS') || upper.includes('DIS SERVIS')) {
+    return {
+      kind: 'waiting',
+      shortLabel: 'Dış Servis',
+      fullLabel: 'Dış servis bekliyor durumuna aldı',
+    };
+  }
+  if (upper.includes('VARDİYA') && upper.includes('DEVRET')) {
+    return {
+      kind: 'handover',
+      shortLabel: 'Vardiya Devri',
+      fullLabel: 'Vardiyaya devretti',
+    };
+  }
+  if (upper.includes('DEVRET')) {
+    return {
+      kind: 'handover',
+      shortLabel: 'Arıza Devri',
+      fullLabel: 'Arızayı devretti',
+    };
+  }
+  if (upper.includes('YEMEK')) {
+    return {
+      kind: 'to-break',
+      shortLabel: 'Yemek Molası',
+      fullLabel: 'Yemek molasına çıktı',
+    };
+  }
+  if (upper.includes('ÇAY') || upper.includes('CAY') || upper.includes('MOLA')) {
+    return {
+      kind: 'to-break',
+      shortLabel: 'Çay Molası',
+      fullLabel: 'Çay molasına çıktı',
+    };
+  }
+  if (event.kind === 'work-helper' || upper.includes('YARDIMCI')) {
+    return {
+      kind: 'helper-done',
+      shortLabel: 'Yardım Bitti',
+      fullLabel: 'Yardımcı desteğini tamamladı',
+    };
+  }
+  return {
+    kind: 'switch',
+    shortLabel: 'Diğer İşe Geçti',
+    fullLabel: event.action ? event.action : 'Sonraki işe geçti',
+  };
+}
+
+function getShiftStartHour(shiftId: ShiftKey): number {
+  if (shiftId === 'v1') return 0;
+  if (shiftId === 'v2') return 8;
+  return 16;
+}
+
+function getShiftLabels(shiftId: ShiftKey): { label: string; shortLabel: string } {
+  if (shiftId === 'v1') {
+    return { label: '1. Vardiya (00:00 – 08:00)', shortLabel: '1. Vardiya' };
+  }
+  if (shiftId === 'v2') {
+    return { label: '2. Vardiya (08:00 – 16:00)', shortLabel: '2. Vardiya' };
+  }
+  return { label: '3. Vardiya (16:00 – 24:00)', shortLabel: '3. Vardiya' };
+}
+
+function mergeIntervalMinutes(intervals: [number, number][]): number {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let totalMs = 0;
+  let [curStart, curEnd] = sorted[0];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [s, e] = sorted[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      totalMs += Math.max(0, curEnd - curStart);
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  totalMs += Math.max(0, curEnd - curStart);
+  return Math.max(0, Math.round(totalMs / 60_000));
+}
+
+export function buildOperatorShiftGantt(params: {
+  operatorName: string;
+  faults: FaultRecord[];
+  performanceLogs: PerformanceLogRecord[];
+  archivedFaults: ArchivedFaultRecord[];
+  dayOffset: 0 | -1;
+  shiftId: ShiftKey;
+  helperMinLogMinutes: number;
+  primaryMinLogMinutes: number;
+  now?: Date;
+}): OperatorShiftGanttData {
+  const now = params.now ?? new Date();
+  const startHour = getShiftStartHour(params.shiftId);
+  const windowStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + params.dayOffset,
+    startHour,
+    0,
+    0,
+    0,
+  );
+  const windowEnd = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + params.dayOffset,
+    startHour + 8,
+    0,
+    0,
+    0,
+  );
+  const windowStartMs = windowStart.getTime();
+  const windowEndMs = windowEnd.getTime();
+  const totalWindowMs = windowEndMs - windowStartMs; // 480 min
+
+  const nowMs = now.getTime();
+  const isCurrentShift = nowMs >= windowStartMs && nowMs < windowEndMs;
+  const isFutureShift = nowMs < windowStartMs;
+  const nowPct = isCurrentShift
+    ? Math.max(0, Math.min(100, ((nowMs - windowStartMs) / totalWindowMs) * 100))
+    : null;
+  const elapsedShiftMinutes = isFutureShift
+    ? 0
+    : isCurrentShift
+      ? Math.max(0, Math.min(480, Math.round((nowMs - windowStartMs) / 60_000)))
+      : 480;
+
+  const hourTicks: { hourLabel: string; pct: number }[] = [];
+  for (let h = 0; h <= 8; h += 1) {
+    const absHour = startHour + h;
+    const label = absHour === 24 ? '24:00' : `${String(absHour).padStart(2, '0')}:00`;
+    hourTicks.push({ hourLabel: label, pct: (h / 8) * 100 });
+  }
+
+  // Pull all 2-day events without day/shift pre-filtering so cross-shift intervals are clipped accurately
+  const raw = buildOperatorDailyBreakdown({
+    operatorName: params.operatorName,
+    faults: params.faults,
+    performanceLogs: params.performanceLogs,
+    archivedFaults: params.archivedFaults,
+    dayFilter: 'all',
+    shiftFilter: 'all',
+    helperMinLogMinutes: params.helperMinLogMinutes,
+    primaryMinLogMinutes: params.primaryMinLogMinutes,
+    now,
+  });
+
+  const bars: GanttBarItem[] = [];
+  let totalWorkMinutes = 0;
+  let primaryWorkMinutes = 0;
+  let helperWorkMinutes = 0;
+  let liveWorkMinutes = 0;
+  let workSessionCount = 0;
+  const breaks: OperatorBreakSummary = {
+    teaCount: 0,
+    teaMinutes: 0,
+    mealCount: 0,
+    mealMinutes: 0,
+    totalBreakCount: 0,
+    totalBreakMinutes: 0,
+    activeBreakReason: null,
+  };
+
+  const workIntervals: [number, number][] = [];
+  const breakIntervals: [number, number][] = [];
+
+  for (const ev of raw.events) {
+    let evStartMs: number | null = ev.startedAt ? ev.startedAt.getTime() : null;
+    let evEndMs: number | null = ev.endedAt
+      ? ev.endedAt.getTime()
+      : ev.isLive
+        ? nowMs
+        : null;
+
+    if (evStartMs === null && evEndMs !== null) {
+      evStartMs = evEndMs - Math.max(1, ev.minutes) * 60_000;
+    } else if (evEndMs === null && evStartMs !== null) {
+      evEndMs = evStartMs + Math.max(1, ev.minutes) * 60_000;
+    }
+    if (evStartMs === null || evEndMs === null) continue;
+    if (evEndMs < evStartMs) evEndMs = evStartMs;
+
+    // For active live jobs just started (< 1 min), ensure visible sliver inside current shift
+    const effectiveEndMs =
+      ev.isLive && evEndMs === evStartMs ? evStartMs + 60_000 : evEndMs;
+
+    if (effectiveEndMs <= windowStartMs || evStartMs >= windowEndMs) continue;
+
+    const clipStartMs = Math.max(evStartMs, windowStartMs);
+    const clipEndMs = Math.min(effectiveEndMs, windowEndMs);
+    if (clipEndMs <= clipStartMs) continue;
+
+    const clippedFromStart = evStartMs < windowStartMs;
+    const clippedFromEnd = effectiveEndMs > windowEndMs;
+
+    const clippedMinutes =
+      clippedFromStart || clippedFromEnd
+        ? Math.max(1, Math.round((clipEndMs - clipStartMs) / 60_000))
+        : Math.max(0, Math.round(ev.minutes));
+
+    const startPct = ((clipStartMs - windowStartMs) / totalWindowMs) * 100;
+    const rawWidthPct = ((clipEndMs - clipStartMs) / totalWindowMs) * 100;
+    const widthPct = Math.min(100 - startPct, Math.max(rawWidthPct, 1.0));
+
+    const laneId =
+      ev.kind === 'break-tea' || ev.kind === 'break-meal'
+        ? 'breaks::all'
+        : `machine::${(ev.machine || 'Bilinmeyen Makine').trim().toLocaleUpperCase('tr-TR')}`;
+
+    const bar: GanttBarItem = {
+      id: ev.id,
+      laneId,
+      event: {
+        ...ev,
+        shift: params.shiftId,
+        minutes: clippedMinutes,
+      },
+      clippedStart: new Date(clipStartMs),
+      clippedEnd: new Date(clipEndMs),
+      clippedMinutes,
+      clippedFromStart,
+      clippedFromEnd,
+      startPct,
+      widthPct,
+    };
+    bars.push(bar);
+
+    if (ev.kind === 'work-primary' || ev.kind === 'work-helper') {
+      workIntervals.push([clipStartMs, clipEndMs]);
+      if (ev.isLive) {
+        liveWorkMinutes += clippedMinutes;
+      } else {
+        totalWorkMinutes += clippedMinutes;
+        workSessionCount += 1;
+        if (ev.kind === 'work-helper') helperWorkMinutes += clippedMinutes;
+        else primaryWorkMinutes += clippedMinutes;
+      }
+    } else if (ev.kind === 'break-tea') {
+      breakIntervals.push([clipStartMs, clipEndMs]);
+      breaks.teaCount += 1;
+      breaks.teaMinutes += clippedMinutes;
+      breaks.totalBreakCount += 1;
+      breaks.totalBreakMinutes += clippedMinutes;
+      if (ev.isLive) breaks.activeBreakReason = 'Çay Molası';
+    } else if (ev.kind === 'break-meal') {
+      breakIntervals.push([clipStartMs, clipEndMs]);
+      breaks.mealCount += 1;
+      breaks.mealMinutes += clippedMinutes;
+      breaks.totalBreakCount += 1;
+      breaks.totalBreakMinutes += clippedMinutes;
+      if (ev.isLive) breaks.activeBreakReason = 'Yemek Molası';
+    }
+  }
+
+  bars.sort(
+    (a, b) =>
+      a.clippedStart.getTime() - b.clippedStart.getTime() ||
+      a.clippedEnd.getTime() - b.clippedEnd.getTime(),
+  );
+
+  // Build Gantt lanes: one lane per machine + optional dedicated breaks lane
+  const machineLaneMap = new Map<string, GanttLaneRow>();
+  const breakBars: GanttBarItem[] = [];
+
+  for (const bar of bars) {
+    if (bar.event.kind === 'break-tea' || bar.event.kind === 'break-meal') {
+      breakBars.push(bar);
+      continue;
+    }
+    const machineLabel = (bar.event.machine || 'Bilinmeyen Makine').trim();
+    const key = machineLabel.toLocaleUpperCase('tr-TR');
+    let lane = machineLaneMap.get(key);
+    if (!lane) {
+      lane = {
+        id: `machine::${key}`,
+        kind: 'machine',
+        label: machineLabel,
+        jobType: bar.event.jobType || '',
+        totalMinutes: 0,
+        bars: [],
+        hasLive: false,
+        firstStartMs: bar.clippedStart.getTime(),
+      };
+      machineLaneMap.set(key, lane);
+    }
+    lane.bars.push(bar);
+    lane.totalMinutes += bar.clippedMinutes;
+    if (bar.event.isLive) lane.hasLive = true;
+    if (!lane.jobType && bar.event.jobType) lane.jobType = bar.event.jobType;
+    if (bar.clippedStart.getTime() < lane.firstStartMs) {
+      lane.firstStartMs = bar.clippedStart.getTime();
+    }
+  }
+
+  const lanes: GanttLaneRow[] = Array.from(machineLaneMap.values()).sort(
+    (a, b) => a.firstStartMs - b.firstStartMs,
+  );
+
+  if (breakBars.length > 0) {
+    lanes.push({
+      id: 'breaks::all',
+      kind: 'breaks',
+      label: 'Çay & Yemek Molaları',
+      jobType: '',
+      totalMinutes: breakBars.reduce((sum, b) => sum + b.clippedMinutes, 0),
+      bars: breakBars,
+      hasLive: breakBars.some((b) => b.event.isLive),
+      firstStartMs: breakBars[0].clippedStart.getTime(),
+    });
+  }
+
+  // Build chronological transitions (arrows) connecting consecutive activities
+  const transitions: GanttTransition[] = [];
+  let prevChainBar: GanttBarItem | null = null;
+  for (const nextBar of bars) {
+    if (!prevChainBar) {
+      prevChainBar = nextBar;
+      continue;
+    }
+    // Skip nested duplicate intervals completely contained inside the previous bar
+    if (
+      nextBar.clippedStart.getTime() < prevChainBar.clippedEnd.getTime() &&
+      nextBar.clippedEnd.getTime() <= prevChainBar.clippedEnd.getTime()
+    ) {
+      continue;
+    }
+    if (!prevChainBar.event.isLive) {
+      const fromExit = getGanttBarExitMeta(prevChainBar.event);
+      const fromIsBreak =
+        prevChainBar.event.kind === 'break-meal' || prevChainBar.event.kind === 'break-tea';
+      const toIsMeal = nextBar.event.kind === 'break-meal';
+      const toIsTea = nextBar.event.kind === 'break-tea';
+      const toIsBreak = toIsMeal || toIsTea;
+
+      let kind: GanttTransitionKind = fromExit?.kind ?? 'switch';
+      let shortLabel = fromExit?.shortLabel ?? 'Geçiş';
+      let fullLabel = fromExit?.fullLabel ?? 'Sonraki işe geçti';
+
+      if (fromIsBreak) {
+        kind = 'from-break';
+        shortLabel = 'Moladan Döndü';
+        fullLabel =
+          prevChainBar.event.kind === 'break-meal'
+            ? 'Yemek molasından döndü'
+            : 'Çay molasından döndü';
+      } else if (toIsBreak) {
+        if (fromExit?.kind === 'closed') {
+          kind = 'closed';
+          shortLabel = toIsMeal ? 'Kapattı → Yemek' : 'Kapattı → Çay';
+          fullLabel = `${fromExit.fullLabel}, ardından ${toIsMeal ? 'yemek molasına' : 'çay molasına'} çıktı`;
+        } else if (fromExit?.kind === 'urgent') {
+          kind = 'urgent';
+          shortLabel = 'Acil Geçiş';
+          fullLabel = fromExit.fullLabel;
+        } else {
+          kind = 'to-break';
+          shortLabel = toIsMeal ? 'Yemek Molası' : 'Çay Molası';
+          fullLabel = toIsMeal ? 'Yemek molasına çıktı' : 'Çay molasına çıktı';
+        }
+      } else if (fromExit?.kind === 'to-break') {
+        kind = 'switch';
+        shortLabel = 'Diğer İşe Geçti';
+        fullLabel = fromExit.fullLabel;
+      }
+
+      const gapMinutes = Math.max(
+        0,
+        Math.round((nextBar.clippedStart.getTime() - prevChainBar.clippedEnd.getTime()) / 60_000),
+      );
+      const fromMachineLabel = fromIsBreak
+        ? prevChainBar.event.kind === 'break-meal'
+          ? 'Yemek Molası'
+          : 'Çay Molası'
+        : prevChainBar.event.machine;
+      const toMachineLabel = toIsBreak
+        ? toIsMeal
+          ? 'Yemek Molası'
+          : 'Çay Molası'
+        : nextBar.event.machine;
+
+      transitions.push({
+        id: `tr::${prevChainBar.id}::${nextBar.id}`,
+        fromBarId: prevChainBar.id,
+        toBarId: nextBar.id,
+        fromLaneId: prevChainBar.laneId,
+        toLaneId: nextBar.laneId,
+        fromMachine: fromMachineLabel,
+        toMachine: toMachineLabel,
+        kind,
+        shortLabel,
+        fullLabel,
+        gapMinutes,
+        rawAction: prevChainBar.event.action,
+      });
+    }
+    prevChainBar = nextBar;
+  }
+
+  const coveredWorkMinutes = mergeIntervalMinutes(workIntervals);
+  const coveredBreakMinutes = mergeIntervalMinutes(breakIntervals);
+  const idleMinutes = Math.max(
+    0,
+    elapsedShiftMinutes - Math.min(elapsedShiftMinutes, coveredWorkMinutes + coveredBreakMinutes),
+  );
+  const utilizationPct =
+    elapsedShiftMinutes > 0
+      ? Math.min(100, Math.round((coveredWorkMinutes / elapsedShiftMinutes) * 100))
+      : 0;
+
+  const dd = String(windowStart.getDate()).padStart(2, '0');
+  const mm = String(windowStart.getMonth() + 1).padStart(2, '0');
+  const yyyy = windowStart.getFullYear();
+  const { label: shiftLabel, shortLabel: shiftShortLabel } = getShiftLabels(params.shiftId);
+
+  return {
+    operatorName: params.operatorName,
+    dayOffset: params.dayOffset,
+    shiftId: params.shiftId,
+    shiftLabel,
+    shiftShortLabel,
+    dateStr: `${dd}.${mm}.${yyyy}`,
+    windowStart,
+    windowEnd,
+    hourTicks,
+    isCurrentShift,
+    isFutureShift,
+    nowPct,
+    elapsedShiftMinutes,
+    bars,
+    lanes,
+    transitions,
+    totalWorkMinutes,
+    primaryWorkMinutes,
+    helperWorkMinutes,
+    liveWorkMinutes,
+    workSessionCount,
+    breaks,
+    coveredWorkMinutes,
+    coveredBreakMinutes,
+    idleMinutes,
+    utilizationPct,
+  };
+}
