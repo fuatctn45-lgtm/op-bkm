@@ -135,6 +135,49 @@ export function getDateIsoForWeekDay(weekStartIso: string, day: ScheduleDayCode)
   return toLocalIsoDate(monday);
 }
 
+const JS_DAY_TO_SCHEDULE_CODE: ScheduleDayCode[] = [
+  'sun',
+  'mon',
+  'tue',
+  'wed',
+  'thu',
+  'fri',
+  'sat',
+];
+
+export function getScheduleDayCodeForIso(dateIso: string): ScheduleDayCode {
+  const d = parseLocalIsoDate(dateIso);
+  return JS_DAY_TO_SCHEDULE_CODE[d.getDay()] ?? 'sat';
+}
+
+export function getAllScheduledOvertimeEntries(
+  config: ShiftScheduleConfig,
+  minDateIso?: string,
+): { weekStartIso: string; entry: WeekendOvertimeEntry }[] {
+  const collected: { weekStartIso: string; entry: WeekendOvertimeEntry }[] = [];
+  const seenIds = new Set<string>();
+  const shiftRank: Record<'v1' | 'v2' | 'v3', number> = { v1: 1, v2: 2, v3: 3 };
+
+  for (const [weekKey, plan] of Object.entries(config.weeks || {})) {
+    for (const entry of plan?.overtime || []) {
+      if (!entry || !entry.dateIso || seenIds.has(entry.id)) continue;
+      if (minDateIso && entry.dateIso < minDateIso) continue;
+      seenIds.add(entry.id);
+      collected.push({ weekStartIso: weekKey, entry });
+    }
+  }
+
+  return collected.sort((a, b) => {
+    if (a.entry.dateIso !== b.entry.dateIso) {
+      return a.entry.dateIso.localeCompare(b.entry.dateIso);
+    }
+    if (a.entry.shift !== b.entry.shift) {
+      return shiftRank[a.entry.shift] - shiftRank[b.entry.shift];
+    }
+    return a.entry.operatorName.localeCompare(b.entry.operatorName, 'tr');
+  });
+}
+
 export function formatWeekRangeTr(weekStartIso: string): string {
   const monday = parseLocalIsoDate(weekStartIso);
   const sunday = new Date(monday);
@@ -412,6 +455,7 @@ export function buildShiftScheduleReport(input: {
   config: ShiftScheduleConfig;
   operators: MaintenanceOperator[];
   scope: ScheduleReportScope;
+  includeCurrentWeekendOvertime?: boolean;
   now?: Date;
   preparedBy?: string;
 }): BuiltScheduleReport {
@@ -433,6 +477,9 @@ export function buildShiftScheduleReport(input: {
     input.operators.filter((op) => op.role !== 'admin' && op.discipline !== 'Admin'),
   );
 
+  const thisWeekSatIso = getDateIsoForWeekDay(thisWeekIso, 'sat');
+  const thisWeekSunIso = getDateIsoForWeekDay(thisWeekIso, 'sun');
+
   const weekBlocks = selectedWeeks.map((w) => {
     const plan = getWeeklyPlanOrEmpty(input.config, w.iso);
     const shiftIds: PlantShiftId[] = ['v1', 'v2', 'v3'];
@@ -443,7 +490,31 @@ export function buildShiftScheduleReport(input: {
       operators: fieldOperators.filter((op) => plan.assignments[op.id] === shiftId),
     }));
     const offOperators = fieldOperators.filter((op) => plan.assignments[op.id] === 'off');
-    const overtime = sortOvertimeEntries(plan.overtime || []);
+
+    let combinedOvertime = [...(plan.overtime || [])];
+    if (
+      input.scope === 'next_week' &&
+      input.includeCurrentWeekendOvertime &&
+      w.iso === nextWeekIso
+    ) {
+      const thisWeekPlan = getWeeklyPlanOrEmpty(input.config, thisWeekIso);
+      const currentWeekendOt = (thisWeekPlan.overtime || []).filter(
+        (ot) =>
+          ot.day === 'sat' ||
+          ot.day === 'sun' ||
+          ot.dateIso === thisWeekSatIso ||
+          ot.dateIso === thisWeekSunIso,
+      );
+      const existingIds = new Set(combinedOvertime.map((e) => e.id));
+      for (const ot of currentWeekendOt) {
+        if (!existingIds.has(ot.id)) {
+          combinedOvertime.push(ot);
+          existingIds.add(ot.id);
+        }
+      }
+    }
+
+    const overtime = sortOvertimeEntries(combinedOvertime);
     return {
       title: w.title,
       weekStartIso: w.iso,

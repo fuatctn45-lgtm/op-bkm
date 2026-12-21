@@ -113,20 +113,41 @@ export function getSavedPushToken(): string {
   }
 }
 
+function resolveAppBaseUrl(): string {
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  try {
+    const resolved = new URL(baseUrl, window.location.origin).href;
+    return resolved.endsWith('/') ? resolved : `${resolved}/`;
+  } catch {
+    return `${window.location.origin}/`;
+  }
+}
+
 export async function showLocalFaultNotification(
   title: string,
   body: string,
   tag?: string,
+  meta?: { tab?: string; faultId?: string; type?: string },
 ): Promise<boolean> {
   if (getNotificationPermissionState() !== 'granted') return false;
-  const baseUrl = import.meta.env.BASE_URL || './';
-  const icon = `${baseUrl}notification-icon.png?v=akg3`;
-  const badge = `${baseUrl}notification-badge.png?v=akg3`;
+  const appBaseUrl = resolveAppBaseUrl();
+  const icon = `${appBaseUrl}notification-icon.png?v=akg3`;
+  const badge = `${appBaseUrl}notification-badge.png?v=akg3`;
+  const targetTab = meta?.tab || (meta?.type === 'team_chat' ? 'chat' : '');
+  const targetUrl = targetTab
+    ? `${appBaseUrl}?tab=${encodeURIComponent(targetTab)}`
+    : appBaseUrl;
 
   try {
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
-      const activeReg = regs.find((r) => r.active);
+      const fcmReg = regs.find(
+        (r) =>
+          r.active &&
+          (r.scope.includes('firebase-cloud-messaging-push-scope') ||
+            r.active.scriptURL.includes('firebase-messaging-sw.js')),
+      );
+      const activeReg = fcmReg || regs.find((r) => r.active);
       if (activeReg && typeof activeReg.showNotification === 'function') {
         const swOptions: NotificationOptions & { renotify?: boolean } = {
           body,
@@ -135,6 +156,12 @@ export async function showLocalFaultNotification(
           tag: tag || 'bakim-takip-ariza',
           renotify: true,
           requireInteraction: true,
+          data: {
+            url: targetUrl,
+            tab: targetTab,
+            faultId: meta?.faultId || '',
+            type: meta?.type || '',
+          },
         };
         await activeReg.showNotification(title, swOptions);
         return true;
@@ -324,7 +351,11 @@ export async function registerPushForOperator(options: {
     const baseUrl = import.meta.env.BASE_URL || '/';
     const swUrl = `${baseUrl}firebase-messaging-sw.js`;
     const swScope = `${baseUrl}firebase-cloud-messaging-push-scope/`;
-    const registration = await navigator.serviceWorker.register(swUrl, { scope: swScope });
+    const registration = await navigator.serviceWorker.register(swUrl, {
+      scope: swScope,
+      updateViaCache: 'none',
+    });
+    void registration.update().catch(() => {});
     await navigator.serviceWorker.ready;
 
     const messaging = getMessaging(app);
@@ -349,6 +380,7 @@ export async function registerPushForOperator(options: {
     }
 
     const platform = getDevicePlatformLabel();
+    const appUrl = resolveAppBaseUrl();
 
     // Save token to both Firestore (best-effort) and Apps Script Sheet (Option B primary)
     await Promise.allSettled([
@@ -369,6 +401,7 @@ export async function registerPushForOperator(options: {
             role: operator.role,
             token,
             platform,
+            appUrl,
           })
         : Promise.resolve({ ok: true }),
     ]);

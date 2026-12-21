@@ -221,6 +221,13 @@ function getFirebaseAccessToken() {
 function upsertPushToken(data) {
   var token = String(data.token || '').trim();
   if (!token) return { ok: false, error: 'Token bos' };
+  var rawAppUrl = String(data.appUrl || '').trim();
+  if (rawAppUrl.indexOf('https://') === 0) {
+    var normalizedAppUrl = rawAppUrl.charAt(rawAppUrl.length - 1) === '/' ? rawAppUrl : (rawAppUrl + '/');
+    try {
+      PropertiesService.getScriptProperties().setProperty('APP_BASE_URL', normalizedAppUrl);
+    } catch (e) {}
+  }
   var sheet = getPushTokensSheet();
   var values = sheet.getDataRange().getValues();
   var nowStr = new Date().toISOString();
@@ -283,6 +290,23 @@ function sendFcmPushToRecords(records, title, body, extraData) {
   var projectId = (sa && sa.projectId) || FIREBASE_PROJECT_ID;
   var accessToken = getFirebaseAccessToken();
   var endpoint = 'https://fcm.googleapis.com/v1/projects/' + projectId + '/messages:send';
+  var appBaseUrl = '';
+  try {
+    var storedUrl = String(PropertiesService.getScriptProperties().getProperty('APP_BASE_URL') || '').trim();
+    if (storedUrl.indexOf('https://') === 0) {
+      appBaseUrl = storedUrl.charAt(storedUrl.length - 1) === '/' ? storedUrl : (storedUrl + '/');
+    }
+  } catch (e) {}
+
+  var extraTab = String((extraData && extraData.tab) || '');
+  var extraType = String((extraData && extraData.type) || '');
+  var extraFaultId = String((extraData && extraData.faultId) || '');
+  var extraTag = String((extraData && extraData.tag) || 'bakim-takip-ariza');
+  var targetLink = appBaseUrl
+    ? (extraTab ? appBaseUrl + '?tab=' + encodeURIComponent(extraTab) : appBaseUrl)
+    : '';
+  var iconUrl = appBaseUrl ? (appBaseUrl + 'notification-icon.png?v=akg3') : 'notification-icon.png?v=akg3';
+  var badgeUrl = appBaseUrl ? (appBaseUrl + 'notification-badge.png?v=akg3') : 'notification-badge.png?v=akg3';
 
   var sent = 0;
   var failed = 0;
@@ -294,6 +318,31 @@ function sendFcmPushToRecords(records, title, body, extraData) {
     if (!tok || seenTokens[tok]) continue;
     seenTokens[tok] = true;
 
+    var webpushConfig = {
+      headers: {
+        Urgency: 'high',
+        TTL: '300'
+      },
+      notification: {
+        title: String(title || 'Arıza Bildirimi'),
+        body: String(body || ''),
+        icon: iconUrl,
+        badge: badgeUrl,
+        tag: extraTag,
+        renotify: true,
+        requireInteraction: true,
+        data: {
+          url: targetLink,
+          faultId: extraFaultId,
+          type: extraType,
+          tab: extraTab
+        }
+      }
+    };
+    if (targetLink) {
+      webpushConfig.fcm_options = { link: targetLink };
+    }
+
     var payload = {
       message: {
         token: tok,
@@ -304,10 +353,11 @@ function sendFcmPushToRecords(records, title, body, extraData) {
         data: {
           title: String(title || 'Arıza Bildirimi'),
           body: String(body || ''),
-          faultId: String((extraData && extraData.faultId) || ''),
-          tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
-          type: String((extraData && extraData.type) || ''),
-          tab: String((extraData && extraData.tab) || '')
+          faultId: extraFaultId,
+          tag: extraTag,
+          type: extraType,
+          tab: extraTab,
+          url: targetLink
         },
         android: {
           priority: 'HIGH',
@@ -315,21 +365,7 @@ function sendFcmPushToRecords(records, title, body, extraData) {
             sound: 'default'
           }
         },
-        webpush: {
-          headers: {
-            Urgency: 'high',
-            TTL: '300'
-          },
-          notification: {
-            title: String(title || 'Arıza Bildirimi'),
-            body: String(body || ''),
-            icon: 'notification-icon.png?v=akg3',
-            badge: 'notification-badge.png?v=akg3',
-            tag: String((extraData && extraData.tag) || 'bakim-takip-ariza'),
-            renotify: true,
-            requireInteraction: true
-          }
-        }
+        webpush: webpushConfig
       }
     };
 

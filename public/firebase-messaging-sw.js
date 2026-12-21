@@ -1,5 +1,146 @@
 /* eslint-disable no-undef */
 /* Firebase Cloud Messaging Background Push Service Worker (Bakim Takip) */
+
+self.addEventListener('install', function () {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', function (event) {
+  event.waitUntil(self.clients.claim());
+});
+
+function resolveAppBaseScope() {
+  var raw = (self.registration && self.registration.scope) || self.location.origin + '/';
+  var cleaned = raw.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
+  return cleaned.charAt(cleaned.length - 1) === '/' ? cleaned : cleaned + '/';
+}
+
+function extractNotificationMeta(notification) {
+  var notifData = (notification && notification.data) || {};
+  var fcmMsg = notifData.FCM_MSG || {};
+  var fcmData = fcmMsg.data || {};
+  var fcmOptions = fcmMsg.fcmOptions || {};
+  var fcmNotif = fcmMsg.notification || {};
+
+  var targetTab = notifData.tab || fcmData.tab || '';
+  if (!targetTab && (notifData.type === 'team_chat' || fcmData.type === 'team_chat')) {
+    targetTab = 'chat';
+  }
+  var faultId = notifData.faultId || fcmData.faultId || '';
+  var rawUrl =
+    notifData.url ||
+    fcmData.url ||
+    fcmOptions.link ||
+    fcmNotif.click_action ||
+    '';
+
+  return {
+    tab: targetTab,
+    faultId: faultId,
+    rawUrl: rawUrl,
+  };
+}
+
+function resolveTargetUrl(baseScope, meta) {
+  var fallback = meta.tab
+    ? baseScope + '?tab=' + encodeURIComponent(meta.tab)
+    : baseScope;
+  if (!meta.rawUrl) return fallback;
+  try {
+    var parsed = new URL(meta.rawUrl, baseScope);
+    if (parsed.origin === self.location.origin) {
+      if (meta.tab && !parsed.searchParams.get('tab')) {
+        parsed.searchParams.set('tab', meta.tab);
+      }
+      return parsed.href;
+    }
+  } catch (e) {
+    // Fall back to baseScope if rawUrl cannot be parsed
+  }
+  return fallback;
+}
+
+// Register notificationclick BEFORE loading Firebase Messaging SDK so Android Chrome
+// always runs our click handler without Firebase compat SDK dropping or racing it.
+self.addEventListener('notificationclick', function (event) {
+  if (typeof event.stopImmediatePropagation === 'function') {
+    event.stopImmediatePropagation();
+  }
+  event.notification.close();
+
+  var baseScope = resolveAppBaseScope();
+  var baseScopeNoSlash = baseScope.replace(/\/+$/, '');
+  var meta = extractNotificationMeta(event.notification);
+  var targetUrl = resolveTargetUrl(baseScope, meta);
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(function (windowClients) {
+        var matchedClient = null;
+        for (var i = 0; i < windowClients.length; i++) {
+          var client = windowClients[i];
+          if (!client || !client.url) continue;
+          var matchesBase =
+            client.url.indexOf(baseScope) === 0 ||
+            client.url === baseScopeNoSlash ||
+            client.url.indexOf(baseScopeNoSlash + '?') === 0 ||
+            client.url.indexOf(baseScopeNoSlash + '#') === 0;
+          if (matchesBase) {
+            matchedClient = client;
+            if (client.focused || client.visibilityState === 'visible') {
+              break;
+            }
+          }
+        }
+
+        if (!matchedClient) {
+          for (var j = 0; j < windowClients.length; j++) {
+            var anyClient = windowClients[j];
+            if (anyClient && anyClient.url && anyClient.url.indexOf(self.location.origin) === 0) {
+              matchedClient = anyClient;
+              break;
+            }
+          }
+        }
+
+        if (matchedClient) {
+          if (typeof matchedClient.postMessage === 'function') {
+            try {
+              matchedClient.postMessage({
+                type: 'OPEN_TAB',
+                tab: meta.tab || 'faults',
+                faultId: meta.faultId || '',
+              });
+            } catch (e) {
+              // Ignore postMessage failure
+            }
+          }
+
+          if (typeof matchedClient.focus === 'function') {
+            return matchedClient.focus().catch(function () {
+              if (self.clients.openWindow) {
+                return self.clients.openWindow(targetUrl);
+              }
+              return undefined;
+            });
+          }
+        }
+
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
+      .catch(function () {
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      }),
+  );
+});
+
 importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-messaging-compat.js');
 
@@ -30,11 +171,15 @@ messaging.onBackgroundMessage(function (payload) {
   var tag = data.tag || (isTeamChat ? 'ekip-sohbeti-' + Date.now() : data.faultId || 'bakim-takip-ariza');
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)
-  var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
+  var baseScope = resolveAppBaseScope();
   var iconUrl = baseScope + 'notification-icon.png?v=akg3';
   var badgeUrl = baseScope + 'notification-badge.png?v=akg3';
 
-  var targetUrl = data.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);
+  var targetUrl = resolveTargetUrl(baseScope, {
+    tab: targetTab,
+    faultId: data.faultId || '',
+    rawUrl: data.url || '',
+  });
 
   return self.registration.showNotification(title, {
     body: body,
@@ -51,30 +196,4 @@ messaging.onBackgroundMessage(function (payload) {
       type: data.type || '',
     },
   });
-});
-
-self.addEventListener('notificationclick', function (event) {
-  event.notification.close();
-  var baseScope = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
-  var notifData = (event.notification && event.notification.data) || {};
-  var targetTab = notifData.tab || '';
-  var targetUrl = notifData.url || (targetTab ? baseScope + '?tab=' + encodeURIComponent(targetTab) : baseScope);
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (windowClients) {
-      for (var i = 0; i < windowClients.length; i++) {
-        var client = windowClients[i];
-        if (client.url && client.url.indexOf(baseScope) === 0 && 'focus' in client) {
-          if (targetTab && typeof client.postMessage === 'function') {
-            client.postMessage({ type: 'OPEN_TAB', tab: targetTab });
-          }
-          return client.focus();
-        }
-      }
-      if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
-      }
-      return undefined;
-    })
-  );
 });

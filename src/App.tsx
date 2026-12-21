@@ -775,7 +775,11 @@ export default function App() {
         (typeof document.hasFocus === 'function' && !document.hasFocus());
       if (windowUnfocused) {
         const msg = formatNewFaultPushMessage(relevant);
-        void showLocalFaultNotification(msg.title, msg.body, `ariza-${relevant.id}`);
+        void showLocalFaultNotification(msg.title, msg.body, `ariza-${relevant.id}`, {
+          tab: 'faults',
+          faultId: relevant.id,
+          type: 'new_fault',
+        });
       }
     }
   }, [faults, currentOperator, isAdmin, pushSettings.enabled, sheetsWebhookUrl]);
@@ -807,13 +811,17 @@ export default function App() {
     sheetsWebhookUrl,
   ]);
 
-  // Listen for Service Worker notification click deep-links (e.g., tapping "Ekip Sohbeti" push)
+  // Listen for Service Worker notification click deep-links (e.g., tapping "Ekip Sohbeti" or fault push)
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const handleSwMessage = (event: MessageEvent) => {
       const payload = event.data as { type?: string; tab?: string } | null;
-      if (payload?.type === 'OPEN_TAB' && payload.tab === 'chat') {
-        setActiveTab('chat');
+      if (payload?.type === 'OPEN_TAB') {
+        if (payload.tab === 'chat') {
+          setActiveTab('chat');
+        } else if (payload.tab === 'faults') {
+          setActiveTab('faults');
+        }
       }
     };
     navigator.serviceWorker.addEventListener('message', handleSwMessage);
@@ -856,6 +864,7 @@ export default function App() {
           'Sistem Mesajı',
           'Sistem mesajı geldi.',
           `ekip-sohbeti-${latest.id}`,
+          { tab: 'chat', type: 'team_chat' },
         );
       }
     }
@@ -884,6 +893,7 @@ export default function App() {
             title || 'Sistem Mesajı',
             body || 'Sistem mesajı geldi.',
             tag || `ekip-sohbeti-${Date.now()}`,
+            { tab: 'chat', type: 'team_chat' },
           );
         }
         return;
@@ -896,6 +906,7 @@ export default function App() {
           title || 'Arıza Bildirimi',
           body || 'Arıza geldi.',
           tag || (faultId ? `ariza-${faultId}` : `bakim-takip-${Date.now()}`),
+          { tab: tab || 'faults', faultId, type },
         );
       }
     }).then((unsub) => {
@@ -974,6 +985,7 @@ export default function App() {
             'Vardiya Sonu Uyarısı',
             'Vardiya sonu raporu çıkartılacak — 2 dk içinde vardiyanızı devredin.',
             `vardiya-sonu-${warnMs}`,
+            { tab: 'faults', type: 'shift_warning' },
           );
         }
       }

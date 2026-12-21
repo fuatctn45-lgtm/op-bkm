@@ -27,13 +27,15 @@ import {
   formatIsoToTrDate,
   formatWeekdayRangeTr,
   formatWeekRangeTr,
+  getAllScheduledOvertimeEntries,
   getDateIsoForWeekDay,
+  getScheduleDayCodeForIso,
   getWeeklyPlanOrEmpty,
   getWeekMondayIso,
   isValidEmailAddress,
+  parseLocalIsoDate,
   rotateShiftSlot,
   SCHEDULE_DAY_MAP,
-  SCHEDULE_DAYS,
   SHIFT_SLOT_META,
   sortOvertimeEntries,
   toLocalIsoDate,
@@ -43,7 +45,6 @@ import type { PlantShiftId } from '../../lib/shiftWorkload';
 import type {
   Discipline,
   MaintenanceOperator,
-  ScheduleDayCode,
   ShiftScheduleConfig,
   ShiftSlotCode,
   WeekendOvertimeEntry,
@@ -141,15 +142,20 @@ export function AdminShiftSchedulePanel({
     null,
   );
 
-  // Overtime form controls (inline inside the same week form)
+  // Overtime form controls — free date picker + quick buttons for this & next weekend
+  const thisWeekSatIso = useMemo(() => getDateIsoForWeekDay(thisWeekIso, 'sat'), [thisWeekIso]);
+  const thisWeekSunIso = useMemo(() => getDateIsoForWeekDay(thisWeekIso, 'sun'), [thisWeekIso]);
+  const nextWeekSatIso = useMemo(() => getDateIsoForWeekDay(nextWeekIso, 'sat'), [nextWeekIso]);
+  const nextWeekSunIso = useMemo(() => getDateIsoForWeekDay(nextWeekIso, 'sun'), [nextWeekIso]);
+
   const [otOperatorId, setOtOperatorId] = useState('');
-  const [otDay, setOtDay] = useState<ScheduleDayCode>('sat');
+  const [otDateIso, setOtDateIso] = useState<string>(() => getDateIsoForWeekDay(getWeekMondayIso(new Date(), 0), 'sat'));
   const [otShift, setOtShift] = useState<PlantShiftId>('v2');
   const [otNote, setOtNote] = useState('');
-  const [showWeekdayOtDays, setShowWeekdayOtDays] = useState(false);
 
   // Report & Email controls
   const [reportScope, setReportScope] = useState<ScheduleReportScope>('this_week');
+  const [includeCurrentWeekendInNextWeek, setIncludeCurrentWeekendInNextWeek] = useState(true);
   const [showReportPreview, setShowReportPreview] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
   const [emailInput, setEmailInput] = useState(config.lastUsedEmail || '');
@@ -223,9 +229,9 @@ export function AdminShiftSchedulePanel({
     return { v1, v2, v3, off, unassigned, overtimeCount: activePlan.overtime.length };
   }, [fieldOperators, activePlan]);
 
-  const sortedActiveOvertime = useMemo(
-    () => sortOvertimeEntries(activePlan.overtime),
-    [activePlan.overtime],
+  const allScheduledOvertime = useMemo(
+    () => getAllScheduledOvertimeEntries(draftConfig, thisWeekIso),
+    [draftConfig, thisWeekIso],
   );
 
   const builtReport = useMemo(
@@ -234,27 +240,42 @@ export function AdminShiftSchedulePanel({
         config: draftConfig,
         operators,
         scope: reportScope,
+        includeCurrentWeekendOvertime: includeCurrentWeekendInNextWeek,
         now,
         preparedBy: formatShortOperatorName(currentAdmin.name),
       }),
-    [draftConfig, operators, reportScope, now, currentAdmin.name],
+    [
+      draftConfig,
+      operators,
+      reportScope,
+      includeCurrentWeekendInNextWeek,
+      now,
+      currentAdmin.name,
+    ],
   );
 
-  const updateActiveWeekPlan = (updater: (prev: WeeklyShiftPlan) => WeeklyShiftPlan) => {
+  const updateWeekPlanByIso = (
+    targetWeekIso: string,
+    updater: (prev: WeeklyShiftPlan) => WeeklyShiftPlan,
+  ) => {
     setDraftConfig((prev) => {
-      const current = getWeeklyPlanOrEmpty(prev, activeWeekIso);
+      const current = getWeeklyPlanOrEmpty(prev, targetWeekIso);
       const updated = updater(current);
       return {
         ...prev,
         weeks: {
           ...prev.weeks,
-          [activeWeekIso]: updated,
+          [targetWeekIso]: updated,
         },
         updatedBy: currentAdmin.name,
       };
     });
     setIsDirty(true);
     setFeedback(null);
+  };
+
+  const updateActiveWeekPlan = (updater: (prev: WeeklyShiftPlan) => WeeklyShiftPlan) => {
+    updateWeekPlanByIso(activeWeekIso, updater);
   };
 
   const handleAssignSlot = (operatorId: string, slot: ShiftSlotCode) => {
@@ -301,20 +322,26 @@ export function AdminShiftSchedulePanel({
       setFeedback({ kind: 'error', text: 'Mesai eklemek için bir operatör seçin.' });
       return;
     }
-    const dateIso = getDateIsoForWeekDay(activeWeekIso, otDay);
-    const entryId = `${dateIso}_${otShift}_${operator.id}`;
+    const cleanDateIso = otDateIso.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDateIso)) {
+      setFeedback({ kind: 'error', text: 'Geçerli bir mesai tarihi seçin.' });
+      return;
+    }
+    const dayCode = getScheduleDayCodeForIso(cleanDateIso);
+    const targetWeekIso = getWeekMondayIso(parseLocalIsoDate(cleanDateIso), 0);
+    const entryId = `${cleanDateIso}_${otShift}_${operator.id}`;
     const newEntry: WeekendOvertimeEntry = {
       id: entryId,
       operatorId: operator.id,
       operatorName: operator.name,
       discipline: operator.discipline,
-      day: otDay,
-      dateIso,
+      day: dayCode,
+      dateIso: cleanDateIso,
       shift: otShift,
       note: otNote.trim() || undefined,
     };
 
-    updateActiveWeekPlan((plan) => {
+    updateWeekPlanByIso(targetWeekIso, (plan) => {
       const filtered = plan.overtime.filter((item) => item.id !== entryId);
       return {
         ...plan,
@@ -324,12 +351,12 @@ export function AdminShiftSchedulePanel({
     setOtNote('');
     setFeedback({
       kind: 'success',
-      text: `${formatShortOperatorName(operator.name)} · ${formatIsoToShortTrDate(dateIso)} (${SCHEDULE_DAY_MAP[otDay].label}) ${SHIFT_SLOT_META[otShift].shortLabel} mesaisi listeye eklendi.`,
+      text: `${formatShortOperatorName(operator.name)} · ${formatIsoToTrDate(cleanDateIso)} (${SCHEDULE_DAY_MAP[dayCode].label}) ${SHIFT_SLOT_META[otShift].shortLabel} mesaisi listeye eklendi.`,
     });
   };
 
-  const handleRemoveOvertime = (entryId: string) => {
-    updateActiveWeekPlan((plan) => ({
+  const handleRemoveOvertime = (targetWeekIso: string, entryId: string) => {
+    updateWeekPlanByIso(targetWeekIso, (plan) => ({
       ...plan,
       overtime: plan.overtime.filter((item) => item.id !== entryId),
     }));
@@ -475,6 +502,7 @@ export function AdminShiftSchedulePanel({
         config: nextCfg,
         operators,
         scope: reportScope,
+        includeCurrentWeekendOvertime: includeCurrentWeekendInNextWeek,
         now,
         preparedBy: formatShortOperatorName(currentAdmin.name),
       });
@@ -528,8 +556,14 @@ export function AdminShiftSchedulePanel({
     }
   };
 
-  const weekendDays = SCHEDULE_DAYS.filter((d) => d.isWeekend);
-  const weekdayDays = SCHEDULE_DAYS.filter((d) => !d.isWeekend);
+  const selectedOtDayCode = getScheduleDayCodeForIso(otDateIso);
+  const selectedOtDayLabel = SCHEDULE_DAY_MAP[selectedOtDayCode]?.label ?? '';
+  const quickWeekendButtons = [
+    { label: 'Bu Cmt', iso: thisWeekSatIso },
+    { label: 'Bu Paz', iso: thisWeekSunIso },
+    { label: 'Gelecek Cmt', iso: nextWeekSatIso },
+    { label: 'Gelecek Paz', iso: nextWeekSunIso },
+  ];
 
   return (
     <div className="space-y-4">
@@ -810,15 +844,15 @@ export function AdminShiftSchedulePanel({
             )}
           </div>
 
-          {/* PART B: WEEKEND & EXTRA OVERTIME (SAME FORM) */}
+          {/* PART B: WEEKEND & EXTRA OVERTIME (FREE DATE PICKER + BOTH WEEKENDS) */}
           <div className="border-t border-white/10 pt-5 space-y-3.5">
             <div>
               <h4 className="flex items-center gap-2 text-sm font-bold text-white">
                 <Clock className="h-4 w-4 text-amber-400" aria-hidden="true" />
-                <span>Hafta Sonu &amp; Ek Mesai Planı</span>
+                <span>Hafta Sonu &amp; Ek Mesai Planı (Serbest Tarih)</span>
               </h4>
               <p className="mt-0.5 text-[11px] text-zinc-400">
-                Aynı form üzerinden Cumartesi, Pazar veya hafta içi ek mesai günü ve vardiyasını tanımlayın.
+                Hangi hafta sekmesinde olursanız olun, bu hafta sonu, gelecek hafta sonu veya takvimden seçtiğiniz herhangi bir tarih için mesai ekleyebilirsiniz.
               </p>
             </div>
 
@@ -850,68 +884,52 @@ export function AdminShiftSchedulePanel({
                   </select>
                 </div>
 
-                {/* Day Picker (Sat & Sun prominent + optional weekdays) */}
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                      Mesai Günü
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowWeekdayOtDays((v) => !v)}
-                      className="text-[11px] font-semibold text-[#22D3EE] hover:underline"
+                {/* Free Date Picker + 4 Quick Weekend Buttons */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="ot-date-input"
+                      className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
                     >
-                      {showWeekdayOtDays ? 'Sadece Hafta Sonu' : '+ Hafta İçi Günler'}
-                    </button>
+                      Mesai Tarihi &amp; Günü
+                    </label>
+                    <span className="font-mono text-[11px] font-bold text-amber-300">
+                      {formatIsoToTrDate(otDateIso)} · {selectedOtDayLabel}
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {weekendDays.map((d) => {
-                      const iso = getDateIsoForWeekDay(activeWeekIso, d.code);
-                      const active = otDay === d.code;
+
+                  <input
+                    id="ot-date-input"
+                    type="date"
+                    value={otDateIso}
+                    onChange={(e) => {
+                      if (e.target.value) setOtDateIso(e.target.value);
+                    }}
+                    className="min-h-[42px] w-full rounded-lg border border-white/15 bg-[#14171A] px-3 font-mono text-sm text-white focus:border-[#22D3EE] focus:outline-none"
+                  />
+
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {quickWeekendButtons.map((btn) => {
+                      const active = otDateIso === btn.iso;
                       return (
                         <button
-                          key={d.code}
+                          key={btn.iso}
                           type="button"
-                          onClick={() => setOtDay(d.code)}
-                          className={`flex min-h-[42px] items-center justify-between rounded-lg border px-3 text-xs font-bold transition-colors ${
+                          onClick={() => setOtDateIso(btn.iso)}
+                          className={`flex min-h-[38px] flex-col items-center justify-center rounded-lg border px-2 py-1 text-center transition-colors ${
                             active
                               ? 'border-amber-400/75 bg-amber-500/20 text-amber-100'
                               : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25'
                           }`}
                         >
-                          <span>{d.label}</span>
-                          <span className="font-mono text-[11px] tabular-nums opacity-80">
-                            {formatIsoToShortTrDate(iso)}
+                          <span className="text-[11px] font-bold leading-tight">{btn.label}</span>
+                          <span className="font-mono text-[10px] tabular-nums leading-tight opacity-80">
+                            {formatIsoToShortTrDate(btn.iso)}
                           </span>
                         </button>
                       );
                     })}
                   </div>
-                  {showWeekdayOtDays && (
-                    <div className="mt-1.5 grid grid-cols-5 gap-1">
-                      {weekdayDays.map((d) => {
-                        const iso = getDateIsoForWeekDay(activeWeekIso, d.code);
-                        const active = otDay === d.code;
-                        return (
-                          <button
-                            key={d.code}
-                            type="button"
-                            onClick={() => setOtDay(d.code)}
-                            className={`flex min-h-[38px] flex-col items-center justify-center rounded-lg border px-1 text-[11px] font-bold transition-colors ${
-                              active
-                                ? 'border-amber-400/75 bg-amber-500/20 text-amber-100'
-                                : 'border-white/10 bg-[#14171A] text-zinc-400 hover:border-white/25 hover:text-zinc-200'
-                            }`}
-                          >
-                            <span>{d.shortLabel}</span>
-                            <span className="font-mono text-[9px] tabular-nums opacity-75">
-                              {formatIsoToShortTrDate(iso)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
               </div>
 
@@ -976,51 +994,65 @@ export function AdminShiftSchedulePanel({
               </div>
             </div>
 
-            {/* Active Week Overtime List */}
-            {sortedActiveOvertime.length === 0 ? (
+            {/* All Planned Overtime List (across both weeks & custom future dates) */}
+            {allScheduledOvertime.length === 0 ? (
               <div className="rounded-lg border border-dashed border-white/10 bg-[#0D1013] px-4 py-4 text-center text-xs text-zinc-500">
-                {activeWeekTab === 'this' ? 'Bu hafta' : 'Önümüzdeki hafta'} için henüz hafta sonu / ek mesai eklenmedi.
+                Henüz planlanmış hafta sonu / ek mesai kaydı bulunmuyor.
               </div>
             ) : (
-              <div className="divide-y divide-white/8 rounded-xl border border-amber-400/20 bg-[#0D1013] overflow-hidden">
-                {sortedActiveOvertime.map((entry) => {
-                  const dayMeta = SCHEDULE_DAY_MAP[entry.day];
-                  const shiftMeta = SHIFT_SLOT_META[entry.shift];
-                  return (
-                    <div
-                      key={entry.id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold tabular-nums text-amber-300">
-                            {formatIsoToTrDate(entry.dateIso)} · {dayMeta?.label || entry.day}
-                          </span>
-                          <span className="font-mono text-[11px] font-semibold text-[#22D3EE]">
-                            {shiftMeta.shortLabel} ({shiftMeta.hours})
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-bold text-white">
-                            {formatShortOperatorName(entry.operatorName)}
-                          </span>
-                          <span className="text-zinc-400">({entry.discipline})</span>
-                          {entry.note && (
-                            <span className="text-zinc-400">· {entry.note}</span>
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveOvertime(entry.id)}
-                        aria-label={`${entry.operatorName} mesai kaydını kaldır`}
-                        className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-300"
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Planlı Mesai Listesi ({allScheduledOvertime.length} kayıt)
+                </div>
+                <div className="divide-y divide-white/8 rounded-xl border border-amber-400/20 bg-[#0D1013] overflow-hidden">
+                  {allScheduledOvertime.map(({ weekStartIso, entry }) => {
+                    const dayMeta = SCHEDULE_DAY_MAP[entry.day];
+                    const shiftMeta = SHIFT_SLOT_META[entry.shift];
+                    const weekBadge =
+                      weekStartIso === thisWeekIso
+                        ? 'Bu Hafta'
+                        : weekStartIso === nextWeekIso
+                          ? 'Önümüzdeki Hafta'
+                          : formatIsoToShortTrDate(weekStartIso);
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5"
                       >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  );
-                })}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold tabular-nums text-amber-300">
+                              {formatIsoToTrDate(entry.dateIso)} · {dayMeta?.label || entry.day}
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-[#22D3EE]">
+                              {shiftMeta.shortLabel} ({shiftMeta.hours})
+                            </span>
+                            <span className="rounded bg-white/8 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-300">
+                              {weekBadge}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-bold text-white">
+                              {formatShortOperatorName(entry.operatorName)}
+                            </span>
+                            <span className="text-zinc-400">({entry.discipline})</span>
+                            {entry.note && (
+                              <span className="text-zinc-400">· {entry.note}</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveOvertime(weekStartIso, entry.id)}
+                          aria-label={`${entry.operatorName} mesai kaydını kaldır`}
+                          className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-300"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -1127,6 +1159,21 @@ export function AdminShiftSchedulePanel({
               );
             })}
           </div>
+
+          {reportScope === 'next_week' && (
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+              <input
+                type="checkbox"
+                checked={includeCurrentWeekendInNextWeek}
+                onChange={(e) => setIncludeCurrentWeekendInNextWeek(e.target.checked)}
+                className="h-4 w-4 accent-amber-400"
+              />
+              <span>
+                Bu hafta sonu mesaisini de ({formatIsoToShortTrDate(thisWeekSatIso)} Cmt /{' '}
+                {formatIsoToShortTrDate(thisWeekSunIso)} Paz) bu rapora dahil et
+              </span>
+            </label>
+          )}
 
           {/* Print / Copy / Preview Actions */}
           <div className="flex flex-wrap items-center gap-2">

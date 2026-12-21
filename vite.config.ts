@@ -68,10 +68,12 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['sw-notification-click.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: [
             '**/assets/aistudio/**',
             '**/firebase-messaging-sw.js',
+            '**/sw-notification-click.js',
             '**/version.json',
           ],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
