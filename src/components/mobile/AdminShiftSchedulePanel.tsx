@@ -155,6 +155,10 @@ export function AdminShiftSchedulePanel({
   const [emailInput, setEmailInput] = useState(config.lastUsedEmail || '');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [savingEmail, setSavingEmail] = useState(false);
+  const [mailFeedback, setMailFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Sync incoming Firestore config when user does not have unsaved local edits
   useEffect(() => {
@@ -378,25 +382,25 @@ export function AdminShiftSchedulePanel({
   const handleSaveEmailOnly = async () => {
     const emails = parseEmailList(emailInput);
     if (emails.length === 0 || !emails.every(isValidEmailAddress)) {
-      setFeedback({
+      setMailFeedback({
         kind: 'error',
         text: 'Geçerli bir e-posta adresi yazın (ör. ad.soyad@firma.com).',
       });
       return;
     }
     setSavingEmail(true);
-    setFeedback(null);
+    setMailFeedback(null);
     try {
       const nextCfg = mergeSavedEmails(draftConfig, emails);
       await onSaveConfig(nextCfg);
       setDraftConfig(nextCfg);
       setIsDirty(false);
-      setFeedback({
+      setMailFeedback({
         kind: 'success',
         text: `${emails.join(', ')} sisteme kaydedildi.`,
       });
     } catch (err) {
-      setFeedback({
+      setMailFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : 'E-posta adresi kaydedilemedi.',
       });
@@ -421,7 +425,7 @@ export function AdminShiftSchedulePanel({
       await onSaveConfig(nextCfg);
       setIsDirty(false);
     } catch (err) {
-      setFeedback({
+      setMailFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Kayıtlı e-posta silinemedi.',
       });
@@ -444,14 +448,14 @@ export function AdminShiftSchedulePanel({
   const handleSendReportEmail = async () => {
     const emails = parseEmailList(emailInput);
     if (emails.length === 0 || !emails.every(isValidEmailAddress)) {
-      setFeedback({
+      setMailFeedback({
         kind: 'error',
         text: 'Geçerli bir alıcı e-posta adresi girin (birden fazla için virgülle ayırın).',
       });
       return;
     }
     if (!sheetsWebhookUrl) {
-      setFeedback({
+      setMailFeedback({
         kind: 'error',
         text: 'Mail göndermek için önce "Mesaj & Sheets" sekmesinden Apps Script bağlantısını kurun.',
       });
@@ -459,7 +463,7 @@ export function AdminShiftSchedulePanel({
     }
 
     setSendingEmail(true);
-    setFeedback(null);
+    setMailFeedback(null);
     try {
       // Save entered email(s) + any pending schedule edits to Firestore first
       const nextCfg = mergeSavedEmails(draftConfig, emails);
@@ -483,21 +487,25 @@ export function AdminShiftSchedulePanel({
       });
 
       if (!res.ok) {
-        setFeedback({
+        setMailFeedback({
           kind: 'error',
           text:
             res.error ||
-            'Mail gönderilemedi. Apps Script kodunu güncelleyip yeniden dağıtmayı kontrol edin.',
+            'Mail gönderilemedi. Apps Script kodunu güncelleyip yeni sürüm olarak dağıttığınızdan emin olun.',
         });
         return;
       }
 
-      setFeedback({
+      const quotaText =
+        typeof res.remainingDailyQuota === 'number'
+          ? ` (Kalan günlük Gmail kotası: ${res.remainingDailyQuota})`
+          : '';
+      setMailFeedback({
         kind: 'success',
-        text: `Vardiya raporu ${emails.join(', ')} adresine gönderildi ve mail sisteme kaydedildi.`,
+        text: `Vardiya raporu ${emails.join(', ')} adresine gönderildi${quotaText}. Gelen kutusunda görünmüyorsa Spam / Tanıtımlar klasörünü kontrol edin.`,
       });
     } catch (err) {
-      setFeedback({
+      setMailFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Mail gönderimi sırasında hata oluştu.',
       });
@@ -1342,6 +1350,50 @@ export function AdminShiftSchedulePanel({
             <p className="text-[11px] text-zinc-500">
               Gönderdiğiniz e-posta adresi sisteme otomatik kaydedilir; sonraki raporlarda tek dokunuşla seçebilirsiniz.
             </p>
+
+            {/* Inline Email Status / Error Box (always visible right under Send button) */}
+            {mailFeedback && (
+              <div
+                role="status"
+                className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs ${
+                  mailFeedback.kind === 'success'
+                    ? 'border-emerald-500/40 bg-emerald-950/45 text-emerald-200'
+                    : 'border-red-500/45 bg-red-950/45 text-red-200'
+                }`}
+              >
+                {mailFeedback.kind === 'success' ? (
+                  <CheckCircle2
+                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertTriangle
+                    className="mt-0.5 h-4 w-4 shrink-0 text-red-400"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="flex-1 space-y-1.5">
+                  <div>{mailFeedback.text}</div>
+                  {mailFeedback.kind === 'error' && onOpenSheetsSetup && (
+                    <button
+                      type="button"
+                      onClick={onOpenSheetsSetup}
+                      className="inline-flex min-h-[30px] items-center rounded-md border border-red-400/40 bg-red-500/15 px-2.5 text-[11px] font-bold text-red-100 hover:bg-red-500/25"
+                    >
+                      Mesaj &amp; Sheets Ayarlarına Git →
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMailFeedback(null)}
+                  aria-label="Mail bildirimini kapat"
+                  className="text-zinc-400 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Saved Emails List */}
             {draftConfig.savedEmails.length > 0 && (

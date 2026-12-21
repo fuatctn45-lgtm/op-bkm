@@ -1159,6 +1159,16 @@ function doGet(e) {
     var pushConfigured = Boolean(getServiceAccountConfig());
     var tokensCount = readAllTokenRecords().length;
     var bridgeSecretConfigured = Boolean(getBridgeSecret_());
+    var mailAuthorized = false;
+    var mailQuota = null;
+    var mailError = null;
+    try {
+      mailQuota = MailApp.getRemainingDailyQuota();
+      mailAuthorized = true;
+    } catch (mErr) {
+      mailAuthorized = false;
+      mailError = String(mErr);
+    }
     return ContentService.createTextOutput(
       JSON.stringify({
         ok: true,
@@ -1166,6 +1176,10 @@ function doGet(e) {
         nextRow: findNextEmptyRow(sheet),
         pushConfigured: pushConfigured,
         tokensCount: tokensCount,
+        mailSupported: true,
+        mailAuthorized: mailAuthorized,
+        mailQuota: mailQuota,
+        mailError: mailError,
         bridgeSecretConfigured: bridgeSecretConfigured,
         securityWarning: bridgeSecretConfigured
           ? null
@@ -1297,6 +1311,22 @@ function doPost(e) {
           JSON.stringify({ ok: false, error: 'Geçerli bir alıcı e-posta adresi girilmedi.' })
         ).setMimeType(ContentService.MimeType.JSON);
       }
+      var quotaBefore = 0;
+      try {
+        quotaBefore = MailApp.getRemainingDailyQuota();
+      } catch (qErr) {
+        return ContentService.createTextOutput(
+          JSON.stringify({
+            ok: false,
+            error: 'Apps Script e-posta (MailApp) izni eksik: ' + String(qErr) + ' — Editörde yetkilendirVeKontrolEt çalıştırıp Yeni Sürüm dağıtın.'
+          })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      if (quotaBefore <= 0) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: false, error: 'Günlük Google Apps Script e-posta kotası (100/gün) doldu.' })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
       var subject = String(data.subject || 'Bakım Vardiya ve Mesai Planı').trim().slice(0, 200);
       var plainBody = String(data.body || '').slice(0, 40000);
       var htmlBody = String(data.htmlBody || '').slice(0, 120000);
@@ -1309,7 +1339,16 @@ function doPost(e) {
       if (htmlBody) {
         mailOptions.htmlBody = htmlBody;
       }
-      MailApp.sendEmail(mailOptions);
+      try {
+        MailApp.sendEmail(mailOptions);
+      } catch (mailErr) {
+        return ContentService.createTextOutput(
+          JSON.stringify({
+            ok: false,
+            error: 'Google MailApp gönderim hatası: ' + String(mailErr)
+          })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
       return ContentService.createTextOutput(
         JSON.stringify({
           ok: true,
@@ -1819,7 +1858,7 @@ export async function sendShiftScheduleEmailViaWebhook(
         return {
           ok: false,
           error:
-            'Apps Script kodunuz eski sürümde. E-posta göndermek için Mesaj & Sheets sekmesindeki güncel Apps Script kodunu kopyalayıp yeni sürüm olarak dağıtın.',
+            'Bağlı Apps Script adresi hâlâ eski sürümde çalışıyor (mail komutu tanınmadı). Apps Script’te Dağıt → Dağıtımları yönet → Düzenle (kalem) → Sürüm: "Yeni sürüm" → Dağıt yapın; "Yeni dağıtım" açtıysanız oluşan yeni /exec adresini Mesaj & Sheets sekmesine yapıştırın.',
         };
       }
       return {
@@ -1828,10 +1867,12 @@ export async function sendShiftScheduleEmailViaWebhook(
         remainingDailyQuota: json.remainingDailyQuota,
       };
     } catch {
+      const looksLikeHtml = /<html|<!doctype/i.test(text);
       return {
         ok: false,
-        error:
-          'Apps Script geçerli yanıt vermedi. Yeni dağıtım sırasında e-posta (MailApp) iznini onayladığınızdan emin olun.',
+        error: looksLikeHtml
+          ? 'Apps Script JSON yerine HTML sayfası döndürdü (yetki veya dağıtım sorunu). Dağıtım ayarında "Erişim sahibi: Herkes" seçilip yeni sürüm olarak dağıtıldığından ve yetkilendirVeKontrolEt ile mail izni onaylandığından emin olun.'
+          : 'Apps Script geçerli yanıt vermedi. Yeni sürüm dağıtımında e-posta (MailApp) iznini onayladığınızdan emin olun.',
       };
     }
   } catch {
