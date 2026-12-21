@@ -231,38 +231,55 @@ function parseIsoMs(raw: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+function overlapMinutes(
+  segStartMs: number,
+  segEndMs: number,
+  winStartMs: number,
+  winEndMs: number,
+): number {
+  const start = Math.max(segStartMs, winStartMs);
+  const end = Math.min(segEndMs, winEndMs);
+  if (end <= start) return 0;
+  return Math.max(0, Math.round((end - start) / 60000));
+}
+
 function computeLiveFaultMinutes(
   fault: FaultRecord,
   operatorName: string,
   role: 'Ana Operatör' | 'Yardımcı',
   nowMs: number,
+  windowStartMs: number,
+  windowEndMs: number,
 ): number {
-  if (fault.status === 'Duraklatıldı' && fault.breakPausedAt) {
-    const baseStart =
-      role === 'Ana Operatör'
-        ? fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null
-        : parseIsoMs(
-            Object.entries(fault.helperJoinedAt).find(([k]) =>
-              sameOperatorName(k, operatorName),
-            )?.[1],
-          );
-    if (!baseStart) return 0;
-    const endMs = Math.min(nowMs, fault.breakPausedAt.getTime());
-    return Math.max(0, Math.round((endMs - baseStart) / 60000));
+  // When paused for tea/meal break, pauseFaultForBreak already persisted all pre-break work
+  // into fault.interventions (pendingPerformanceLog: true) and cleared activeStartedAt.
+  // Break time itself is never work time, so live work minutes must be 0.
+  if (fault.status === 'Duraklatıldı') {
+    return 0;
   }
 
+  let startMs: number | null = null;
   if (role === 'Ana Operatör') {
-    const startMs = fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null;
-    if (!startMs) return 0;
-    return Math.max(1, Math.round((nowMs - startMs) / 60000));
+    startMs = fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null;
+  } else {
+    const joinedIso = Object.entries(fault.helperJoinedAt).find(([k]) =>
+      sameOperatorName(k, operatorName),
+    )?.[1];
+    startMs = parseIsoMs(joinedIso) ?? fault.activeStartedAt?.getTime() ?? null;
   }
 
-  const joinedIso = Object.entries(fault.helperJoinedAt).find(([k]) =>
-    sameOperatorName(k, operatorName),
-  )?.[1];
-  const joinedMs = parseIsoMs(joinedIso) ?? fault.activeStartedAt?.getTime() ?? null;
-  if (!joinedMs) return 0;
-  return Math.max(1, Math.round((nowMs - joinedMs) / 60000));
+  if (!startMs) return 0;
+
+  // If a job has been left abandoned open for > 12h before this shift even began,
+  // do not inflate the current shift's work minutes with stale forgotten time.
+  if (startMs < windowStartMs - 12 * 60 * 60 * 1000) {
+    return 0;
+  }
+
+  const clampedStart = Math.max(startMs, windowStartMs);
+  const clampedEnd = Math.min(nowMs, windowEndMs);
+  if (clampedEnd <= clampedStart) return 0;
+  return Math.max(1, Math.round((clampedEnd - clampedStart) / 60000));
 }
 
 export function buildShiftWorkloadReport(input: {
@@ -330,7 +347,14 @@ export function buildShiftWorkloadReport(input: {
           status: fault.status,
           isOnBreak: fault.status === 'Duraklatıldı',
           breakReason: fault.breakReason,
-          liveMinutes: computeLiveFaultMinutes(fault, op.name, 'Ana Operatör', nowMs),
+          liveMinutes: computeLiveFaultMinutes(
+            fault,
+            op.name,
+            'Ana Operatör',
+            nowMs,
+            defaultWindowStartMs,
+            shiftEndMs,
+          ),
           isMarkedOvertime: Boolean(ot),
           overtimeEntry: ot,
         });
@@ -348,7 +372,14 @@ export function buildShiftWorkloadReport(input: {
           status: fault.status,
           isOnBreak: fault.status === 'Duraklatıldı',
           breakReason: fault.breakReason,
-          liveMinutes: computeLiveFaultMinutes(fault, op.name, 'Yardımcı', nowMs),
+          liveMinutes: computeLiveFaultMinutes(
+            fault,
+            op.name,
+            'Yardımcı',
+            nowMs,
+            defaultWindowStartMs,
+            shiftEndMs,
+          ),
           isMarkedOvertime: Boolean(ot),
           overtimeEntry: ot,
         });
@@ -378,21 +409,28 @@ export function buildShiftWorkloadReport(input: {
     // 1. Completed performance logs inside target shift window (+ multi-shift lookback check)
     for (const log of input.performanceLogs) {
       if (!sameOperatorName(log.operator, op.name)) continue;
+      // Exclude Tea/Meal break logs (role === 'Mola') — break duration is NOT work time
+      if (log.role === 'Mola') continue;
       const logDate = log.createdAt;
       const logMs = logDate?.getTime() ?? 0;
       if (!logDate || logMs <= 0) continue;
 
+      const rawMins = Math.max(0, Math.round(log.minutes || 0));
+
       // Multi-shift overtime check: worked a DIFFERENT shift ID within previous 18 hours
       if (logMs >= multiShiftLookbackStartMs && logMs < shiftStartMs) {
         const prevShiftId = getShiftIdForDate(logDate);
-        if (prevShiftId !== shift.id && (log.minutes || 0) > 0) {
+        if (prevShiftId !== shift.id && rawMins > 0) {
           workedOtherShiftRecently = true;
         }
       }
 
       if (logMs < opWindowStartMs || logMs >= shiftEndMs) continue;
 
-      const mins = Math.max(0, Math.round(log.minutes || 0));
+      // Clamp log duration to this shift's time window so jobs started in earlier shifts/days
+      // only credit the minutes actually worked inside this shift.
+      const segStartMs = logMs - rawMins * 60000;
+      const mins = rawMins > 0 ? overlapMinutes(segStartMs, logMs, opWindowStartMs, shiftEndMs) : 0;
       completedMinutes += mins;
 
       if (isClosureAction(log.action)) {
@@ -412,23 +450,39 @@ export function buildShiftWorkloadReport(input: {
         const endMs = parseIsoMs(entry.endedAt) ?? parseIsoMs(entry.startedAt) ?? 0;
         if (endMs <= 0) continue;
 
+        const rawMins = Math.max(0, Math.round(entry.minutes || 0));
+
         if (endMs >= multiShiftLookbackStartMs && endMs < shiftStartMs) {
           const prevShiftId = getShiftIdForDate(new Date(endMs));
-          if (prevShiftId !== shift.id && (entry.minutes || 0) > 0) {
+          if (prevShiftId !== shift.id && rawMins > 0) {
             workedOtherShiftRecently = true;
           }
         }
 
         if (endMs < opWindowStartMs || endMs >= shiftEndMs) continue;
 
-        const mins = Math.max(0, Math.round(entry.minutes || 0));
+        const startMs = parseIsoMs(entry.startedAt) ?? endMs - rawMins * 60000;
+        const mins = rawMins > 0 ? overlapMinutes(startMs, endMs, opWindowStartMs, shiftEndMs) : 0;
         completedMinutes += mins;
         const label = classifyMovementAction(entry.action);
         movementCountMap.set(label, (movementCountMap.get(label) ?? 0) + 1);
       }
     }
 
-    const activeJob = activeJobByOpId.get(op.id) ?? null;
+    const rawActiveJob = activeJobByOpId.get(op.id) ?? null;
+    const activeJob: ActiveOperatorJobInfo | null = rawActiveJob
+      ? {
+          ...rawActiveJob,
+          liveMinutes: computeLiveFaultMinutes(
+            rawActiveJob.fault,
+            op.name,
+            rawActiveJob.role,
+            nowMs,
+            opWindowStartMs,
+            shiftEndMs,
+          ),
+        }
+      : null;
 
     // Detect if this operator's currently-open job was started during a past shift and left unclosed
     let forgottenOpenMachine: string | null = null;

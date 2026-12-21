@@ -989,8 +989,16 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     };
   }
 
+  function overlapShiftMins_(segStart, segEnd, winStart, winEnd) {
+    var s = Math.max(segStart, winStart);
+    var e = Math.min(segEnd, winEnd);
+    if (e <= s) return 0;
+    return Math.max(0, Math.round((e - s) / 60000));
+  }
+
   for (var li = 0; li < logDocs.length; li++) {
     var lf = logDocs[li].fields || {};
+    if (normTr(readFsStr(lf, ['role'])) === 'MOLA') continue;
     var logMs = readFsTsMs_(lf.createdAt);
     if (!logMs) continue;
     var lOp = readFsStr(lf, ['operator']);
@@ -999,16 +1007,18 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     if (!opSummary[lKey]) {
       opSummary[lKey] = { id: '', name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
     }
-    var mins = Math.max(0, Math.round(readFsNum_(lf.minutes)));
+    var rawMins = Math.max(0, Math.round(readFsNum_(lf.minutes)));
 
     // Auto multi-shift overtime detection (e.g. daytime operator called in for night breakdown)
-    if (logMs >= multiShiftLookbackStartMs && logMs < endedShiftStartMs && mins > 0) {
+    if (logMs >= multiShiftLookbackStartMs && logMs < endedShiftStartMs && rawMins > 0) {
       if (getTrShiftIdFromMs_(logMs) !== endedShiftId) {
         opSummary[lKey].workedOtherShiftRecently = true;
       }
     }
 
     if (logMs < endedShiftStartMs || logMs > now.getTime()) continue;
+    var segStartMs = logMs - rawMins * 60000;
+    var mins = rawMins > 0 ? overlapShiftMins_(segStartMs, logMs, endedShiftStartMs, endedShiftEndMs) : 0;
     var act = readFsStr(lf, ['action']);
     var mac = readFsStr(lf, ['machine']);
     opSummary[lKey].minutes += mins;
@@ -1036,13 +1046,15 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       if (!opSummary[iKey]) {
         opSummary[iKey] = { id: '', name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
       }
-      var iMins = Math.max(0, Math.round(readFsNum_(im.minutes)));
-      if (endMs >= multiShiftLookbackStartMs && endMs < endedShiftStartMs && iMins > 0) {
+      var iRawMins = Math.max(0, Math.round(readFsNum_(im.minutes)));
+      if (endMs >= multiShiftLookbackStartMs && endMs < endedShiftStartMs && iRawMins > 0) {
         if (getTrShiftIdFromMs_(endMs) !== endedShiftId) {
           opSummary[iKey].workedOtherShiftRecently = true;
         }
       }
       if (endMs < endedShiftStartMs || endMs > now.getTime()) continue;
+      var iStartMs = readFsTsMs_(im.startedAt) || (endMs - iRawMins * 60000);
+      var iMins = iRawMins > 0 ? overlapShiftMins_(iStartMs, endMs, endedShiftStartMs, endedShiftEndMs) : 0;
       opSummary[iKey].minutes += iMins;
       var iLab = classifyMovementTr_(readFsStr(im, ['action']));
       opSummary[iKey].movements[iLab] = (opSummary[iKey].movements[iLab] || 0) + 1;
