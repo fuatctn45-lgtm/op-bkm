@@ -196,3 +196,89 @@ export function getJobTypeCardTheme(jobType: string | null | undefined): JobType
     ...DARK_BASE_COMMON,
   };
 }
+
+export interface JobTypePushStyle {
+  colorHex: string;
+  dot: string;
+  bannerBgClass: string;
+  bannerBorderClass: string;
+}
+
+export function getJobTypePushStyle(
+  jobType: string | null | undefined,
+): JobTypePushStyle {
+  const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
+
+  // ELEKTRİK ARIZA -> Warm golden yellow
+  if (norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK')) {
+    return {
+      colorHex: '#D4C94E',
+      dot: '🟡',
+      bannerBgClass: 'bg-[#211E0B]/95',
+      bannerBorderClass: 'border-[#E2D86A]/85',
+    };
+  }
+
+  // MEKANİK ARIZA -> Industrial cyan-blue
+  if (norm.includes('MEKANİK') || norm.includes('MEKANIK')) {
+    return {
+      colorHex: '#4CB8C4',
+      dot: '🔵',
+      bannerBgClass: 'bg-[#0A1E24]/95',
+      bannerBorderClass: 'border-[#4CB8C4]/85',
+    };
+  }
+
+  // İŞ GÜVENLİĞİ / İSG -> Crimson safety alert
+  if (
+    norm.includes('GÜVENL') ||
+    norm.includes('GUVENL') ||
+    norm.includes('İSG') ||
+    norm.includes('ISG')
+  ) {
+    return {
+      colorHex: '#C84343',
+      dot: '🔴',
+      bannerBgClass: 'bg-[#260B0F]/95',
+      bannerBorderClass: 'border-[#EF4444]/85',
+    };
+  }
+
+  // PLANLI BAKIM -> Warm amber-orange
+  if (norm.includes('PLANLI')) {
+    return {
+      colorHex: '#D49342',
+      dot: '🟠',
+      bannerBgClass: 'bg-[#25180A]/95',
+      bannerBorderClass: 'border-[#F59E0B]/85',
+    };
+  }
+
+  // TEKRAR EDEN ARIZA -> Orchid / magenta
+  if (norm.includes('TEKRAR') || norm.includes('EKRAR')) {
+    return {
+      colorHex: '#C47BC4',
+      dot: '🟣',
+      bannerBgClass: 'bg-[#210E22]/95',
+      bannerBorderClass: 'border-[#E879F9]/85',
+    };
+  }
+
+  // BAKIM HAKKINDA -> Cool slate
+  if (norm.includes('HAKKINDA') || norm.includes('BAKIM HAK')) {
+    return {
+      colorHex: '#B5BCC4',
+      dot: '⚪',
+      bannerBgClass: 'bg-[#171A1F]/95',
+      bannerBorderClass: 'border-[#CBD2D9]/80',
+    };
+  }
+
+  // Default -> Sky-cyan
+  return {
+    colorHex: '#4CAEC0',
+    dot: '🔵',
+    bannerBgClass: 'bg-[#0C1C22]/95',
+    bannerBorderClass: 'border-[#22D3EE]/80',
+  };
+}

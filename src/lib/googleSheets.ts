@@ -282,6 +282,29 @@ function removeDeadTokens(deadTokenSet) {
   }
 }
 
+function getJobTypePushMeta_(jobType) {
+  var norm = normTr(jobType || '');
+  if (norm.indexOf('ELEKTRIK') !== -1) {
+    return { dot: '🟡', colorHex: '#D4C94E' };
+  }
+  if (norm.indexOf('MEKANIK') !== -1) {
+    return { dot: '🔵', colorHex: '#4CB8C4' };
+  }
+  if (norm.indexOf('GUVENL') !== -1 || norm.indexOf('ISG') !== -1) {
+    return { dot: '🔴', colorHex: '#C84343' };
+  }
+  if (norm.indexOf('PLANLI') !== -1) {
+    return { dot: '🟠', colorHex: '#D49342' };
+  }
+  if (norm.indexOf('TEKRAR') !== -1 || norm.indexOf('EKRAR') !== -1) {
+    return { dot: '🟣', colorHex: '#C47BC4' };
+  }
+  if (norm.indexOf('HAKKINDA') !== -1 || norm.indexOf('BAKIM HAK') !== -1) {
+    return { dot: '⚪', colorHex: '#B5BCC4' };
+  }
+  return { dot: '🔵', colorHex: '#4CAEC0' };
+}
+
 function sendFcmPushToRecords(records, title, body, extraData) {
   if (!records.length) {
     return { ok: true, sent: 0, failed: 0, tokensCount: 0 };
@@ -302,6 +325,9 @@ function sendFcmPushToRecords(records, title, body, extraData) {
   var extraType = String((extraData && extraData.type) || '');
   var extraFaultId = String((extraData && extraData.faultId) || '');
   var extraTag = String((extraData && extraData.tag) || 'bakim-takip-ariza');
+  var extraMachine = String((extraData && extraData.machine) || '');
+  var extraJobType = String((extraData && extraData.jobType) || '');
+  var extraColor = String((extraData && extraData.color) || '');
   var targetLink = appBaseUrl
     ? (extraTab ? appBaseUrl + '?tab=' + encodeURIComponent(extraTab) : appBaseUrl)
     : '';
@@ -335,12 +361,21 @@ function sendFcmPushToRecords(records, title, body, extraData) {
           url: targetLink,
           faultId: extraFaultId,
           type: extraType,
-          tab: extraTab
+          tab: extraTab,
+          machine: extraMachine,
+          jobType: extraJobType
         }
       }
     };
     if (targetLink) {
       webpushConfig.fcm_options = { link: targetLink };
+    }
+
+    var androidNotification = {
+      sound: 'default'
+    };
+    if (extraColor) {
+      androidNotification.color = extraColor;
     }
 
     var payload = {
@@ -357,13 +392,13 @@ function sendFcmPushToRecords(records, title, body, extraData) {
           tag: extraTag,
           type: extraType,
           tab: extraTab,
-          url: targetLink
+          url: targetLink,
+          machine: extraMachine,
+          jobType: extraJobType
         },
         android: {
           priority: 'HIGH',
-          notification: {
-            sound: 'default'
-          }
+          notification: androidNotification
         },
         webpush: webpushConfig
       }
@@ -574,16 +609,24 @@ function checkNewFaultsAndPush() {
 
     if (!claimFaultNotificationOnce(faultId)) continue;
 
+    var machine = readFsStr(f, ['machine', 'makine', 'makineAdi', 'equipment']);
     var jobType = readFsStr(f, ['jobType', 'isTuru', 'tur']);
+    var pushMeta = getJobTypePushMeta_(jobType);
 
-    var title = 'Arıza Bildirimi';
-    var body = 'Arıza geldi.';
+    var title = machine ? (pushMeta.dot + ' ' + machine.toLocaleUpperCase('tr-TR')) : 'Arıza Bildirimi';
+    var body = jobType ? jobType.toLocaleUpperCase('tr-TR') : 'Yeni arıza geldi.';
 
     var targets = tokens.filter(function(r) {
       return matchesDiscipline(r.discipline, r.role, jobType);
     });
     if (targets.length) {
-      sendFcmPushToRecords(targets, title, body, { faultId: faultId, tag: 'ariza-' + faultId });
+      sendFcmPushToRecords(targets, title, body, {
+        faultId: faultId,
+        tag: 'ariza-' + faultId,
+        machine: machine,
+        jobType: jobType,
+        color: pushMeta.colorHex
+      });
     }
   }
 
@@ -1277,14 +1320,29 @@ function doPost(e) {
         ).setMimeType(ContentService.MimeType.JSON);
       }
       var allTokens = readAllTokenRecords();
+      var faultMachine = String(data.machine || '').trim();
+      var faultJobType = String(data.jobType || '').trim();
+      var faultPushMeta = getJobTypePushMeta_(faultJobType);
+      var fallbackTitle = faultMachine
+        ? (faultPushMeta.dot + ' ' + faultMachine.toLocaleUpperCase('tr-TR'))
+        : 'Arıza Bildirimi';
+      var fallbackBody = faultJobType
+        ? faultJobType.toLocaleUpperCase('tr-TR')
+        : 'Yeni arıza geldi.';
       var targets = allTokens.filter(function(r) {
-        return matchesDiscipline(r.discipline, r.role, data.jobType || '');
+        return matchesDiscipline(r.discipline, r.role, faultJobType);
       });
       var resNew = sendFcmPushToRecords(
         targets,
-        String(data.title || 'Arıza Bildirimi'),
-        String(data.body || 'Arıza geldi.'),
-        { faultId: data.faultId || '', tag: 'ariza-' + (data.faultId || 'yeni') }
+        String(data.title || fallbackTitle),
+        String(data.body || fallbackBody),
+        {
+          faultId: data.faultId || '',
+          tag: 'ariza-' + (data.faultId || 'yeni'),
+          machine: faultMachine,
+          jobType: faultJobType,
+          color: String(data.color || faultPushMeta.colorHex)
+        }
       );
       return ContentService.createTextOutput(JSON.stringify(resNew)).setMimeType(ContentService.MimeType.JSON);
     }

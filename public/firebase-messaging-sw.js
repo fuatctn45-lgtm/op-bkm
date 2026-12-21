@@ -166,8 +166,20 @@ messaging.onBackgroundMessage(function (payload) {
   var data = (payload && payload.data) || {};
   var targetTab = data.tab || '';
   var isTeamChat = data.type === 'team_chat' || targetTab === 'chat';
-  var title = data.title || (isTeamChat ? 'Sistem Mesajı' : 'Arıza Bildirimi');
-  var body = data.body || (isTeamChat ? 'Sistem mesajı geldi.' : 'Arıza geldi.');
+  var rawMachine = String(data.machine || '').trim();
+  var rawJobType = String(data.jobType || '').trim();
+  var normJob = rawJobType.toLocaleUpperCase('tr-TR');
+  var dot = '🔵';
+  if (normJob.indexOf('ELEKTRİK') !== -1 || normJob.indexOf('ELEKTRIK') !== -1) dot = '🟡';
+  else if (normJob.indexOf('MEKANİK') !== -1 || normJob.indexOf('MEKANIK') !== -1) dot = '🔵';
+  else if (normJob.indexOf('GÜVENL') !== -1 || normJob.indexOf('GUVENL') !== -1 || normJob.indexOf('İSG') !== -1 || normJob.indexOf('ISG') !== -1) dot = '🔴';
+  else if (normJob.indexOf('PLANLI') !== -1) dot = '🟠';
+  else if (normJob.indexOf('TEKRAR') !== -1 || normJob.indexOf('EKRAR') !== -1) dot = '🟣';
+  else if (normJob.indexOf('HAKKINDA') !== -1 || normJob.indexOf('BAKIM HAK') !== -1) dot = '⚪';
+  var defaultFaultTitle = rawMachine ? dot + ' ' + rawMachine.toLocaleUpperCase('tr-TR') : 'Arıza Bildirimi';
+  var defaultFaultBody = rawJobType ? rawJobType.toLocaleUpperCase('tr-TR') : 'Yeni arıza geldi.';
+  var title = data.title || (isTeamChat ? 'Sistem Mesajı' : defaultFaultTitle);
+  var body = data.body || (isTeamChat ? 'Sistem mesajı geldi.' : defaultFaultBody);
   var tag = data.tag || (isTeamChat ? 'ekip-sohbeti-' + Date.now() : data.faultId || 'bakim-takip-ariza');
 
   // Resolve base app URL cleanly for both root (/) and GitHub Pages (/op-bkm/)

@@ -2639,7 +2639,7 @@ export function AdminPanelView({
                 </div>
 
                 <p className="text-[11px] leading-relaxed text-zinc-400">
-                  Kartsız ve tamamen ücretsiz çalışır. Yeni arıza geldiğinde (kapalıyken her dakika kontrol edilir) <strong className="text-zinc-200">Arıza Bildirimi</strong>, sohbete mesaj yazıldığında (içerik göstermeden yalnızca “yeni mesaj var” uyarısı) <strong className="text-zinc-200">Sistem Mesajı</strong> başlığıyla bildirim gider. Görev atama bildirimleri kapalıdır.
+                  Kartsız ve tamamen ücretsiz çalışır. Yeni arıza geldiğinde (kapalıyken her dakika kontrol edilir) <strong className="text-zinc-200">Makine Adı ve İş Türü</strong> (iş türü rengiyle), sohbete mesaj yazıldığında (içerik göstermeden yalnızca “yeni mesaj var” uyarısı) <strong className="text-zinc-200">Sistem Mesajı</strong> başlığıyla bildirim gider. Görev atama bildirimleri kapalıdır.
                 </p>
 
                 <ol className="list-decimal pl-4 space-y-1.5 text-[11px] leading-relaxed text-zinc-400">

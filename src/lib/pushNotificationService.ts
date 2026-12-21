@@ -1,6 +1,7 @@
 import { getMessaging, getToken, isSupported, onMessage, type MessagePayload } from 'firebase/messaging';
 import { app } from './firebase';
 import { getClientBridgeSecret } from './googleSheets';
+import { getJobTypePushStyle } from './jobTypeColors';
 import { formatShortOperatorName, saveOperatorPushToken } from './maintenanceService';
 import type { FaultRecord, MaintenanceOperator } from '../types/app';
 
@@ -76,14 +77,19 @@ export function vibrateFaultAlert(): void {
 }
 
 export function formatNewFaultPushMessage(
-  _fault?: Pick<FaultRecord, 'machine' | 'costCenter' | 'jobType' | 'description' | 'userName'>,
+  fault?: Pick<FaultRecord, 'machine' | 'costCenter' | 'jobType' | 'description' | 'userName'>,
 ): {
   title: string;
   body: string;
+  colorHex: string;
 } {
+  const machine = (fault?.machine || '').trim().toLocaleUpperCase('tr-TR');
+  const jobType = (fault?.jobType || '').trim().toLocaleUpperCase('tr-TR');
+  const style = getJobTypePushStyle(fault?.jobType);
   return {
-    title: 'Arıza Bildirimi',
-    body: 'Arıza geldi.',
+    title: machine ? `${style.dot} ${machine}` : 'Arıza Bildirimi',
+    body: jobType || 'Yeni arıza geldi.',
+    colorHex: style.colorHex,
   };
 }
 
@@ -432,6 +438,8 @@ export async function subscribeForegroundPushMessages(
     tag?: string;
     type?: string;
     tab?: string;
+    machine?: string;
+    jobType?: string;
   }) => void,
 ): Promise<() => void> {
   if (isNativeCapacitorApp()) return () => {};
@@ -442,18 +450,29 @@ export async function subscribeForegroundPushMessages(
     return onMessage(messaging, (payload: MessagePayload) => {
       const type = payload.data?.type;
       const tab = payload.data?.tab;
+      const machine = payload.data?.machine;
+      const jobType = payload.data?.jobType;
       const isChat = type === 'team_chat' || tab === 'chat';
+      const fallbackFaultMsg = !isChat
+        ? formatNewFaultPushMessage({
+            machine: machine || '',
+            jobType: jobType || '',
+            costCenter: '',
+            description: '',
+            userName: '',
+          })
+        : null;
       const title =
         payload.notification?.title ||
         payload.data?.title ||
-        (isChat ? 'Sistem Mesajı' : 'Arıza Bildirimi');
+        (isChat ? 'Sistem Mesajı' : fallbackFaultMsg?.title || 'Arıza Bildirimi');
       const body =
         payload.notification?.body ||
         payload.data?.body ||
-        (isChat ? 'Sistem mesajı geldi.' : 'Arıza geldi.');
+        (isChat ? 'Sistem mesajı geldi.' : fallbackFaultMsg?.body || 'Arıza geldi.');
       const faultId = payload.data?.faultId;
       const tag = payload.data?.tag;
-      onPayload({ title, body, faultId, tag, type, tab });
+      onPayload({ title, body, faultId, tag, type, tab, machine, jobType });
     });
   } catch {
     return () => {};
@@ -465,7 +484,7 @@ export async function triggerNewFaultPushViaWebhook(
   fault: FaultRecord,
 ): Promise<void> {
   if (!sheetsWebhookUrl.trim()) return;
-  const { title, body } = formatNewFaultPushMessage(fault);
+  const { title, body, colorHex } = formatNewFaultPushMessage(fault);
   await postToPushWebhook(sheetsWebhookUrl, {
     action: 'notify_new_fault',
     faultId: fault.id,
@@ -476,6 +495,7 @@ export async function triggerNewFaultPushViaWebhook(
     userName: fault.userName,
     title,
     body,
+    color: colorHex,
   });
 }
 

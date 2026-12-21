@@ -44,6 +44,7 @@ import {
   formatTrTimeWithSeconds,
   loadCachedEtiketQrMappings,
 } from './lib/googleSheets';
+import { getJobTypeCardTheme, getJobTypePushStyle } from './lib/jobTypeColors';
 import {
   adminResolveShiftOperatorJob,
   applyFaultPauseVariation,
@@ -1851,56 +1852,65 @@ export default function App() {
       </header>
 
       {/* Live Top Incoming New Fault Alert Banner */}
-      {incomingFaultBanner && (
-        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b border-red-500/60 bg-[#220B0E]/95 backdrop-blur-md text-white shadow-xl print:hidden">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
-            <button
-              type="button"
-              onClick={() => {
-                setIncomingFaultBanner(null);
-                setActiveTab('faults');
-              }}
-              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-            >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/25 text-red-300">
-                <BellRing className="h-4 w-4 animate-bounce" aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-red-300">
-                  <span>YENİ ARIZA</span>
-                  <span aria-hidden="true" className="text-zinc-500">·</span>
-                  <span className="truncate font-sans text-white">
-                    {incomingFaultBanner.machine}
-                  </span>
-                  {incomingFaultBanner.jobType && (
-                    <>
-                      <span aria-hidden="true" className="text-zinc-500">·</span>
-                      <span className="truncate text-amber-300">
+      {incomingFaultBanner && (() => {
+        const bannerTheme = getJobTypeCardTheme(incomingFaultBanner.jobType);
+        const bannerPushStyle = getJobTypePushStyle(incomingFaultBanner.jobType);
+        return (
+          <div
+            className={`sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b-2 ${bannerPushStyle.bannerBorderClass} ${bannerPushStyle.bannerBgClass} backdrop-blur-md text-white shadow-xl print:hidden`}
+          >
+            <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2.5 md:px-6">
+              <button
+                type="button"
+                onClick={() => {
+                  setIncomingFaultBanner(null);
+                  setActiveTab('faults');
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${bannerTheme.headerBgClass}`}
+                >
+                  <BellRing className="h-4.5 w-4.5 animate-bounce" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="truncate text-sm sm:text-base font-extrabold tracking-tight text-white">
+                      {incomingFaultBanner.machine}
+                    </span>
+                    {incomingFaultBanner.jobType && (
+                      <span
+                        className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wide ${bannerTheme.headerBgClass}`}
+                      >
                         {incomingFaultBanner.jobType}
                       </span>
-                    </>
+                    )}
+                  </div>
+                  {(incomingFaultBanner.costCenter || incomingFaultBanner.description) && (
+                    <p className="mt-0.5 truncate text-xs font-semibold text-zinc-200/90">
+                      {incomingFaultBanner.costCenter ? `${incomingFaultBanner.costCenter} · ` : ''}
+                      {incomingFaultBanner.description || 'Yeni arıza kaydı açıldı'}
+                    </p>
                   )}
                 </div>
-                <p className="truncate text-xs font-medium text-zinc-200">
-                  {incomingFaultBanner.costCenter ? `${incomingFaultBanner.costCenter} · ` : ''}
-                  {incomingFaultBanner.description || 'Yeni arıza kaydı açıldı'}
-                </p>
-              </div>
-              <span className="shrink-0 rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-bold text-white">
-                Gör
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIncomingFaultBanner(null)}
-              aria-label="Yeni arıza bildirimini kapat"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+                <span
+                  className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-extrabold ${bannerTheme.primaryButtonClass}`}
+                >
+                  Gör
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncomingFaultBanner(null)}
+                aria-label="Yeni arıza bildirimini kapat"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Live Top 2-Minute Shift-End Warning Banner for All Operators */}
       {shiftWarningRemainingSec > 0 && (
