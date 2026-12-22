@@ -717,12 +717,10 @@ export function buildOperatorDailyBreakdown(params: {
   }
 
   // Split combined closed-fault perf logs around their intervening tea/meal breaks
-  const resolvedEvents = splitCombinedPerfWorkAroundBreaks(events);
-  events.length = 0;
-  events.push(...resolvedEvents);
-
   // Sort chronologically (earliest -> latest) so Admin reads the shift story top-to-bottom
-  events.sort((a, b) => a.sortMs - b.sortMs);
+  const resolvedEvents = [...splitCombinedPerfWorkAroundBreaks(events)].sort(
+    (a, b) => a.sortMs - b.sortMs,
+  );
 
   let totalWorkMinutes = 0;
   let primaryWorkMinutes = 0;
@@ -740,7 +738,7 @@ export function buildOperatorDailyBreakdown(params: {
     activeBreakReason: null,
   };
 
-  for (const ev of events) {
+  for (const ev of resolvedEvents) {
     if (ev.kind === 'work-primary' || ev.kind === 'work-helper') {
       if (ev.isLive) {
         liveWorkMinutes += ev.minutes;
@@ -768,7 +766,7 @@ export function buildOperatorDailyBreakdown(params: {
 
   return {
     operatorName,
-    events,
+    events: resolvedEvents,
     totalWorkMinutes,
     primaryWorkMinutes,
     helperWorkMinutes,
