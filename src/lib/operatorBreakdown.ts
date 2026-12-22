@@ -302,6 +302,166 @@ export function buildOperatorBreakSummaryMap(params: {
   return map;
 }
 
+/**
+ * When a fault is closed or paused-with-variation after one or more tea/meal breaks,
+ * `performansLoglari` stores a single combined net-work duration at the closing timestamp,
+ * while each break is stored separately with `role: 'Mola'` at its own exact clock window.
+ *
+ * Reconstructing the combined work log simply as `[end - netWork, end]` causes two artifacts:
+ * 1) A false gap before the work block equal to the break duration, and
+ * 2) The work block overlapping right on top of the break bar (disconnecting break arrows).
+ *
+ * This helper restores the exact wall-clock start (`end - netWork - sum(breaks)`) and splits
+ * the combined `perf-work` block cleanly around each same-machine break so total net minutes
+ * stay identical while every break connects seamlessly with outgoing/incoming transition arrows.
+ */
+function splitCombinedPerfWorkAroundBreaks(
+  rawEvents: OperatorTimelineEvent[],
+): OperatorTimelineEvent[] {
+  const allBreaks = rawEvents
+    .filter(
+      (e) =>
+        (e.kind === 'break-tea' || e.kind === 'break-meal') &&
+        e.startedAt !== null &&
+        e.endedAt !== null &&
+        e.endedAt.getTime() > e.startedAt.getTime(),
+    )
+    .sort((a, b) => a.startedAt!.getTime() - b.startedAt!.getTime());
+
+  if (allBreaks.length === 0) return rawEvents;
+
+  const perfWorkEvents = rawEvents
+    .filter(
+      (e) =>
+        e.id.startsWith('perf-work::') &&
+        e.startedAt !== null &&
+        e.endedAt !== null &&
+        e.minutes > 0,
+    )
+    .sort((a, b) => a.endedAt!.getTime() - b.endedAt!.getTime());
+
+  if (perfWorkEvents.length === 0) return rawEvents;
+
+  const usedBreakIds = new Set<string>();
+  const prevEndByMachine = new Map<string, number>();
+  const replacements = new Map<string, OperatorTimelineEvent[]>();
+
+  for (const ev of perfWorkEvents) {
+    const machineNorm = (ev.machine || '').trim().toLocaleUpperCase('tr-TR');
+    const endMs = ev.endedAt!.getTime();
+    const workMs = ev.minutes * 60_000;
+    const prevMachineEndMs = prevEndByMachine.get(machineNorm) ?? Number.NEGATIVE_INFINITY;
+    prevEndByMachine.set(machineNorm, Math.max(prevMachineEndMs, endMs));
+
+    let spanStartMs = endMs - workMs;
+    const matchedBreaks: OperatorTimelineEvent[] = [];
+
+    let foundMore = true;
+    while (foundMore) {
+      foundMore = false;
+      for (let i = allBreaks.length - 1; i >= 0; i -= 1) {
+        const br = allBreaks[i];
+        if (usedBreakIds.has(br.id)) continue;
+        const brMachineNorm = (br.machine || '').trim().toLocaleUpperCase('tr-TR');
+        if (brMachineNorm && brMachineNorm !== machineNorm) continue;
+
+        const brStartMs = br.startedAt!.getTime();
+        const brEndMs = br.endedAt!.getTime();
+
+        // Break must finish at or before this work log ended (90s clock/rounding tolerance)
+        if (brEndMs > endMs + 90_000) continue;
+        // Break must not belong to an earlier work log on the same machine
+        if (brStartMs < prevMachineEndMs - 90_000) continue;
+        // Break must intersect the current reconstructed wall-clock span
+        if (brEndMs <= spanStartMs - 60_000) continue;
+
+        matchedBreaks.push(br);
+        usedBreakIds.add(br.id);
+        spanStartMs -= brEndMs - brStartMs;
+        foundMore = true;
+        break;
+      }
+    }
+
+    if (matchedBreaks.length === 0) continue;
+
+    matchedBreaks.sort((a, b) => a.startedAt!.getTime() - b.startedAt!.getTime());
+
+    // Build non-overlapping work slices around each matched break
+    const rawSlices: { startMs: number; endMs: number; pauseAction: string | null }[] = [];
+    let cursorMs = spanStartMs;
+
+    for (const br of matchedBreaks) {
+      const brStartMs = Math.max(cursorMs, Math.min(br.startedAt!.getTime(), endMs));
+      const brEndMs = Math.max(brStartMs, Math.min(br.endedAt!.getTime(), endMs));
+      if (brStartMs - cursorMs >= 30_000) {
+        rawSlices.push({
+          startMs: cursorMs,
+          endMs: brStartMs,
+          pauseAction:
+            br.kind === 'break-meal'
+              ? 'YEMEK MOLASI DURAKLATILDI'
+              : 'ÇAY MOLASI DURAKLATILDI',
+        });
+      }
+      cursorMs = Math.max(cursorMs, brEndMs);
+    }
+
+    if (endMs - cursorMs >= 30_000) {
+      rawSlices.push({
+        startMs: cursorMs,
+        endMs,
+        pauseAction: null,
+      });
+    }
+
+    if (rawSlices.length === 0) continue;
+
+    // Distribute exact total ev.minutes across slices so totals remain 100% lossless
+    const sliceMins = rawSlices.map((s) =>
+      Math.max(1, Math.round((s.endMs - s.startMs) / 60_000)),
+    );
+    const totalSliceMins = sliceMins.reduce((sum, m) => sum + m, 0);
+    const diff = ev.minutes - totalSliceMins;
+    if (diff !== 0) {
+      let longestIdx = 0;
+      for (let i = 1; i < sliceMins.length; i += 1) {
+        if (sliceMins[i] > sliceMins[longestIdx]) longestIdx = i;
+      }
+      sliceMins[longestIdx] = Math.max(1, sliceMins[longestIdx] + diff);
+    }
+
+    const splitEvents: OperatorTimelineEvent[] = rawSlices.map((slice, idx) => {
+      const isLast = idx === rawSlices.length - 1;
+      const segStart = new Date(slice.startMs);
+      const segEnd = new Date(slice.endMs);
+      return {
+        ...ev,
+        id: `${ev.id}::part-${idx}`,
+        action: isLast ? ev.action : (slice.pauseAction ?? ev.action),
+        note: isLast ? ev.note : undefined,
+        minutes: sliceMins[idx],
+        startedAt: segStart,
+        endedAt: segEnd,
+        shift: resolveShiftFromWindow(segStart, segEnd, ev.shift),
+        sortMs: slice.startMs,
+      };
+    });
+
+    replacements.set(ev.id, splitEvents);
+  }
+
+  if (replacements.size === 0) return rawEvents;
+
+  const out: OperatorTimelineEvent[] = [];
+  for (const ev of rawEvents) {
+    const repl = replacements.get(ev.id);
+    if (repl) out.push(...repl);
+    else out.push(ev);
+  }
+  return out;
+}
+
 export function buildOperatorDailyBreakdown(params: {
   operatorName: string;
   faults: FaultRecord[];
@@ -555,6 +715,11 @@ export function buildOperatorDailyBreakdown(params: {
       sortMs: (startDate ?? endDate ?? now).getTime(),
     });
   }
+
+  // Split combined closed-fault perf logs around their intervening tea/meal breaks
+  const resolvedEvents = splitCombinedPerfWorkAroundBreaks(events);
+  events.length = 0;
+  events.push(...resolvedEvents);
 
   // Sort chronologically (earliest -> latest) so Admin reads the shift story top-to-bottom
   events.sort((a, b) => a.sortMs - b.sortMs);
@@ -1069,8 +1234,12 @@ export function buildOperatorShiftGantt(params: {
       prevChainBar = nextBar;
       continue;
     }
-    // Skip nested duplicate intervals completely contained inside the previous bar
+    // Skip only same-lane nested duplicate intervals; never drop breaks or cross-lane work
+    const nextIsBreak =
+      nextBar.event.kind === 'break-meal' || nextBar.event.kind === 'break-tea';
     if (
+      !nextIsBreak &&
+      nextBar.laneId === prevChainBar.laneId &&
       nextBar.clippedStart.getTime() < prevChainBar.clippedEnd.getTime() &&
       nextBar.clippedEnd.getTime() <= prevChainBar.clippedEnd.getTime()
     ) {
