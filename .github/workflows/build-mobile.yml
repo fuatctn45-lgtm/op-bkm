@@ -76,6 +76,10 @@ jobs:
               perms.append('    <uses-permission android:name="android.permission.CAMERA" />')
           if "android.permission.ACCESS_NETWORK_STATE" not in manifest:
               perms.append('    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />')
+          if "android.permission.VIBRATE" not in manifest:
+              perms.append('    <uses-permission android:name="android.permission.VIBRATE" />')
+          if "android.permission.POST_NOTIFICATIONS" not in manifest:
+              perms.append('    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />')
           if "android.hardware.camera" not in manifest:
               perms.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
               perms.append('    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />')
@@ -106,10 +110,13 @@ jobs:
 
           res_dir = "android/app/src/main/res"
           icon_src = "public/pwa-512x512.png"
+          maskable_src = "public/pwa-maskable-512x512.png"
           if os.path.exists(icon_src):
               for root, _, files in os.walk(res_dir):
                   for fn in files:
-                      if fn in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                      if fn == "ic_launcher_foreground.png" and os.path.exists(maskable_src):
+                          shutil.copy2(maskable_src, os.path.join(root, fn))
+                      elif fn in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
                           shutil.copy2(icon_src, os.path.join(root, fn))
           PY
           npx cap sync android
@@ -118,7 +125,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Android APK çıktısını hazırla
         env:
@@ -128,7 +135,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk "release-android/BakimTakip-v${APP_VERSION}-Android.apk"
 
       - name: Android APK paketini yükle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: BakimTakip-Android-APK
           path: release-android/*.apk
@@ -216,7 +223,7 @@ jobs:
           zip -qry "release-ios/BakimTakip-v${APP_VERSION}-iOS-XcodeProj.zip" ios capacitor.config.json
 
       - name: iOS paketlerini yükle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: BakimTakip-iOS-Package
           path: release-ios/*

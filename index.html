@@ -61,6 +61,36 @@
           };
         }
 
+        if (typeof Object.fromEntries !== 'function') {
+          Object.fromEntries = function (entries) {
+            var res = {};
+            if (!entries) return res;
+            var arr = Array.isArray(entries) ? entries : Array.from(entries);
+            for (var i = 0; i < arr.length; i++) {
+              if (arr[i] && arr[i].length >= 2) {
+                res[arr[i][0]] = arr[i][1];
+              }
+            }
+            return res;
+          };
+        }
+        if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+          Promise.allSettled = function (promises) {
+            return Promise.all(
+              Array.from(promises).map(function (p) {
+                return Promise.resolve(p).then(
+                  function (value) {
+                    return { status: 'fulfilled', value: value };
+                  },
+                  function (reason) {
+                    return { status: 'rejected', reason: reason };
+                  }
+                );
+              })
+            );
+          };
+        }
+
         window.__BAKIM_MOUNTED__ = false;
         window.__BAKIM_DEFERRED_PROMPT__ = null;
         window.__BAKIM_APP_INSTALLED__ = false;
@@ -81,6 +111,16 @@
           } catch (err) {}
         });
 
+        function isSameOriginAsset(rawUrl) {
+          if (!rawUrl) return false;
+          try {
+            var parsed = new URL(rawUrl, window.location.href);
+            return parsed.origin === window.location.origin;
+          } catch (e) {
+            return false;
+          }
+        }
+
         function clearSwAndReload(force) {
           var key = 'bakim_boot_sw_reset_v1';
           if (!force) {
@@ -96,6 +136,14 @@
                 navigator.serviceWorker.getRegistrations().then(function (regs) {
                   return Promise.all(
                     regs.map(function (r) {
+                      var scriptUrl =
+                        (r.active && r.active.scriptURL) ||
+                        (r.waiting && r.waiting.scriptURL) ||
+                        (r.installing && r.installing.scriptURL) ||
+                        '';
+                      if (scriptUrl.indexOf('firebase-messaging-sw.js') !== -1) {
+                        return undefined;
+                      }
                       return r.unregister().catch(function () {});
                     })
                   );
@@ -189,16 +237,33 @@
           function (ev) {
             if (window.__BAKIM_MOUNTED__) return;
             var target = ev && ev.target;
-            if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
-              if (!clearSwAndReload(false)) {
-                showBootError('Kaynak dosyası yüklenemedi: ' + (target.src || target.href || 'script'));
+            // Ignore non-fatal external assets (Google Fonts, icons, images, manifest)
+            if (target && target !== window && target.tagName) {
+              var tag = String(target.tagName).toUpperCase();
+              if (tag === 'SCRIPT') {
+                var scriptSrc = target.src || '';
+                if (!scriptSrc || !isSameOriginAsset(scriptSrc)) return;
+                if (!clearSwAndReload(false)) {
+                  showBootError('Uygulama kodu yüklenemedi: ' + scriptSrc);
+                }
+                return;
+              }
+              if (tag === 'LINK') {
+                var rel = String(target.rel || '').toLowerCase();
+                var href = target.href || '';
+                if (rel !== 'stylesheet' || !isSameOriginAsset(href)) return;
+                if (!clearSwAndReload(false)) {
+                  showBootError('Stil dosyası yüklenemedi: ' + href);
+                }
+                return;
               }
               return;
             }
             var errMsg =
               (ev && ev.message) ||
               (ev && ev.error && ev.error.message) ||
-              'Başlatma hatası';
+              '';
+            if (!errMsg || errMsg === 'Script error.') return;
             showBootError(errMsg);
           },
           true
@@ -209,11 +274,12 @@
           var reason = ev && ev.reason;
           var text =
             (reason && reason.message) ||
-            (typeof reason === 'string' ? reason : 'Beklenmeyen başlatma hatası');
-          if (/Loading chunk|Failed to fetch dynamically imported module/i.test(text)) {
-            if (clearSwAndReload(false)) return;
+            (typeof reason === 'string' ? reason : '');
+          if (/Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(text)) {
+            if (!clearSwAndReload(false)) {
+              showBootError('Uygulama sürümü güncellendi. Lütfen önbelleği temizleyip yeniden açın.');
+            }
           }
-          showBootError(text);
         });
 
         window.addEventListener('vite:preloadError', function () {
@@ -225,10 +291,10 @@
         window.setTimeout(function () {
           if (!window.__BAKIM_MOUNTED__) {
             showBootError(
-              'Uygulama 12 saniye içinde başlatılamadı. İnternet bağlantınızı veya Android Chrome / WebView sürümünüzü kontrol edin.'
+              'Uygulama 22 saniye içinde başlatılamadı. İnternet bağlantınızı veya Android Chrome / WebView sürümünüzü kontrol edin.'
             );
           }
-        }, 12000);
+        }, 22000);
       })();
     </script>
   </head>

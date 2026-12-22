@@ -362,7 +362,26 @@ export async function registerPushForOperator(options: {
       updateViaCache: 'none',
     });
     void registration.update().catch(() => {});
-    await navigator.serviceWorker.ready;
+
+    // Wait for THIS FCM registration (not page-scope navigator.serviceWorker.ready) to become active
+    if (!registration.active) {
+      await new Promise<void>((resolve) => {
+        const worker = registration.installing || registration.waiting;
+        if (!worker) {
+          resolve();
+          return;
+        }
+        const timer = window.setTimeout(resolve, 8000);
+        const handleState = () => {
+          if (worker.state === 'activated' || worker.state === 'redundant' || registration.active) {
+            window.clearTimeout(timer);
+            worker.removeEventListener('statechange', handleState);
+            resolve();
+          }
+        };
+        worker.addEventListener('statechange', handleState);
+      });
+    }
 
     const messaging = getMessaging(app);
     const token = await getToken(messaging, {

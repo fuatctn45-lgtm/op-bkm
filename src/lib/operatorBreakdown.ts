@@ -538,9 +538,9 @@ export function buildOperatorDailyBreakdown(params: {
       });
     });
 
-    // 1b. Currently active LIVE work session on this open fault
-    if (fault.status === 'Müdahalede' && !fault.breakPausedAt && dayFilter !== 'yesterday') {
-      const primarySince = fault.activeStartedAt ?? fault.startedAt;
+    // 1b. Currently active LIVE work session on this open fault (aligned with shiftWorkload.ts)
+    if (fault.status === 'Müdahalede' && dayFilter !== 'yesterday') {
+      const primarySince = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
       if (sameOperatorName(fault.assignedTo, operatorName) && primarySince) {
         const mins = diffMinutes(primarySince, now);
         const shift = resolveShiftFromWindow(primarySince, now, fault.shift);
@@ -1113,7 +1113,9 @@ export function buildOperatorShiftGantt(params: {
     const clippedMinutes =
       clippedFromStart || clippedFromEnd
         ? Math.max(1, Math.round((clipEndMs - clipStartMs) / 60_000))
-        : Math.max(0, Math.round(ev.minutes));
+        : ev.isLive
+          ? Math.max(1, Math.round(ev.minutes))
+          : Math.max(0, Math.round(ev.minutes));
 
     const startPct = ((clipStartMs - windowStartMs) / totalWindowMs) * 100;
     const rawWidthPct = ((clipEndMs - clipStartMs) / totalWindowMs) * 100;

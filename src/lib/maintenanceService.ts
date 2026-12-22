@@ -814,9 +814,9 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
   const status = String(data.status ?? 'Açık');
   const activeStartedAt =
     status === 'Duraklatıldı' ? null : toDateOrNull(data.activeStartedAt) ?? startedAt;
-  const breakPausedAt = toDateOrNull(data.breakPausedAt);
+  const breakPausedAt = status === 'Duraklatıldı' ? toDateOrNull(data.breakPausedAt) : null;
   const breakReason =
-    typeof data.breakReason === 'string' && data.breakReason.trim()
+    status === 'Duraklatıldı' && typeof data.breakReason === 'string' && data.breakReason.trim()
       ? data.breakReason.trim()
       : null;
   const helpers = Array.isArray(data.helpers)
@@ -1582,6 +1582,8 @@ export async function startOrJoinFaultWithQr(
         helperJoinedAt: cleanedHelperJoinedAt,
         startedAt: liveFault.startedAt ?? serverTimestamp(),
         activeStartedAt: serverTimestamp(),
+        breakPausedAt: null,
+        breakReason: null,
         waitingLogs: closedWaitingLogs,
         responseMinutes,
         updatedAt: serverTimestamp(),
@@ -1598,6 +1600,8 @@ export async function startOrJoinFaultWithQr(
           helperJoinedAt: cleanedHelperJoinedAt,
           startedAt: liveFault.startedAt ?? now,
           activeStartedAt: now,
+          breakPausedAt: null,
+          breakReason: null,
           waitingLogs: closedWaitingLogs,
           responseMinutes,
         },

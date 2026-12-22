@@ -47,6 +47,7 @@ export function QrScannerModal({
   const handledRef = useRef(false);
 
   const [cameraState, setCameraState] = useState<'starting' | 'active' | 'unavailable'>('starting');
+  const [cameraRetryKey, setCameraRetryKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifiedReadyCode, setVerifiedReadyCode] = useState<string | null>(null);
@@ -197,39 +198,69 @@ export function QrScannerModal({
   useEffect(() => {
     let cancelled = false;
 
+    const scanConfig = {
+      fps: 10,
+      qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+        const minSide = Math.max(80, Math.floor(Math.min(viewfinderWidth, viewfinderHeight)));
+        const maxAllowed = Math.max(60, minSide - 12);
+        const preferred = Math.floor(minSide * 0.72);
+        const edge = Math.min(240, maxAllowed, Math.max(100, preferred));
+        return { width: edge, height: edge };
+      },
+    };
+
+    const onDecodeSuccess = (decodedText: string) => {
+      if (!cancelled) {
+        void handleCandidateCodeRef.current(decodedText);
+      }
+    };
+    const onDecodeMiss = () => {
+      // Ignore per-frame decode misses
+    };
+
     async function initScanner() {
+      setCameraState('starting');
+      const scanner = new Html5Qrcode(readerId);
+      scannerRef.current = scanner;
+
+      // Attempt 1: standard rear camera without rigid aspectRatio (prevents Android OverconstrainedError)
       try {
-        const scanner = new Html5Qrcode(readerId);
-        scannerRef.current = scanner;
         await scanner.start(
           { facingMode: 'environment' },
-          {
-            fps: 10,
-            qrbox: (viewfinderWidth, viewfinderHeight) => {
-              const edge = Math.max(
-                170,
-                Math.min(240, Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.72)),
-              );
-              return { width: edge, height: edge };
-            },
-            aspectRatio: 1,
-          },
-          (decodedText) => {
-            if (!cancelled) {
-              void handleCandidateCodeRef.current(decodedText);
-            }
-          },
-          () => {
-            // Ignore per-frame decode misses
-          },
+          scanConfig,
+          onDecodeSuccess,
+          onDecodeMiss,
         );
         if (!cancelled) {
           setCameraState('active');
         }
+        return;
       } catch {
-        if (!cancelled) {
-          setCameraState('unavailable');
+        // Fall through to explicit camera enumeration for Android multi-lens / WebView devices
+      }
+
+      if (cancelled) return;
+
+      // Attempt 2: pick an explicit rear camera ID via getCameras()
+      try {
+        const cameras = await Html5Qrcode.getCameras();
+        if (cancelled) return;
+        if (cameras && cameras.length > 0) {
+          const rearCam =
+            cameras.find((c) => /back|rear|environment|arka/i.test(c.label)) ??
+            cameras[cameras.length - 1];
+          await scanner.start(rearCam.id, scanConfig, onDecodeSuccess, onDecodeMiss);
+          if (!cancelled) {
+            setCameraState('active');
+          }
+          return;
         }
+      } catch {
+        // Ignore and report unavailable below
+      }
+
+      if (!cancelled) {
+        setCameraState('unavailable');
       }
     }
 
@@ -240,7 +271,7 @@ export function QrScannerModal({
       void stopCamera();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readerId]);
+  }, [readerId, cameraRetryKey]);
 
   return (
     <div
@@ -290,8 +321,18 @@ export function QrScannerModal({
               </div>
             )}
             {cameraState === 'unavailable' && (
-              <div className="px-4 py-4 text-center text-xs text-zinc-400">
-                Kamera izni verilmedi veya cihazda kamera bulunamadı. Lütfen kamera iznini açıp tekrar deneyin.
+              <div className="space-y-3 px-4 py-4 text-center text-xs text-zinc-400">
+                <p>
+                  Kamera izni verilmedi veya cihazda arka kamera açılamadı. Tarayıcı / Android uygulama kamera iznini açıp tekrar deneyin.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCameraRetryKey((k) => k + 1)}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/25"
+                >
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Kamerayı Tekrar Dene</span>
+                </button>
               </div>
             )}
           </div>

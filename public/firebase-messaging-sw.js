@@ -105,25 +105,42 @@ self.addEventListener('notificationclick', function (event) {
         }
 
         if (matchedClient) {
+          var openPayload = {
+            type: 'OPEN_TAB',
+            tab: meta.tab || 'faults',
+            faultId: meta.faultId || '',
+          };
           if (typeof matchedClient.postMessage === 'function') {
             try {
-              matchedClient.postMessage({
-                type: 'OPEN_TAB',
-                tab: meta.tab || 'faults',
-                faultId: meta.faultId || '',
-              });
+              matchedClient.postMessage(openPayload);
             } catch (e) {
               // Ignore postMessage failure
             }
           }
 
           if (typeof matchedClient.focus === 'function') {
-            return matchedClient.focus().catch(function () {
-              if (self.clients.openWindow) {
-                return self.clients.openWindow(targetUrl);
-              }
-              return undefined;
-            });
+            return matchedClient
+              .focus()
+              .then(function (focusedClient) {
+                var activeClient = focusedClient || matchedClient;
+                if (activeClient && typeof activeClient.postMessage === 'function') {
+                  try {
+                    activeClient.postMessage(openPayload);
+                  } catch (e) {
+                    // Ignore postMessage failure
+                  }
+                }
+                if (!focusedClient && self.clients.openWindow) {
+                  return self.clients.openWindow(targetUrl);
+                }
+                return activeClient;
+              })
+              .catch(function () {
+                if (self.clients.openWindow) {
+                  return self.clients.openWindow(targetUrl);
+                }
+                return undefined;
+              });
           }
         }
 
@@ -141,21 +158,26 @@ self.addEventListener('notificationclick', function (event) {
   );
 });
 
-importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-messaging-compat.js');
+var messaging = null;
+try {
+  importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js');
+  importScripts('https://www.gstatic.com/firebasejs/11.6.0/firebase-messaging-compat.js');
 
-firebase.initializeApp({
-  apiKey: 'AIzaSyAEqlYUevIJCcLrJa-05MXx5ik-QFouq9o',
-  authDomain: 'arizabildirim-89dfa.firebaseapp.com',
-  projectId: 'arizabildirim-89dfa',
-  storageBucket: 'arizabildirim-89dfa.firebasestorage.app',
-  messagingSenderId: '106785239667',
-  appId: '1:106785239667:web:ca2fda0cd262550d537006',
-});
+  firebase.initializeApp({
+    apiKey: 'AIzaSyAEqlYUevIJCcLrJa-05MXx5ik-QFouq9o',
+    authDomain: 'arizabildirim-89dfa.firebaseapp.com',
+    projectId: 'arizabildirim-89dfa',
+    storageBucket: 'arizabildirim-89dfa.firebasestorage.app',
+    messagingSenderId: '106785239667',
+    appId: '1:106785239667:web:ca2fda0cd262550d537006',
+  });
 
-var messaging = firebase.messaging();
+  messaging = firebase.messaging();
+} catch (e) {
+  messaging = null;
+}
 
-messaging.onBackgroundMessage(function (payload) {
+if (messaging) messaging.onBackgroundMessage(function (payload) {
   // If payload contains a 'notification' object, the FCM Web SDK / browser
   // already automatically displays it. Calling showNotification here causes
   // duplicate (double) notifications on screen.

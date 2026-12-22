@@ -70,25 +70,42 @@ self.addEventListener('notificationclick', function (event) {
         }
 
         if (matchedClient) {
+          var openPayload = {
+            type: 'OPEN_TAB',
+            tab: targetTab || 'faults',
+            faultId: faultId,
+          };
           if (typeof matchedClient.postMessage === 'function') {
             try {
-              matchedClient.postMessage({
-                type: 'OPEN_TAB',
-                tab: targetTab || 'faults',
-                faultId: faultId,
-              });
+              matchedClient.postMessage(openPayload);
             } catch (e) {
               // Ignore postMessage failure
             }
           }
 
           if (typeof matchedClient.focus === 'function') {
-            return matchedClient.focus().catch(function () {
-              if (self.clients.openWindow) {
-                return self.clients.openWindow(targetUrl);
-              }
-              return undefined;
-            });
+            return matchedClient
+              .focus()
+              .then(function (focusedClient) {
+                var activeClient = focusedClient || matchedClient;
+                if (activeClient && typeof activeClient.postMessage === 'function') {
+                  try {
+                    activeClient.postMessage(openPayload);
+                  } catch (e) {
+                    // Ignore postMessage failure
+                  }
+                }
+                if (!focusedClient && self.clients.openWindow) {
+                  return self.clients.openWindow(targetUrl);
+                }
+                return activeClient;
+              })
+              .catch(function () {
+                if (self.clients.openWindow) {
+                  return self.clients.openWindow(targetUrl);
+                }
+                return undefined;
+              });
           }
         }
 

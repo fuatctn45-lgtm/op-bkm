@@ -94,7 +94,25 @@ export function PWAUpdatePrompt() {
       return;
     }
 
-    const fallbackTimer = window.setTimeout(hardNavigateFresh, 2600);
+    const clearWorkboxCachesAndReload = async () => {
+      try {
+        if (typeof window !== 'undefined' && 'caches' in window) {
+          const keys = await caches.keys().catch(() => []);
+          await Promise.all(
+            keys
+              .filter((k) => k.includes('workbox'))
+              .map((k) => caches.delete(k).catch(() => false)),
+          );
+        }
+      } catch {
+        // Ignore cache API failures
+      }
+      hardNavigateFresh();
+    };
+
+    const fallbackTimer = window.setTimeout(() => {
+      void clearWorkboxCachesAndReload();
+    }, 9500);
 
     try {
       if ('serviceWorker' in navigator) {
@@ -111,17 +129,31 @@ export function PWAUpdatePrompt() {
         await Promise.all(appRegs.map((reg) => reg.update().catch(() => {})));
 
         let activatedOrInstalling = false;
+        const onControllerReady = () => {
+          window.clearTimeout(fallbackTimer);
+          hardNavigateFresh();
+        };
+
         for (const reg of appRegs) {
           if (reg.waiting) {
             activatedOrInstalling = true;
-            navigator.serviceWorker.addEventListener('controllerchange', hardNavigateFresh, {
+            navigator.serviceWorker.addEventListener('controllerchange', onControllerReady, {
               once: true,
             });
             reg.waiting.postMessage({ type: 'SKIP_WAITING' });
           } else if (reg.installing) {
             activatedOrInstalling = true;
-            navigator.serviceWorker.addEventListener('controllerchange', hardNavigateFresh, {
+            navigator.serviceWorker.addEventListener('controllerchange', onControllerReady, {
               once: true,
+            });
+            const installingWorker = reg.installing;
+            installingWorker.addEventListener('statechange', () => {
+              if (installingWorker.state === 'activated') {
+                onControllerReady();
+              } else if (installingWorker.state === 'redundant') {
+                window.clearTimeout(fallbackTimer);
+                void clearWorkboxCachesAndReload();
+              }
             });
           } else {
             // Stale active SW did not find an update even though version.json changed -> unregister it
@@ -130,22 +162,13 @@ export function PWAUpdatePrompt() {
         }
 
         if (activatedOrInstalling) {
-          // Wait for controllerchange; fallbackTimer ensures reload never hangs
+          // Wait for controllerchange / activated; fallbackTimer guarantees reload never hangs
           return;
         }
       }
 
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        const keys = await caches.keys().catch(() => []);
-        await Promise.all(
-          keys
-            .filter((k) => k.includes('workbox'))
-            .map((k) => caches.delete(k).catch(() => false)),
-        );
-      }
-
       window.clearTimeout(fallbackTimer);
-      hardNavigateFresh();
+      await clearWorkboxCachesAndReload();
     } catch {
       window.clearTimeout(fallbackTimer);
       hardNavigateFresh();
@@ -292,9 +315,12 @@ export function PWAUpdatePrompt() {
 
     const handleControllerChange = () => {
       if (cancelled || !hadControllerAtBoot) return;
-      triggerUpdateOrAutoApply(latestRemoteBuildRef.current || `ctrl-${Date.now()}`, {
-        alreadyActivated: true,
-      });
+      triggerUpdateOrAutoApply(
+        latestRemoteBuildRef.current || CURRENT_BUILD_ID || 'sw-controller-change',
+        {
+          alreadyActivated: true,
+        },
+      );
     };
 
     const handleCheckNow = () => {

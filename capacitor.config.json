@@ -10,7 +10,7 @@
   "android": {
     "backgroundColor": "#070A0D",
     "allowMixedContent": false,
-    "captureInput": true
+    "captureInput": false
   },
   "ios": {
     "backgroundColor": "#070A0D",

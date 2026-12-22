@@ -18,6 +18,26 @@ export default defineConfig(() => {
     build: {
       target: ['es2020', 'chrome80', 'safari14'],
       cssTarget: ['chrome80', 'safari14'],
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-firebase',
+                test: /node_modules[\\/]firebase/,
+              },
+              {
+                name: 'vendor-qr',
+                test: /node_modules[\\/]html5-qrcode/,
+              },
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)/,
+              },
+            ],
+          },
+        },
+      },
     },
     plugins: [
       react(),
@@ -70,6 +90,8 @@ export default defineConfig(() => {
             '**/sw-notification-click.js',
             '**/version.json',
           ],
+          ignoreURLParametersMatching: [/^_v$/, /^_r$/, /^v$/, /^t$/, /^tab$/, /^faultId$/, /^utm_/],
+          navigateFallbackDenylist: [/version\.json/],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
