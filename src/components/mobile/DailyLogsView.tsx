@@ -63,22 +63,69 @@ function normalizeShiftLabel(rawShift: string | null | undefined, refDate: Date 
   const upper = cleaned.toLocaleUpperCase('tr-TR');
 
   if (upper && upper !== '-') {
-    if (upper.includes('1') || upper.includes('GÜNDÜZ') || upper.includes('GUNDUZ') || upper.includes('SABAH')) {
+    if (
+      upper.includes('1. VARD') ||
+      upper.includes('1.VARD') ||
+      upper === '1' ||
+      upper === 'V1'
+    ) {
       return '1. Vardiya';
     }
-    if (upper.includes('2') || upper.includes('AKŞAM') || upper.includes('AKSAM') || upper.includes('ÖĞLE') || upper.includes('OGLE')) {
+    if (
+      upper.includes('2. VARD') ||
+      upper.includes('2.VARD') ||
+      upper === '2' ||
+      upper === 'V2'
+    ) {
       return '2. Vardiya';
     }
-    if (upper.includes('3') || upper.includes('GECE')) {
+    if (
+      upper.includes('3. VARD') ||
+      upper.includes('3.VARD') ||
+      upper === '3' ||
+      upper === 'V3'
+    ) {
       return '3. Vardiya';
     }
+    if (
+      upper.includes('00:00') ||
+      upper.includes('00-08') ||
+      upper.includes('00–08') ||
+      upper.includes('GECE')
+    ) {
+      return '1. Vardiya';
+    }
+    if (
+      upper.includes('08:00') ||
+      upper.includes('08-16') ||
+      upper.includes('08–16') ||
+      upper.includes('GÜNDÜZ') ||
+      upper.includes('GUNDUZ') ||
+      upper.includes('SABAH')
+    ) {
+      return '2. Vardiya';
+    }
+    if (
+      upper.includes('16:00') ||
+      upper.includes('16-24') ||
+      upper.includes('16–24') ||
+      upper.includes('AKŞAM') ||
+      upper.includes('AKSAM') ||
+      upper.includes('ÖĞLE') ||
+      upper.includes('OGLE')
+    ) {
+      return '3. Vardiya';
+    }
+    if (upper.includes('1')) return '1. Vardiya';
+    if (upper.includes('2')) return '2. Vardiya';
+    if (upper.includes('3')) return '3. Vardiya';
     return cleaned;
   }
 
   if (refDate && !Number.isNaN(refDate.getTime())) {
     const h = refDate.getHours();
-    if (h >= 8 && h < 16) return '1. Vardiya';
-    if (h >= 16 && h < 24) return '2. Vardiya';
+    if (h >= 0 && h < 8) return '1. Vardiya';
+    if (h >= 8 && h < 16) return '2. Vardiya';
     return '3. Vardiya';
   }
 

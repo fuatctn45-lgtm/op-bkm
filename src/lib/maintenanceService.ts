@@ -1189,7 +1189,7 @@ export function subscribePerformanceLogs(
     collection(db, path),
     where('createdAt', '>=', Timestamp.fromMillis(0)),
     orderBy('createdAt', 'desc'),
-    limit(350),
+    limit(500),
   );
   const isFirst = { current: true };
   return onSnapshot(
@@ -1244,7 +1244,7 @@ async function recordPerformanceEntries(
     }
     const endedDate = toDateOrNull(e.endedAt);
     const createdAtValue =
-      endedDate && Math.abs(nowMs - endedDate.getTime()) > 10 * 60_000
+      endedDate && endedDate.getTime() <= nowMs && nowMs - endedDate.getTime() > 60_000
         ? Timestamp.fromDate(endedDate)
         : serverTimestamp();
     try {
@@ -2159,13 +2159,19 @@ export async function applyFaultPauseVariation(
 ): Promise<{ heldHelpersCount: number }> {
   const liveFault = (await fetchLiveFaultOrFallback(fault)) ?? fault;
   const now = new Date();
+  const nowIso = now.toISOString();
   const meta = VARIATION_META[variation];
+  const isBreakPaused = liveFault.status === 'Duraklatıldı';
   const primaryStart = liveFault.activeStartedAt ?? liveFault.startedAt ?? now;
-  const currentPrimaryMs = Math.max(0, now.getTime() - primaryStart.getTime());
-  const primaryMins = Math.round(currentPrimaryMs / 60000);
+  const currentPrimaryMs = isBreakPaused
+    ? 0
+    : Math.max(0, now.getTime() - primaryStart.getTime());
+  const primaryMins = isBreakPaused ? 0 : Math.round(currentPrimaryMs / 60000);
 
   // Flush any previously held pending break-pause primary segments for this operator into the performance total
   let pendingPrimaryMs = 0;
+  let lastPendingPrimaryEndedAt: string | null = null;
+  let lastPendingPrimaryEndedMs = -1;
   const settledInterventions = liveFault.interventions.map((entry) => {
     if (
       entry.role === 'Ana Operatör' &&
@@ -2173,9 +2179,34 @@ export async function applyFaultPauseVariation(
       sameOperatorName(entry.operator, operator.name)
     ) {
       pendingPrimaryMs += getEntryDurationMs(entry);
+      const entryEndDate = toDateOrNull(entry.endedAt);
+      if (entryEndDate && entryEndDate.getTime() > lastPendingPrimaryEndedMs) {
+        lastPendingPrimaryEndedMs = entryEndDate.getTime();
+        lastPendingPrimaryEndedAt = entry.endedAt ?? entryEndDate.toISOString();
+      }
       return { ...entry, pendingPerformanceLog: false };
     }
     return entry;
+  });
+
+  // Close any open Tea/Meal break log entry so break duration is persisted cleanly and never lost
+  const closedBreakEntries: { reason: string; startedAt: string; minutes: number }[] = [];
+  const nextBreakLogs = liveFault.breakLogs.map((b) => {
+    if (!b.resumedAt) {
+      const startDate = toDateOrNull(b.startedAt);
+      const mins = diffMinutes(startDate, now);
+      closedBreakEntries.push({
+        reason: b.reason,
+        startedAt: b.startedAt,
+        minutes: mins,
+      });
+      return {
+        ...b,
+        resumedAt: nowIso,
+        minutes: mins,
+      };
+    }
+    return b;
   });
 
   const primaryEntries: InterventionEntry[] = [];
@@ -2186,13 +2217,15 @@ export async function applyFaultPauseVariation(
       action: meta.actionText,
       minutes: primaryMins,
       startedAt: primaryStart.toISOString(),
-      endedAt: now.toISOString(),
+      endedAt: nowIso,
       pendingPerformanceLog: false,
       ...(note?.trim() ? { note: note.trim() } : {}),
     });
   }
 
   const totalPrimaryPerfMins = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
+  const primaryPerfEndedAt =
+    isBreakPaused && lastPendingPrimaryEndedAt ? lastPendingPrimaryEndedAt : nowIso;
   const primaryPerfEntries: InterventionEntry[] =
     totalPrimaryPerfMins > 0
       ? [
@@ -2202,7 +2235,7 @@ export async function applyFaultPauseVariation(
             action: meta.actionText,
             minutes: totalPrimaryPerfMins,
             startedAt: primaryStart.toISOString(),
-            endedAt: now.toISOString(),
+            endedAt: primaryPerfEndedAt,
             pendingPerformanceLog: false,
             ...(note?.trim() ? { note: note.trim() } : {}),
           },
@@ -2211,21 +2244,25 @@ export async function applyFaultPauseVariation(
 
   // Collect EVERY active helper + any helper with pending break/exit segments on this fault,
   // and immediately flush qualifying helper durations to performansLoglari alongside the primary operator.
+  // While paused on break (Duraklatıldı), pre-break helper time is already stored as pendingPerformanceLog: true;
+  // do not generate activeHelperEntries so break time is never double-counted or added to work duration.
   const activeHelperEntries: InterventionEntry[] = [];
-  for (const helperName of liveFault.helpers) {
-    const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
-    const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
-    if (elapsedMs <= 0) continue;
-    const helperMins = Math.round(elapsedMs / 60000);
-    activeHelperEntries.push({
-      operator: helperName,
-      role: 'Yardımcı',
-      action: 'YARDIMCI OLDU',
-      minutes: helperMins,
-      startedAt: joinedAt.toISOString(),
-      endedAt: now.toISOString(),
-      pendingPerformanceLog: true,
-    });
+  if (!isBreakPaused) {
+    for (const helperName of liveFault.helpers) {
+      const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
+      const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+      if (elapsedMs <= 0) continue;
+      const helperMins = Math.round(elapsedMs / 60000);
+      activeHelperEntries.push({
+        operator: helperName,
+        role: 'Yardımcı',
+        action: 'YARDIMCI OLDU',
+        minutes: helperMins,
+        startedAt: joinedAt.toISOString(),
+        endedAt: nowIso,
+        pendingPerformanceLog: true,
+      });
+    }
   }
 
   const helperBuckets = new Map<
@@ -2311,6 +2348,7 @@ export async function applyFaultPauseVariation(
       activeStartedAt: null,
       breakPausedAt: null,
       breakReason: null,
+      breakLogs: nextBreakLogs,
       helpers: [],
       helperJoinedAt: {},
       interventions: nextInterventions,
@@ -2363,6 +2401,42 @@ export async function applyFaultPauseVariation(
       ...logSettings,
       helperMinLogMinutes: 0,
     });
+  }
+
+  // Persist any open break that was just closed during pause variation (role: 'Mola')
+  if (closedBreakEntries.length > 0) {
+    const recipientSeen = new Set<string>();
+    const breakRecipients: string[] = [];
+    for (const candidate of [operator.name, ...liveFault.helpers]) {
+      const key = normalizeOperatorName(candidate);
+      if (key && !recipientSeen.has(key)) {
+        recipientSeen.add(key);
+        breakRecipients.push(candidate);
+      }
+    }
+    for (const cb of closedBreakEntries) {
+      if (cb.minutes <= 0) continue;
+      const actionLabel = cb.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'YEMEK MOLASI'
+        : 'ÇAY MOLASI';
+      for (const recipient of breakRecipients) {
+        try {
+          await addDoc(collection(db, 'performansLoglari'), {
+            operator: recipient,
+            role: 'Mola',
+            minutes: cb.minutes,
+            machine: liveFault.machine,
+            costCenter: liveFault.costCenter,
+            jobType: liveFault.jobType,
+            action: actionLabel,
+            shift: liveFault.shift,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal: break already recorded inside fault.breakLogs
+        }
+      }
+    }
   }
 
   return { heldHelpersCount: finalActiveHelperEntries.length };
@@ -2421,6 +2495,8 @@ export function buildClosingEntriesPreview(
 
   // Sum any held pending primary break-pause segments for this closing operator so performansLoglari gets exact combined minutes
   let pendingPrimaryMs = 0;
+  let lastPendingPrimaryEndedAt: string | null = null;
+  let lastPendingPrimaryEndedMs = -1;
   for (const seg of fault.interventions) {
     if (
       seg.role === 'Ana Operatör' &&
@@ -2428,9 +2504,18 @@ export function buildClosingEntriesPreview(
       sameOperatorName(seg.operator, primaryOperatorName)
     ) {
       pendingPrimaryMs += getEntryDurationMs(seg);
+      const segEndDate = toDateOrNull(seg.endedAt);
+      if (segEndDate && segEndDate.getTime() > lastPendingPrimaryEndedMs) {
+        lastPendingPrimaryEndedMs = segEndDate.getTime();
+        lastPendingPrimaryEndedAt = seg.endedAt ?? segEndDate.toISOString();
+      }
     }
   }
   const primaryCombinedPerfMinutes = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
+  const primaryPerformanceEndedAt =
+    fault.status === 'Duraklatıldı' && pendingPrimaryMs > 0 && lastPendingPrimaryEndedAt
+      ? lastPendingPrimaryEndedAt
+      : now.toISOString();
 
   const primaryClosingEntry: InterventionEntry = {
     operator: primaryOperatorName,
@@ -2448,7 +2533,7 @@ export function buildClosingEntriesPreview(
     action: 'ARIZAYI KAPATTI',
     minutes: primaryCombinedPerfMinutes,
     startedAt: primaryStart.toISOString(),
-    endedAt: now.toISOString(),
+    endedAt: primaryPerformanceEndedAt,
   };
 
   // Capture currently active helper sessions at fault close
@@ -2642,6 +2727,44 @@ export async function closeFaultArchiveToSheetsAndDelete(
       ...logSettings,
       helperMinLogMinutes: 0,
     });
+  }
+
+  // Persist any still-open break (resumedAt empty) to performansLoglari before deleting the fault doc
+  const openBreaksAtClose = liveFault.breakLogs.filter((b) => !b.resumedAt);
+  if (openBreaksAtClose.length > 0) {
+    const recipientSeen = new Set<string>();
+    const breakRecipients: string[] = [];
+    for (const candidate of [operator.name, ...liveFault.helpers]) {
+      const key = normalizeOperatorName(candidate);
+      if (key && !recipientSeen.has(key)) {
+        recipientSeen.add(key);
+        breakRecipients.push(candidate);
+      }
+    }
+    for (const openBreak of openBreaksAtClose) {
+      const breakMins = diffMinutes(toDateOrNull(openBreak.startedAt), now);
+      if (breakMins <= 0) continue;
+      const actionLabel = openBreak.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'YEMEK MOLASI'
+        : 'ÇAY MOLASI';
+      for (const recipient of breakRecipients) {
+        try {
+          await addDoc(collection(db, 'performansLoglari'), {
+            operator: recipient,
+            role: 'Mola',
+            minutes: breakMins,
+            machine: liveFault.machine,
+            costCenter: liveFault.costCenter,
+            jobType: liveFault.jobType,
+            action: actionLabel,
+            shift: liveFault.shift,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal: fault close continues cleanly
+        }
+      }
+    }
   }
 
   // STEP 4: Unlock primary operator AND all active helper operators (including any duplicate docs)
@@ -4073,7 +4196,7 @@ export async function bulkImportMachineQrMappings(
 }
 
 export function subscribeArchivedFaults(onData: (records: ArchivedFaultRecord[]) => void) {
-  const q = query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(80));
+  const q = query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(250));
   const isFirst = { current: true };
   return onSnapshot(
     q,
@@ -4125,10 +4248,10 @@ export async function manualRefreshAllData(): Promise<{
         collection(db, 'performansLoglari'),
         where('createdAt', '>=', Timestamp.fromMillis(0)),
         orderBy('createdAt', 'desc'),
-        limit(350),
+        limit(500),
       ),
     ),
-    getDocsFresh(query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150))),
+    getDocsFresh(query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(250))),
     fetchLiveVeriSheet(DEFAULT_SPREADSHEET_ID),
   ]);
 
@@ -4577,7 +4700,7 @@ export async function runDailyFirestoreCleanup(options?: {
     for (const d of archiveSnap.docs) {
       const data = d.data() as Record<string, unknown>;
       const closedAt = toDateOrNull(data.closedAt);
-      if (!closedAt || closedAt.getTime() >= startOfTodayMs) continue;
+      if (!closedAt || closedAt.getTime() >= startOfYesterdayMs) continue;
 
       const sheetSynced = Boolean(data.sheetSynced);
       const row = Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [];

@@ -425,24 +425,27 @@ export function buildShiftWorkloadReport(input: {
         }
       }
 
-      if (logMs < opWindowStartMs || logMs >= shiftEndMs) continue;
-
-      // Clamp log duration to this shift's time window so jobs started in earlier shifts/days
-      // only credit the minutes actually worked inside this shift.
+      // Compute overlap with target shift window so cross-shift work (e.g. 15:00-16:30)
+      // credits prior-shift minutes without losing them, while closure/movement counts stay in the ending shift.
       const segStartMs = logMs - rawMins * 60000;
       const mins = rawMins > 0 ? overlapMinutes(segStartMs, logMs, opWindowStartMs, shiftEndMs) : 0;
+      const endedInWindow = logMs >= opWindowStartMs && logMs < shiftEndMs;
+      if (!endedInWindow && mins <= 0) continue;
+
       completedMinutes += mins;
 
-      if (isClosureAction(log.action)) {
-        closedJobsCount += 1;
-        if (log.machine) closedMachineSet.add(log.machine);
-      } else {
-        const label = classifyMovementAction(log.action);
-        movementCountMap.set(label, (movementCountMap.get(label) ?? 0) + 1);
+      if (endedInWindow) {
+        if (isClosureAction(log.action)) {
+          closedJobsCount += 1;
+          if (log.machine) closedMachineSet.add(log.machine);
+        } else {
+          const label = classifyMovementAction(log.action);
+          movementCountMap.set(label, (movementCountMap.get(label) ?? 0) + 1);
+        }
       }
     }
 
-    // 2. Pending intervention segments held on still-open faults inside target shift window
+    // 2. Pending intervention segments held on still-open faults overlapping target shift window
     for (const fault of input.faults) {
       for (const entry of fault.interventions) {
         if (!entry.pendingPerformanceLog) continue;
@@ -459,13 +462,16 @@ export function buildShiftWorkloadReport(input: {
           }
         }
 
-        if (endMs < opWindowStartMs || endMs >= shiftEndMs) continue;
-
         const startMs = parseIsoMs(entry.startedAt) ?? endMs - rawMins * 60000;
         const mins = rawMins > 0 ? overlapMinutes(startMs, endMs, opWindowStartMs, shiftEndMs) : 0;
+        const endedInWindow = endMs >= opWindowStartMs && endMs < shiftEndMs;
+        if (!endedInWindow && mins <= 0) continue;
+
         completedMinutes += mins;
-        const label = classifyMovementAction(entry.action);
-        movementCountMap.set(label, (movementCountMap.get(label) ?? 0) + 1);
+        if (endedInWindow) {
+          const label = classifyMovementAction(entry.action);
+          movementCountMap.set(label, (movementCountMap.get(label) ?? 0) + 1);
+        }
       }
     }
 

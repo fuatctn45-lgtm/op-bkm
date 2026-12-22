@@ -948,7 +948,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
   var logDocs = firestoreRunQuery_(projectId, accessToken, {
     from: [{ collectionId: 'performansLoglari' }],
     orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
-    limit: 250
+    limit: 450
   });
   var schedDoc = firestoreGetDoc_(projectId, accessToken, 'ayarlar/shiftScheduleConfig');
   trackAppsScriptQuota_(opDocs.length + faultDocs.length + logDocs.length + 2, '');
@@ -1095,18 +1095,21 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       }
     }
 
-    if (logMs < endedShiftStartMs || logMs > now.getTime()) continue;
     var segStartMs = logMs - rawMins * 60000;
     var mins = rawMins > 0 ? overlapShiftMins_(segStartMs, logMs, endedShiftStartMs, endedShiftEndMs) : 0;
+    var endedInWindow = logMs >= endedShiftStartMs && logMs < endedShiftEndMs;
+    if (!endedInWindow && mins <= 0) continue;
     var act = readFsStr(lf, ['action']);
     var mac = readFsStr(lf, ['machine']);
     opSummary[lKey].minutes += mins;
-    if (isClosureActionTr_(act)) {
-      opSummary[lKey].closedCount += 1;
-      if (mac) opSummary[lKey].closedMachines[mac] = true;
-    } else {
-      var mLab = classifyMovementTr_(act);
-      opSummary[lKey].movements[mLab] = (opSummary[lKey].movements[mLab] || 0) + 1;
+    if (endedInWindow) {
+      if (isClosureActionTr_(act)) {
+        opSummary[lKey].closedCount += 1;
+        if (mac) opSummary[lKey].closedMachines[mac] = true;
+      } else {
+        var mLab = classifyMovementTr_(act);
+        opSummary[lKey].movements[mLab] = (opSummary[lKey].movements[mLab] || 0) + 1;
+      }
     }
   }
 
@@ -1131,12 +1134,15 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           opSummary[iKey].workedOtherShiftRecently = true;
         }
       }
-      if (endMs < endedShiftStartMs || endMs > now.getTime()) continue;
       var iStartMs = readFsTsMs_(im.startedAt) || (endMs - iRawMins * 60000);
       var iMins = iRawMins > 0 ? overlapShiftMins_(iStartMs, endMs, endedShiftStartMs, endedShiftEndMs) : 0;
+      var iEndedInWindow = endMs >= endedShiftStartMs && endMs < endedShiftEndMs;
+      if (!iEndedInWindow && iMins <= 0) continue;
       opSummary[iKey].minutes += iMins;
-      var iLab = classifyMovementTr_(readFsStr(im, ['action']));
-      opSummary[iKey].movements[iLab] = (opSummary[iKey].movements[iLab] || 0) + 1;
+      if (iEndedInWindow) {
+        var iLab = classifyMovementTr_(readFsStr(im, ['action']));
+        opSummary[iKey].movements[iLab] = (opSummary[iKey].movements[iLab] || 0) + 1;
+      }
     }
   }
 
