@@ -379,8 +379,12 @@ export function OperatorBreakdownModal({
         }
       }
 
-      const badgeW = Math.max(48, Math.round(tr.shortLabel.length * 5.6 + 14));
-      const badgeH = 16;
+      const gapSuffix = ` · ${tr.gapMinutes} dk`;
+      const badgeW = Math.max(
+        66,
+        Math.round(tr.shortLabel.length * 5.2 + gapSuffix.length * 5.6 + 18),
+      );
+      const badgeH = 17;
 
       const clampX = (cx: number) =>
         Math.max(badgeW / 2 + 4, Math.min(trackWidth - badgeW / 2 - 4, cx));
@@ -1140,7 +1144,14 @@ export function OperatorBreakdownModal({
                                         pointerEvents="none"
                                         className="select-none"
                                       >
-                                        {tr.shortLabel}
+                                        <tspan>{tr.shortLabel}</tspan>
+                                        <tspan
+                                          fill="#FFFFFF"
+                                          fontWeight="800"
+                                          fontFamily="ui-monospace, SFMono-Regular, monospace"
+                                        >
+                                          {` · ${tr.gapMinutes} dk`}
+                                        </tspan>
                                       </text>
                                     </g>
                                   );
@@ -1591,13 +1602,13 @@ export function OperatorBreakdownModal({
                                 TRANSITION_STYLES[outgoingTr.kind].badgeClass
                               }`}
                             >
-                              {outgoingTr.shortLabel}
+                              <span>{outgoingTr.shortLabel}</span>
+                              <span className="font-extrabold text-white">
+                                · {outgoingTr.gapMinutes} dk
+                              </span>
                             </span>
                             <span className="truncate text-[11px] text-zinc-400">
                               {outgoingTr.fullLabel}
-                              {outgoingTr.gapMinutes > 0
-                                ? ` · ${formatTrDuration(outgoingTr.gapMinutes)} sonra`
-                                : ''}
                             </span>
                           </div>
                         )}
