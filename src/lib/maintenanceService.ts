@@ -947,60 +947,122 @@ export function subscribeFaults(
   );
 }
 
+const OPERATORS_CACHE_KEY = 'bakim_cache_operators_v1';
+const OPERATORS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min
+const operatorSubscribers = new Set<(operators: MaintenanceOperator[]) => void>();
+let cachedOperatorsInMemory: MaintenanceOperator[] | null = null;
+let operatorsFetchInFlight: Promise<MaintenanceOperator[]> | null = null;
+
+function mapOperatorDoc(id: string, data: Record<string, unknown>): MaintenanceOperator {
+  return {
+    id,
+    name: String(data.name ?? ''),
+    pinHash: String(data.pinHash ?? ''),
+    discipline: (data.discipline as Discipline) ?? 'Teknisyen',
+    role: (data.role as OperatorRole) ?? 'operator',
+    photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
+    activeFaultId: typeof data.activeFaultId === 'string' ? data.activeFaultId : null,
+    activeFaultMachine:
+      typeof data.activeFaultMachine === 'string' ? data.activeFaultMachine : null,
+    activeRole:
+      data.activeRole === 'primary'
+        ? ('primary' as const)
+        : data.activeRole === 'helper'
+          ? ('helper' as const)
+          : null,
+    activeJobKind:
+      data.activeJobKind === 'fault'
+        ? ('fault' as const)
+        : data.activeJobKind === 'planned'
+          ? ('planned' as const)
+          : null,
+    qrBypassUntil:
+      typeof data.qrBypassUntil === 'string' && data.qrBypassUntil.trim()
+        ? data.qrBypassUntil.trim()
+        : null,
+  };
+}
+
+function setOperatorsCacheAndNotify(list: MaintenanceOperator[]): MaintenanceOperator[] {
+  const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  cachedOperatorsInMemory = sorted;
+  writeLocalTtlCache(OPERATORS_CACHE_KEY, sorted);
+  for (const cb of operatorSubscribers) {
+    try {
+      cb(sorted);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+  return sorted;
+}
+
+function updateOperatorsCacheAndNotify(
+  updater: (prev: MaintenanceOperator[]) => MaintenanceOperator[],
+): void {
+  const base =
+    cachedOperatorsInMemory ??
+    readLocalTtlCache<MaintenanceOperator[]>(OPERATORS_CACHE_KEY, OPERATORS_CACHE_TTL_MS) ??
+    [];
+  setOperatorsCacheAndNotify(updater(base));
+}
+
 export function subscribeOperators(
   onData: (operators: MaintenanceOperator[]) => void,
   onError?: (err: Error) => void,
 ) {
+  operatorSubscribers.add(onData);
+  const cached =
+    cachedOperatorsInMemory ??
+    readLocalTtlCache<MaintenanceOperator[]>(OPERATORS_CACHE_KEY, OPERATORS_CACHE_TTL_MS);
+  if (cached !== null) {
+    cachedOperatorsInMemory = cached;
+    onData(cached);
+    return () => {
+      operatorSubscribers.delete(onData);
+    };
+  }
+
+  let cancelled = false;
   const path = 'bakimOplari';
-  const q = query(collection(db, path), where('name', '>=', ''), limit(100));
-  const isFirst = { current: true };
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      trackSnapshotReads(snapshot, 'bakimOplari', isFirst);
-      const list: MaintenanceOperator[] = snapshot.docs
-        .map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            name: String(data.name ?? ''),
-            pinHash: String(data.pinHash ?? ''),
-            discipline: (data.discipline as Discipline) ?? 'Teknisyen',
-            role: (data.role as OperatorRole) ?? 'operator',
-            photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
-            activeFaultId: typeof data.activeFaultId === 'string' ? data.activeFaultId : null,
-            activeFaultMachine:
-              typeof data.activeFaultMachine === 'string' ? data.activeFaultMachine : null,
-            activeRole:
-              data.activeRole === 'primary'
-                ? ('primary' as const)
-                : data.activeRole === 'helper'
-                  ? ('helper' as const)
-                  : null,
-            activeJobKind:
-              data.activeJobKind === 'fault'
-                ? ('fault' as const)
-                : data.activeJobKind === 'planned'
-                  ? ('planned' as const)
-                  : null,
-            qrBypassUntil:
-              typeof data.qrBypassUntil === 'string' && data.qrBypassUntil.trim()
-                ? data.qrBypassUntil.trim()
-                : null,
-          };
-        })
-        .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
-      onData(list);
+  if (!operatorsFetchInFlight) {
+    const q = query(collection(db, path), where('name', '>=', ''), limit(100));
+    operatorsFetchInFlight = getDocs(q)
+      .then((snapshot) => {
+        recordFirestoreReads(Math.max(1, snapshot.size), 'bakimOplari', false);
+        const list = snapshot.docs.map((d) =>
+          mapOperatorDoc(d.id, d.data() as Record<string, unknown>),
+        );
+        return setOperatorsCacheAndNotify(list);
+      })
+      .catch((error) => {
+        recordFirestoreErrorIfQuota(error);
+        throw error;
+      })
+      .finally(() => {
+        operatorsFetchInFlight = null;
+      });
+  }
+
+  void operatorsFetchInFlight.then(
+    (list) => {
+      if (!cancelled) onData(list);
     },
-    (error) => {
-      recordFirestoreErrorIfQuota(error);
+    (error: unknown) => {
+      if (cancelled) return;
+      const errObj = error instanceof Error ? error : new Error(String(error));
       if (onError) {
-        onError(error);
+        onError(errObj);
       } else {
         handleFirestoreError(error, OperationType.LIST, path);
       }
     },
   );
+
+  return () => {
+    cancelled = true;
+    operatorSubscribers.delete(onData);
+  };
 }
 
 export function subscribePlannedMaintenance(
@@ -1180,50 +1242,146 @@ function buildDaySplitPerformanceEntries(
   return out;
 }
 
+const LOGS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min
+const PERF_LOGS_LOOKBACK_MS = 48 * 60 * 60 * 1000; // 48 hours
+let cachedPerfLogsEntry: { ts: number; data: PerformanceLogRecord[] } | null = null;
+let perfLogsInFlight: Promise<PerformanceLogRecord[]> | null = null;
+let cachedArchivedFaultsEntry: { ts: number; data: ArchivedFaultRecord[] } | null = null;
+let archivedFaultsInFlight: Promise<ArchivedFaultRecord[]> | null = null;
+
+function mapPerformanceLogDoc(id: string, data: Record<string, unknown>): PerformanceLogRecord {
+  return {
+    id,
+    operator: String(data.operator ?? ''),
+    role: String(data.role ?? 'Ana Operatör'),
+    minutes: Number(data.minutes ?? 0) || 0,
+    machine: String(data.machine ?? ''),
+    costCenter: String(data.costCenter ?? ''),
+    jobType: String(data.jobType ?? ''),
+    action: String(data.action ?? ''),
+    shift: String(data.shift ?? ''),
+    createdAt: toDateOrNull(data.createdAt),
+  };
+}
+
+function mapArchivedFaultDoc(id: string, data: Record<string, unknown>): ArchivedFaultRecord {
+  return {
+    id,
+    machine: String(data.machine ?? ''),
+    costCenter: String(data.costCenter ?? ''),
+    closedBy: String(data.closedBy ?? ''),
+    row: Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [],
+    sheetSynced: Boolean(data.sheetSynced),
+    closedAt: toDateOrNull(data.closedAt),
+  };
+}
+
+export function invalidateLogsCache(): void {
+  cachedPerfLogsEntry = null;
+  cachedArchivedFaultsEntry = null;
+}
+
+export async function fetchPerformanceLogsCached(options?: {
+  force?: boolean;
+}): Promise<PerformanceLogRecord[]> {
+  const force = Boolean(options?.force);
+  if (
+    !force &&
+    cachedPerfLogsEntry &&
+    Date.now() - cachedPerfLogsEntry.ts < LOGS_CACHE_TTL_MS
+  ) {
+    return cachedPerfLogsEntry.data;
+  }
+  if (!force && perfLogsInFlight) {
+    return perfLogsInFlight;
+  }
+  const path = 'performansLoglari';
+  const q = query(
+    collection(db, path),
+    where('createdAt', '>=', Timestamp.fromMillis(Date.now() - PERF_LOGS_LOOKBACK_MS)),
+    orderBy('createdAt', 'desc'),
+    limit(300),
+  );
+  const req = getDocs(q)
+    .then((snapshot) => {
+      recordFirestoreReads(Math.max(1, snapshot.size), 'loglar', false);
+      const list = snapshot.docs
+        .map((d) => mapPerformanceLogDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      cachedPerfLogsEntry = { ts: Date.now(), data: list };
+      return list;
+    })
+    .catch((error) => {
+      recordFirestoreErrorIfQuota(error);
+      throw error;
+    })
+    .finally(() => {
+      if (perfLogsInFlight === req) perfLogsInFlight = null;
+    });
+
+  if (!force) perfLogsInFlight = req;
+  return req;
+}
+
+export async function fetchArchivedFaultsCached(options?: {
+  force?: boolean;
+}): Promise<ArchivedFaultRecord[]> {
+  const force = Boolean(options?.force);
+  if (
+    !force &&
+    cachedArchivedFaultsEntry &&
+    Date.now() - cachedArchivedFaultsEntry.ts < LOGS_CACHE_TTL_MS
+  ) {
+    return cachedArchivedFaultsEntry.data;
+  }
+  if (!force && archivedFaultsInFlight) {
+    return archivedFaultsInFlight;
+  }
+  const path = 'kapananArizalar';
+  const q = query(collection(db, path), where('machine', '>=', ''), limit(150));
+  const req = getDocs(q)
+    .then((snapshot) => {
+      recordFirestoreReads(Math.max(1, snapshot.size), 'arsiv', false);
+      const list = snapshot.docs
+        .map((d) => mapArchivedFaultDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0));
+      cachedArchivedFaultsEntry = { ts: Date.now(), data: list };
+      return list;
+    })
+    .catch((error) => {
+      recordFirestoreErrorIfQuota(error);
+      throw error;
+    })
+    .finally(() => {
+      if (archivedFaultsInFlight === req) archivedFaultsInFlight = null;
+    });
+
+  if (!force) archivedFaultsInFlight = req;
+  return req;
+}
+
 export function subscribePerformanceLogs(
   onData: (logs: PerformanceLogRecord[]) => void,
   onError?: (err: Error) => void,
 ) {
-  const path = 'performansLoglari';
-  const q = query(
-    collection(db, path),
-    where('createdAt', '>=', Timestamp.fromMillis(0)),
-    orderBy('createdAt', 'desc'),
-    limit(500),
-  );
-  const isFirst = { current: true };
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      trackSnapshotReads(snapshot, 'loglar', isFirst);
-      const list: PerformanceLogRecord[] = snapshot.docs
-        .map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            operator: String(data.operator ?? ''),
-            role: String(data.role ?? 'Ana Operatör'),
-            minutes: Number(data.minutes ?? 0) || 0,
-            machine: String(data.machine ?? ''),
-            costCenter: String(data.costCenter ?? ''),
-            jobType: String(data.jobType ?? ''),
-            action: String(data.action ?? ''),
-            shift: String(data.shift ?? ''),
-            createdAt: toDateOrNull(data.createdAt),
-          };
-        })
-        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
-      onData(list);
+  let cancelled = false;
+  void fetchPerformanceLogsCached().then(
+    (list) => {
+      if (!cancelled) onData(list);
     },
-    (error) => {
-      recordFirestoreErrorIfQuota(error);
+    (error: unknown) => {
+      if (cancelled) return;
+      const errObj = error instanceof Error ? error : new Error(String(error));
       if (onError) {
-        onError(error);
+        onError(errObj);
       } else {
-        handleFirestoreError(error, OperationType.LIST, path);
+        handleFirestoreError(error, OperationType.LIST, 'performansLoglari');
       }
     },
   );
+  return () => {
+    cancelled = true;
+  };
 }
 
 async function recordPerformanceEntries(
@@ -1293,10 +1451,16 @@ async function setOperatorLock(
       ...lock,
       updatedAt: serverTimestamp(),
     });
+    updateOperatorsCacheAndNotify((prev) =>
+      prev.map((op) => (op.id === opId ? { ...op, ...lock } : op)),
+    );
   } catch (error) {
     if (isFirestoreNotFoundError(error)) {
       // When unlocking a stale/non-existent operator doc, never trap the operator.
       if (lock.activeFaultId === null) {
+        updateOperatorsCacheAndNotify((prev) =>
+          prev.map((op) => (op.id === opId ? { ...op, ...lock } : op)),
+        );
         return;
       }
       // When locking an operator whose doc hasn't been synced yet, create it cleanly with required schema fields.
@@ -1317,6 +1481,15 @@ async function setOperatorLock(
             },
             { merge: true },
           );
+          const createdOp: MaintenanceOperator = {
+            ...operatorFallback,
+            id: opId,
+            ...lock,
+          };
+          updateOperatorsCacheAndNotify((prev) => [
+            ...prev.filter((op) => op.id !== opId),
+            createdOp,
+          ]);
           return;
         } catch (createErr) {
           handleFirestoreError(createErr, OperationType.WRITE, path);
@@ -1355,9 +1528,11 @@ async function releaseOperatorLocksByName(
 async function fetchLiveFaultOrFallback(fault: FaultRecord): Promise<FaultRecord | null> {
   try {
     const snap = await getDoc(doc(db, 'arizalar', fault.id));
+    recordFirestoreReads(1, 'arizalar', false);
     if (!snap.exists()) return null;
     return normalizeFaultDoc(snap.id, snap.data() as Record<string, unknown>);
-  } catch {
+  } catch (err) {
+    recordFirestoreErrorIfQuota(err);
     return fault;
   }
 }
@@ -1413,40 +1588,41 @@ export async function startOrJoinFaultWithQr(
     );
   }
 
-  // 2. Authoritative live Firestore check using rules-compliant query (where machine >= '')
-  try {
-    const activeSnap = await getDocs(
-      query(collection(db, 'arizalar'), where('machine', '>=', ''), limit(200)),
-    );
-    for (const d of activeSnap.docs) {
-      if (d.id === fault.id) continue;
-      const data = d.data() as Record<string, unknown>;
-      const statusStr = String(data.status ?? '');
-      if (statusStr !== 'Müdahalede' && statusStr !== 'Duraklatıldı') continue;
-      const assignedTo = typeof data.assignedTo === 'string' ? data.assignedTo : null;
-      const helpers = Array.isArray(data.helpers)
-        ? data.helpers.filter((h): h is string => typeof h === 'string')
-        : [];
-      if (
-        sameOperatorName(assignedTo, operator.name) ||
-        helpers.some((h) => sameOperatorName(h, operator.name))
-      ) {
-        const machineName = String(data.machine ?? 'başka bir makine');
-        if (statusStr === 'Duraklatıldı') {
+  // 2. Authoritative single-doc lock check on bakimOplari/{operator.id} (1 read instead of 200-doc arizalar scan)
+  if (operator.id) {
+    try {
+      const opSnap = await getDoc(doc(db, 'bakimOplari', operator.id));
+      recordFirestoreReads(1, 'bakimOplari', false);
+      if (opSnap.exists()) {
+        const opData = opSnap.data() as Record<string, unknown>;
+        const activeFaultId =
+          typeof opData.activeFaultId === 'string' && opData.activeFaultId.trim()
+            ? opData.activeFaultId.trim()
+            : null;
+        if (activeFaultId && activeFaultId !== fault.id) {
+          const matchedLiveFault = liveFaults?.find((f) => f.id === activeFaultId);
+          const machineName =
+            matchedLiveFault?.machine ??
+            (typeof opData.activeFaultMachine === 'string' && opData.activeFaultMachine.trim()
+              ? opData.activeFaultMachine.trim()
+              : 'başka bir makine');
+          if (matchedLiveFault?.status === 'Duraklatıldı') {
+            throw new Error(
+              `Tek Aktif İş Kilidi: "${machineName}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
+            );
+          }
           throw new Error(
-            `Tek Aktif İş Kilidi: "${machineName}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
+            `Tek Aktif İş Kilidi: Şu an "${machineName}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
           );
         }
-        throw new Error(
-          `Tek Aktif İş Kilidi: Şu an "${machineName}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
-        );
       }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Tek Aktif İş Kilidi:')) {
+        throw err;
+      }
+      recordFirestoreErrorIfQuota(err);
+      // If offline/network read fails, fall back to the local checks above
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Tek Aktif İş Kilidi:')) {
-      throw err;
-    }
-    // If offline/network query fails, fall back to the local checks above
   }
 
   const now = new Date();
@@ -1873,6 +2049,7 @@ export async function leaveFaultAsHelper(
 
   // Always release the helper's lock (including any duplicate operator docs with same name)
   await releaseOperatorLocksByName(operator, allOperators);
+  invalidateLogsCache();
 
   return {
     mins: txResult.mins,
@@ -2118,6 +2295,10 @@ export async function resumeFaultFromBreak(
         helperOp,
       );
     }
+  }
+
+  if (closedBreakEntries.length > 0) {
+    invalidateLogsCache();
   }
 
   return { resumedHelpersCount: liveFault.helpers.length };
@@ -2442,6 +2623,8 @@ export async function applyFaultPauseVariation(
       }
     }
   }
+
+  invalidateLogsCache();
 
   return { heldHelpersCount: finalActiveHelperEntries.length };
 }
@@ -2803,6 +2986,8 @@ export async function closeFaultArchiveToSheetsAndDelete(
     }
   }
 
+  invalidateLogsCache();
+
   return {
     sheetSynced,
     sheetError,
@@ -2867,7 +3052,7 @@ export async function createOperatorProfile(input: {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
-  return {
+  const created: MaintenanceOperator = {
     id: opId,
     name: input.name.trim(),
     pinHash,
@@ -2880,6 +3065,8 @@ export async function createOperatorProfile(input: {
     activeJobKind: null,
     qrBypassUntil: null,
   };
+  updateOperatorsCacheAndNotify((prev) => [...prev.filter((o) => o.id !== opId), created]);
+  return created;
 }
 
 function resolvePreservedDiscipline(
@@ -2964,6 +3151,10 @@ export async function resolveOperatorByPin(
             },
             { merge: true },
           );
+          updateOperatorsCacheAndNotify((prev) => [
+            ...prev.filter((o) => o.id !== opId),
+            updatedOp,
+          ]);
         } catch {
           // Non-fatal if offline; operator can still work locally
         }
@@ -2996,6 +3187,7 @@ export async function syncOperatorsFromVeriSheet(
   existingOperators: MaintenanceOperator[],
 ): Promise<{ total: number; updated: number }> {
   let updated = 0;
+  const updatedById = new Map<string, MaintenanceOperator>();
   for (const seed of seeds) {
     const opId = makeOperatorSlugId(seed.name);
     const existing = existingOperators.find((o) => o.id === opId);
@@ -3039,9 +3231,31 @@ export async function syncOperatorsFromVeriSheet(
         { merge: true },
       );
       updated += 1;
+      updatedById.set(opId, {
+        id: opId,
+        name: nextName,
+        pinHash,
+        discipline: nextDiscipline,
+        role: seed.role,
+        photoUrl: nextPhoto,
+        activeFaultId: existing?.activeFaultId ?? null,
+        activeFaultMachine: existing?.activeFaultMachine ?? null,
+        activeRole: existing?.activeRole ?? null,
+        activeJobKind: existing?.activeJobKind ?? null,
+        qrBypassUntil: existing?.qrBypassUntil ?? null,
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
+  }
+  if (updatedById.size > 0) {
+    updateOperatorsCacheAndNotify((prev) => {
+      const base = prev.length > 0 ? prev : existingOperators;
+      const merged = new Map<string, MaintenanceOperator>();
+      for (const op of base) merged.set(op.id, op);
+      for (const [id, op] of updatedById.entries()) merged.set(id, op);
+      return Array.from(merged.values());
+    });
   }
   return { total: seeds.length, updated };
 }
@@ -3056,6 +3270,9 @@ export async function setOperatorDiscipline(
       discipline,
       updatedAt: serverTimestamp(),
     });
+    updateOperatorsCacheAndNotify((prev) =>
+      prev.map((op) => (op.id === opId ? { ...op, discipline } : op)),
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -3065,6 +3282,7 @@ export async function deleteOperatorProfile(opId: string): Promise<void> {
   const path = `bakimOplari/${opId}`;
   try {
     await deleteDoc(doc(db, 'bakimOplari', opId));
+    updateOperatorsCacheAndNotify((prev) => prev.filter((op) => op.id !== opId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -3090,6 +3308,9 @@ export async function setOperatorQrBypass(
       qrBypassUntil: value,
       updatedAt: serverTimestamp(),
     });
+    updateOperatorsCacheAndNotify((prev) =>
+      prev.map((op) => (op.id === opId ? { ...op, qrBypassUntil: value } : op)),
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -3103,6 +3324,7 @@ export async function setAllOperatorsQrBypass(
   const value = computeQrBypassUntilValue(preset);
   const targets = operators.filter((op) => op.role !== 'admin' && op.discipline !== 'Admin');
   let count = 0;
+  const updatedIds = new Set<string>();
   for (const op of targets) {
     const path = `bakimOplari/${op.id}`;
     try {
@@ -3111,9 +3333,16 @@ export async function setAllOperatorsQrBypass(
         updatedAt: serverTimestamp(),
       });
       count += 1;
+      updatedIds.add(op.id);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
+  }
+  if (updatedIds.size > 0) {
+    updateOperatorsCacheAndNotify((prev) => {
+      const base = prev.length > 0 ? prev : operators;
+      return base.map((op) => (updatedIds.has(op.id) ? { ...op, qrBypassUntil: value } : op));
+    });
   }
   return count;
 }
@@ -3439,6 +3668,7 @@ export async function deleteAllTeamMessagesByAdmin(): Promise<number> {
           limit(300),
         ),
       );
+      recordFirestoreReads(Math.max(1, snap.size), 'mesajlar', false);
       if (snap.empty) break;
       for (const d of snap.docs) {
         await deleteDoc(doc(db, path, d.id));
@@ -3496,12 +3726,14 @@ export function subscribeSheetsWebhookUrl(onData: (url: string) => void) {
   } else {
     void getDoc(doc(db, 'ayarlar', 'sheetsConfig'))
       .then((snap) => {
+        recordFirestoreReads(1, 'ayarlar', false);
         const data = snap.data() as { sheetsWebhookUrl?: string } | undefined;
         const url = typeof data?.sheetsWebhookUrl === 'string' ? data.sheetsWebhookUrl : '';
         writeLocalTtlCache(cacheKey, url);
         onData(url);
       })
-      .catch(() => {
+      .catch((err) => {
+        recordFirestoreErrorIfQuota(err);
         onData('');
       });
   }
@@ -3536,6 +3768,7 @@ export function subscribeLogDurationSettings(
   } else {
     void getDoc(doc(db, 'ayarlar', 'logConfig'))
       .then((snap) => {
+        recordFirestoreReads(1, 'ayarlar', false);
         const data = snap.data() as
           | { helperMinLogMinutes?: unknown; primaryMinLogMinutes?: unknown }
           | undefined;
@@ -3554,7 +3787,8 @@ export function subscribeLogDurationSettings(
         writeLocalTtlCache(cacheKey, resolved);
         onData(resolved);
       })
-      .catch(() => {
+      .catch((err) => {
+        recordFirestoreErrorIfQuota(err);
         onData({ ...DEFAULT_LOG_DURATION_SETTINGS });
       });
   }
@@ -3610,6 +3844,7 @@ export function subscribePushSettings(
   } else {
     void getDoc(doc(db, 'ayarlar', 'pushConfig'))
       .then((snap) => {
+        recordFirestoreReads(1, 'ayarlar', false);
         const data = snap.data() as { vapidKey?: unknown; enabled?: unknown } | undefined;
         const resolved = {
           vapidKey: typeof data?.vapidKey === 'string' ? data.vapidKey.trim() : '',
@@ -3618,7 +3853,8 @@ export function subscribePushSettings(
         writeLocalTtlCache(cacheKey, resolved);
         onData(resolved);
       })
-      .catch(() => {
+      .catch((err) => {
+        recordFirestoreErrorIfQuota(err);
         onData({ ...DEFAULT_PUSH_SETTINGS });
       });
   }
@@ -3844,26 +4080,71 @@ function sanitizeShiftScheduleConfig(
   };
 }
 
+const SHIFT_SCHEDULE_CACHE_KEY = 'bakim_cache_shift_schedule_v1';
+const SHIFT_SCHEDULE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min
+const shiftScheduleSubscribers = new Set<(config: ShiftScheduleConfig) => void>();
+let cachedShiftScheduleInMemory: ShiftScheduleConfig | null = null;
+let shiftScheduleFetchInFlight: Promise<ShiftScheduleConfig> | null = null;
+
 export function subscribeShiftScheduleConfig(
   onData: (config: ShiftScheduleConfig) => void,
 ) {
-  const ref = doc(db, 'ayarlar', 'shiftScheduleConfig');
-  return onSnapshot(
-    ref,
-    (snap) => {
-      recordFirestoreReads(1, 'ayarlar', snap.metadata.fromCache);
-      const d = snap.data() as Partial<ShiftScheduleConfig> | undefined;
-      onData(sanitizeShiftScheduleConfig(d));
-    },
-    () => {
-      onData({
-        weeks: {},
-        savedEmails: [],
-        lastUsedEmail: null,
-        updatedBy: null,
+  shiftScheduleSubscribers.add(onData);
+  const cached =
+    cachedShiftScheduleInMemory ??
+    readLocalTtlCache<ShiftScheduleConfig>(
+      SHIFT_SCHEDULE_CACHE_KEY,
+      SHIFT_SCHEDULE_CACHE_TTL_MS,
+    );
+  if (cached !== null) {
+    const sanitized = sanitizeShiftScheduleConfig(cached);
+    cachedShiftScheduleInMemory = sanitized;
+    onData(sanitized);
+    return () => {
+      shiftScheduleSubscribers.delete(onData);
+    };
+  }
+
+  let cancelled = false;
+  if (!shiftScheduleFetchInFlight) {
+    shiftScheduleFetchInFlight = getDoc(doc(db, 'ayarlar', 'shiftScheduleConfig'))
+      .then((snap) => {
+        recordFirestoreReads(1, 'ayarlar', false);
+        const d = snap.data() as Partial<ShiftScheduleConfig> | undefined;
+        const sanitized = sanitizeShiftScheduleConfig(d);
+        cachedShiftScheduleInMemory = sanitized;
+        writeLocalTtlCache(SHIFT_SCHEDULE_CACHE_KEY, sanitized);
+        for (const cb of shiftScheduleSubscribers) {
+          try {
+            cb(sanitized);
+          } catch {
+            // Ignore subscriber errors
+          }
+        }
+        return sanitized;
+      })
+      .catch((err) => {
+        recordFirestoreErrorIfQuota(err);
+        return {
+          weeks: {},
+          savedEmails: [],
+          lastUsedEmail: null,
+          updatedBy: null,
+        } satisfies ShiftScheduleConfig;
+      })
+      .finally(() => {
+        shiftScheduleFetchInFlight = null;
       });
-    },
-  );
+  }
+
+  void shiftScheduleFetchInFlight.then((cfg) => {
+    if (!cancelled) onData(cfg);
+  });
+
+  return () => {
+    cancelled = true;
+    shiftScheduleSubscribers.delete(onData);
+  };
 }
 
 export async function saveShiftScheduleConfig(
@@ -3896,6 +4177,15 @@ export async function saveShiftScheduleConfig(
       ...normalized,
       updatedAt: serverTimestamp(),
     });
+    cachedShiftScheduleInMemory = normalized;
+    writeLocalTtlCache(SHIFT_SCHEDULE_CACHE_KEY, normalized);
+    for (const cb of shiftScheduleSubscribers) {
+      try {
+        cb(normalized);
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -3987,8 +4277,24 @@ export function subscribeFactoryMachines(
 
   let cancelled = false;
   void Promise.all([
-    getDoc(doc(db, 'ayarlar', 'machineMap')).catch(() => null),
-    getDoc(doc(db, 'ayarlar', 'machines')).catch(() => null),
+    getDoc(doc(db, 'ayarlar', 'machineMap'))
+      .then((snap) => {
+        recordFirestoreReads(1, 'ayarlar', false);
+        return snap;
+      })
+      .catch((err) => {
+        recordFirestoreErrorIfQuota(err);
+        return null;
+      }),
+    getDoc(doc(db, 'ayarlar', 'machines'))
+      .then((snap) => {
+        recordFirestoreReads(1, 'ayarlar', false);
+        return snap;
+      })
+      .catch((err) => {
+        recordFirestoreErrorIfQuota(err);
+        return null;
+      }),
   ]).then(([mapSnap, listSnap]) => {
     if (cancelled) return;
     const byKey = new Map<string, { machine: string; costCenter: string }>();
@@ -4067,6 +4373,7 @@ export function subscribeMachineQrMappings(
   );
   void getDocs(q)
     .then((snapshot) => {
+      recordFirestoreReads(Math.max(1, snapshot.size), 'diger', false);
       if (cancelled) return;
       const list: MachineQrMapping[] = snapshot.docs.map((d) => {
         const data = d.data() as Record<string, unknown>;
@@ -4085,7 +4392,8 @@ export function subscribeMachineQrMappings(
       writeLocalTtlCache(MANUAL_QR_CACHE_KEY, list);
       onData(list);
     })
-    .catch(() => {
+    .catch((err) => {
+      recordFirestoreErrorIfQuota(err);
       if (!cancelled) onData([]);
     });
 
@@ -4200,62 +4508,73 @@ export async function bulkImportMachineQrMappings(
 }
 
 export function subscribeArchivedFaults(onData: (records: ArchivedFaultRecord[]) => void) {
-  const q = query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(250));
-  const isFirst = { current: true };
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      trackSnapshotReads(snapshot, 'arsiv', isFirst);
-      const list: ArchivedFaultRecord[] = snapshot.docs
-        .map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            machine: String(data.machine ?? ''),
-            costCenter: String(data.costCenter ?? ''),
-            closedBy: String(data.closedBy ?? ''),
-            row: Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [],
-            sheetSynced: Boolean(data.sheetSynced),
-            closedAt: toDateOrNull(data.closedAt),
-          };
-        })
-        .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0));
-      onData(list);
-    },
-    (error) => {
-      recordFirestoreErrorIfQuota(error);
-      onData([]);
-    },
-  );
+  let cancelled = false;
+  void fetchArchivedFaultsCached()
+    .then((list) => {
+      if (!cancelled) onData(list);
+    })
+    .catch(() => {
+      if (!cancelled) onData([]);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
-async function getDocsFresh(q: ReturnType<typeof query>) {
+async function getDocsFresh(q: ReturnType<typeof query>, source: QuotaReadSource) {
   try {
-    return await getDocsFromServer(q);
-  } catch {
-    return await getDocs(q);
+    const snap = await getDocsFromServer(q);
+    recordFirestoreReads(Math.max(1, snap.size), source, false);
+    return snap;
+  } catch (serverErr) {
+    recordFirestoreErrorIfQuota(serverErr);
+    const snap = await getDocs(q);
+    recordFirestoreReads(Math.max(1, snap.size), source, false);
+    return snap;
   }
 }
 
-export async function manualRefreshAllData(): Promise<{
+export async function manualRefreshAllData(options?: {
+  scope?: 'faults' | 'logs' | 'admin';
+}): Promise<{
   faults?: FaultRecord[];
   operators?: MaintenanceOperator[];
   performanceLogs?: PerformanceLogRecord[];
   archivedFaults?: ArchivedFaultRecord[];
   liveVeri?: Awaited<ReturnType<typeof fetchLiveVeriSheet>>;
 }> {
+  const scope = options?.scope ?? 'faults';
+  const includeOperators = scope === 'admin';
+  const includeLogsAndArchives = scope === 'logs' || scope === 'admin';
+
   const [faultsRes, opsRes, perfRes, archRes, veriRes] = await Promise.allSettled([
-    getDocsFresh(query(collection(db, 'arizalar'), where('machine', '>=', ''), limit(200))),
-    getDocsFresh(query(collection(db, 'bakimOplari'), where('name', '>=', ''), limit(100))),
     getDocsFresh(
-      query(
-        collection(db, 'performansLoglari'),
-        where('createdAt', '>=', Timestamp.fromMillis(0)),
-        orderBy('createdAt', 'desc'),
-        limit(500),
-      ),
+      query(collection(db, 'arizalar'), where('machine', '>=', ''), limit(200)),
+      'arizalar',
     ),
-    getDocsFresh(query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(250))),
+    includeOperators
+      ? getDocsFresh(
+          query(collection(db, 'bakimOplari'), where('name', '>=', ''), limit(100)),
+          'bakimOplari',
+        )
+      : Promise.resolve(null),
+    includeLogsAndArchives
+      ? getDocsFresh(
+          query(
+            collection(db, 'performansLoglari'),
+            where('createdAt', '>=', Timestamp.fromMillis(Date.now() - PERF_LOGS_LOOKBACK_MS)),
+            orderBy('createdAt', 'desc'),
+            limit(300),
+          ),
+          'loglar',
+        )
+      : Promise.resolve(null),
+    includeLogsAndArchives
+      ? getDocsFresh(
+          query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(150)),
+          'arsiv',
+        )
+      : Promise.resolve(null),
     fetchLiveVeriSheet(DEFAULT_SPREADSHEET_ID),
   ]);
 
@@ -4274,76 +4593,27 @@ export async function manualRefreshAllData(): Promise<{
       .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
   }
 
-  if (opsRes.status === 'fulfilled') {
-    result.operators = opsRes.value.docs
-      .map((d) => {
-        const data = d.data() as Record<string, unknown>;
-        return {
-          id: d.id,
-          name: String(data.name ?? ''),
-          pinHash: String(data.pinHash ?? ''),
-          discipline: (data.discipline as Discipline) ?? 'Teknisyen',
-          role: (data.role as OperatorRole) ?? 'operator',
-          photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
-          activeFaultId: typeof data.activeFaultId === 'string' ? data.activeFaultId : null,
-          activeFaultMachine:
-            typeof data.activeFaultMachine === 'string' ? data.activeFaultMachine : null,
-          activeRole:
-            data.activeRole === 'primary'
-              ? ('primary' as const)
-              : data.activeRole === 'helper'
-                ? ('helper' as const)
-                : null,
-          activeJobKind:
-            data.activeJobKind === 'fault'
-              ? ('fault' as const)
-              : data.activeJobKind === 'planned'
-                ? ('planned' as const)
-                : null,
-          qrBypassUntil:
-            typeof data.qrBypassUntil === 'string' && data.qrBypassUntil.trim()
-              ? data.qrBypassUntil.trim()
-              : null,
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+  if (opsRes.status === 'fulfilled' && opsRes.value) {
+    const freshOps = opsRes.value.docs.map((d) =>
+      mapOperatorDoc(d.id, d.data() as Record<string, unknown>),
+    );
+    result.operators = setOperatorsCacheAndNotify(freshOps);
   }
 
-  if (perfRes.status === 'fulfilled') {
-    result.performanceLogs = perfRes.value.docs
-      .map((d) => {
-        const data = d.data() as Record<string, unknown>;
-        return {
-          id: d.id,
-          operator: String(data.operator ?? ''),
-          role: String(data.role ?? 'Ana Operatör'),
-          minutes: Number(data.minutes ?? 0) || 0,
-          machine: String(data.machine ?? ''),
-          costCenter: String(data.costCenter ?? ''),
-          jobType: String(data.jobType ?? ''),
-          action: String(data.action ?? ''),
-          shift: String(data.shift ?? ''),
-          createdAt: toDateOrNull(data.createdAt),
-        };
-      })
+  if (perfRes.status === 'fulfilled' && perfRes.value) {
+    const freshPerf = perfRes.value.docs
+      .map((d) => mapPerformanceLogDoc(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+    cachedPerfLogsEntry = { ts: Date.now(), data: freshPerf };
+    result.performanceLogs = freshPerf;
   }
 
-  if (archRes.status === 'fulfilled') {
-    result.archivedFaults = archRes.value.docs
-      .map((d) => {
-        const data = d.data() as Record<string, unknown>;
-        return {
-          id: d.id,
-          machine: String(data.machine ?? ''),
-          costCenter: String(data.costCenter ?? ''),
-          closedBy: String(data.closedBy ?? ''),
-          row: Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [],
-          sheetSynced: Boolean(data.sheetSynced),
-          closedAt: toDateOrNull(data.closedAt),
-        };
-      })
+  if (archRes.status === 'fulfilled' && archRes.value) {
+    const freshArch = archRes.value.docs
+      .map((d) => mapArchivedFaultDoc(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => (b.closedAt?.getTime() ?? 0) - (a.closedAt?.getTime() ?? 0));
+    cachedArchivedFaultsEntry = { ts: Date.now(), data: freshArch };
+    result.archivedFaults = freshArch;
   }
 
   if (veriRes.status === 'fulfilled') {
@@ -4376,6 +4646,7 @@ export async function syncPendingArchivesToWebhook(
   for (const item of pending) {
     await updateDoc(doc(db, 'kapananArizalar', item.id), { sheetSynced: true });
   }
+  invalidateLogsCache();
   return pending.length;
 }
 
@@ -4580,6 +4851,7 @@ export function subscribeDailyCleanupStatus(
   let cancelled = false;
   void getDoc(doc(db, 'ayarlar', 'dailyCleanup'))
     .then((snap) => {
+      recordFirestoreReads(1, 'ayarlar', false);
       if (cancelled) return;
       const data = snap.data() as
         | { lastRunDate?: unknown; lastDeletedCount?: unknown }
@@ -4595,6 +4867,7 @@ export function subscribeDailyCleanupStatus(
       onData(resolved);
     })
     .catch((error) => {
+      recordFirestoreErrorIfQuota(error);
       console.warn('[dailyCleanup] Durum okunamadı:', extractFirestoreErrorInfo(error));
       if (!cancelled) onData({ lastRunDate: null, lastDeletedCount: 0 });
     });
@@ -4657,6 +4930,7 @@ export async function runDailyFirestoreCleanup(options?: {
   if (!force) {
     try {
       const stateSnap = await getDoc(stateRef);
+      recordFirestoreReads(1, 'ayarlar', false);
       const stateData = stateSnap.data() as { lastRunDate?: unknown } | undefined;
       if (stateData?.lastRunDate === todayKey) {
         try {
@@ -4698,6 +4972,7 @@ export async function runDailyFirestoreCleanup(options?: {
     const archiveSnap = await getDocs(
       query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(300)),
     );
+    recordFirestoreReads(Math.max(1, archiveSnap.size), 'arsiv', false);
     const unsyncedOlder: { id: string; row: string[] }[] = [];
     const safeToDeleteIds: string[] = [];
 
@@ -4756,6 +5031,7 @@ export async function runDailyFirestoreCleanup(options?: {
         limit(500),
       ),
     );
+    recordFirestoreReads(Math.max(1, perfSnap.size), 'loglar', false);
     for (const d of perfSnap.docs) {
       try {
         await deleteDoc(doc(db, 'performansLoglari', d.id));
@@ -4775,6 +5051,7 @@ export async function runDailyFirestoreCleanup(options?: {
     const faultsSnap = await getDocs(
       query(collection(db, 'arizalar'), where('machine', '>=', ''), limit(200)),
     );
+    recordFirestoreReads(Math.max(1, faultsSnap.size), 'arizalar', false);
     for (const d of faultsSnap.docs) {
       const data = d.data() as Record<string, unknown>;
       if (String(data.status ?? '').trim() !== 'Kapandı') continue;
@@ -4787,6 +5064,10 @@ export async function runDailyFirestoreCleanup(options?: {
     }
   } catch (error) {
     recordStepError('arizalar', error);
+  }
+
+  if (deletedArchives > 0 || deletedPerformanceLogs > 0) {
+    invalidateLogsCache();
   }
 
   const totalDeleted =

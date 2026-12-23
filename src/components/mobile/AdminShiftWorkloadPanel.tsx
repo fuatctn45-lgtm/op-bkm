@@ -85,6 +85,88 @@ function formatCountdown(totalSeconds: number): string {
   return h > 0 ? `${p(h)}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
 }
 
+function ShiftCountdownBadge() {
+  const [tickNow, setTickNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTickNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const shiftInfo = getPlantShiftInfo(tickNow);
+
+  return (
+    <div className="rounded-lg border border-[#22D3EE]/35 bg-[#0D1014] px-3 py-1.5 text-right">
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+        Aktif Vardiya Bitimine
+      </div>
+      <div
+        className={`font-mono text-base font-bold tabular-nums ${
+          shiftInfo.minutesRemaining <= 5 ? 'text-amber-300' : 'text-[#22D3EE]'
+        }`}
+      >
+        {formatCountdown(shiftInfo.secondsRemaining)}
+      </div>
+    </div>
+  );
+}
+
+function ShiftWarningCountdownButton({
+  lastWarningAt,
+  sendingWarning,
+  onClick,
+}: {
+  lastWarningAt: string | null;
+  sendingWarning: boolean;
+  onClick: () => void;
+}) {
+  const [tickMs, setTickMs] = useState(() => Date.now());
+
+  const computeRemaining = (nowMs: number): number => {
+    if (!lastWarningAt) return 0;
+    const warnMs = new Date(lastWarningAt).getTime();
+    if (!Number.isFinite(warnMs)) return 0;
+    const diffSec = Math.floor((nowMs - warnMs) / 1000);
+    if (diffSec < 0 || diffSec >= 120) return 0;
+    return 120 - diffSec;
+  };
+
+  const warningRemainingSec = computeRemaining(tickMs);
+
+  useEffect(() => {
+    if (!lastWarningAt) return;
+    const initialRemaining = computeRemaining(Date.now());
+    setTickMs(Date.now());
+    if (initialRemaining <= 0) return;
+    const id = window.setInterval(() => {
+      const cur = Date.now();
+      setTickMs(cur);
+      if (computeRemaining(cur) <= 0) {
+        window.clearInterval(id);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [lastWarningAt]);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={sendingWarning}
+      className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-400 px-4 text-xs font-bold text-[#070A0D] transition-colors hover:bg-amber-300 active:scale-[0.99] disabled:opacity-60"
+    >
+      <Send className="h-4 w-4" aria-hidden="true" />
+      <span>
+        {sendingWarning
+          ? 'Gönderiliyor...'
+          : warningRemainingSec > 0
+            ? `Uyarı Aktif (${formatCountdown(warningRemainingSec)}) • Tekrar Gönder`
+            : 'Toplu 2 Dk Uyarısı Gönder'}
+      </span>
+    </button>
+  );
+}
+
 export function AdminShiftWorkloadPanel({
   operators,
   faults,
@@ -120,8 +202,9 @@ export function AdminShiftWorkloadPanel({
     setSheetNameInput(config.sheetName);
   }, [config.sheetName]);
 
+  // Update report calculation clock every 30s instead of 1s to avoid recomputing buildShiftWorkloadReport every second
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
+    const id = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -164,13 +247,6 @@ export function AdminShiftWorkloadPanel({
         r.scheduledStatus === 'planned_overtime',
     );
   }, [report.rows, showZeroOps]);
-
-  const warningRemainingSec = useMemo(() => {
-    if (!config.lastWarningAt) return 0;
-    const diffSec = Math.floor((now.getTime() - new Date(config.lastWarningAt).getTime()) / 1000);
-    if (diffSec < 0 || diffSec >= 120) return 0;
-    return 120 - diffSec;
-  }, [config.lastWarningAt, now]);
 
   const handleSaveSheetSettings = async () => {
     setSavingSheet(true);
@@ -397,18 +473,7 @@ export function AdminShiftWorkloadPanel({
               1 gün geriden koruma aktif: <strong className="text-zinc-200">Bugün + Dün</strong> kayıtları doğrulama için sistemde kalır, 2 gün öncesi otomatik silinir.
             </p>
           </div>
-          <div className="rounded-lg border border-[#22D3EE]/35 bg-[#0D1014] px-3 py-1.5 text-right">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-              Aktif Vardiya Bitimine
-            </div>
-            <div
-              className={`font-mono text-base font-bold tabular-nums ${
-                liveShift.minutesRemaining <= 5 ? 'text-amber-300' : 'text-[#22D3EE]'
-              }`}
-            >
-              {formatCountdown(liveShift.secondsRemaining)}
-            </div>
-          </div>
+          <ShiftCountdownBadge />
         </div>
 
         {/* Day Selector (Bugün / Dün) */}
@@ -570,21 +635,11 @@ export function AdminShiftWorkloadPanel({
               </strong>
             </p>
           </div>
-          <button
-            type="button"
+          <ShiftWarningCountdownButton
+            lastWarningAt={config.lastWarningAt}
+            sendingWarning={sendingWarning}
             onClick={() => void handleSendWarning()}
-            disabled={sendingWarning}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-400 px-4 text-xs font-bold text-[#070A0D] transition-colors hover:bg-amber-300 active:scale-[0.99] disabled:opacity-60"
-          >
-            <Send className="h-4 w-4" aria-hidden="true" />
-            <span>
-              {sendingWarning
-                ? 'Gönderiliyor...'
-                : warningRemainingSec > 0
-                  ? `Uyarı Aktif (${formatCountdown(warningRemainingSec)}) • Tekrar Gönder`
-                  : 'Toplu 2 Dk Uyarısı Gönder'}
-            </span>
-          </button>
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/20 pt-2.5 text-xs">

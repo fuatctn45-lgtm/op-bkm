@@ -60,6 +60,8 @@ import {
   deleteMachineQrMapping,
   deleteOperatorProfile,
   deleteTeamMessageByAdmin,
+  fetchArchivedFaultsCached,
+  fetchPerformanceLogsCached,
   findOperatorActiveFault,
   forceUnlockOperator,
   formatShortOperatorName,
@@ -87,7 +89,6 @@ import {
   setOperatorDiscipline,
   setOperatorQrBypass,
   startOrJoinFaultWithQr,
-  subscribeArchivedFaults,
   subscribeDailyCleanupStatus,
   subscribeFactoryMachines,
   subscribeFaults,
@@ -95,7 +96,6 @@ import {
   subscribeMachineQrMappings,
   subscribeMessages,
   subscribeOperators,
-  subscribePerformanceLogs,
   subscribePushSettings,
   subscribeSheetsWebhookUrl,
   subscribeShiftScheduleConfig,
@@ -253,6 +253,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const lastManualRefreshMsRef = useRef<number>(0);
   const [incomingFaultBanner, setIncomingFaultBanner] = useState<FaultRecord | null>(null);
   const [chatReadState, setChatReadState] = useState<ChatReadState | null>(null);
   const [faultsLoaded, setFaultsLoaded] = useState(false);
@@ -425,7 +426,7 @@ export default function App() {
     });
   }, [referenceLists, operators.length, operatorsLoaded]);
 
-  // Live Firestore subscriptions start immediately for PIN-only shop-floor access
+  // Before PIN login, only cached operator roster runs for PIN verification (0 extra listeners)
   useEffect(() => {
     const unsubOps = subscribeOperators(
       (list) => {
@@ -438,6 +439,21 @@ export default function App() {
         showToast('error', `Operatör listesi alınamadı: ${err.message}`);
       },
     );
+    return () => {
+      unsubOps();
+    };
+  }, []);
+
+  const isSignedInOperator = Boolean(sessionOperator);
+
+  // Start core shop-floor subscriptions only after PIN sign-in
+  useEffect(() => {
+    if (!isSignedInOperator) {
+      faultsBootstrappedRef.current = false;
+      seenFaultIdsRef.current.clear();
+      setFaultsLoaded(false);
+      return;
+    }
 
     const unsubFaults = subscribeFaults(
       (list) => {
@@ -466,10 +482,8 @@ export default function App() {
     const unsubMachineQrs = subscribeMachineQrMappings((list) => setMachineQrMappings(list));
     const unsubCleanup = subscribeDailyCleanupStatus((status) => setDailyCleanupStatus(status));
     const unsubShiftWorkload = subscribeShiftWorkloadConfig((cfg) => setShiftWorkloadConfig(cfg));
-    const unsubShiftSchedule = subscribeShiftScheduleConfig((cfg) => setShiftScheduleConfig(cfg));
 
     return () => {
-      unsubOps();
       unsubFaults();
       unsubWebhook();
       unsubLogSettings();
@@ -478,37 +492,21 @@ export default function App() {
       unsubMachineQrs();
       unsubCleanup();
       unsubShiftWorkload();
-      unsubShiftSchedule();
     };
-  }, []);
+  }, [isSignedInOperator]);
 
-  // Keep a lightweight live listener (limit 5) for incoming team messages on all signed-in tabs
-  // so the "Yeni Mesaj" badge and alerts fire immediately; expand to limit 60 when Chat or Admin is open.
-  const isSignedInOperator = Boolean(sessionOperator);
-  const needsFullChatHistory = activeTab === 'chat' || activeTab === 'admin';
+  // Keep a single fixed limit(40) team messages listener while signed in (never tear down/reopen on tab switch)
   useEffect(() => {
     if (!isSignedInOperator) {
       messagesBootstrappedRef.current = false;
       seenMessageIdsRef.current.clear();
       return;
     }
-    const maxCount = needsFullChatHistory ? 60 : 5;
     const unsubMessages = subscribeMessages(
       (list) => {
         if (!messagesBootstrappedRef.current) {
           for (const m of list) seenMessageIdsRef.current.add(m.id);
           messagesBootstrappedRef.current = true;
-        } else if (needsFullChatHistory) {
-          // When expanding from limit(5) to limit(60), seed older historical IDs without alerting
-          const newestKnownMs = list.reduce(
-            (max, m) => (seenMessageIdsRef.current.has(m.id) ? Math.max(max, m.createdAt?.getTime() ?? 0) : max),
-            0,
-          );
-          for (const m of list) {
-            if (!seenMessageIdsRef.current.has(m.id) && (m.createdAt?.getTime() ?? 0) < newestKnownMs) {
-              seenMessageIdsRef.current.add(m.id);
-            }
-          }
         }
         setMessages(list);
         setLastUpdatedAt(new Date());
@@ -516,32 +514,29 @@ export default function App() {
       () => {
         // Non-fatal if collection empty
       },
-      maxCount,
+      40,
     );
     return () => unsubMessages();
-  }, [isSignedInOperator, needsFullChatHistory]);
+  }, [isSignedInOperator]);
 
-  // Load performance logs & closed-fault archive only when Loglar or Admin tab is open
+  // Load performance logs & closed-fault archive via 2-min cached getDocs (no onSnapshot) when Loglar or Admin is open
   useEffect(() => {
+    if (!isSignedInOperator) return;
     if (activeTab !== 'logs' && activeTab !== 'admin') return;
-    const unsubPerf = subscribePerformanceLogs(
-      (list) => {
-        setPerformanceLogs(list);
-        setLastUpdatedAt(new Date());
-      },
-      () => {
-        // Non-fatal if collection empty
-      },
-    );
-    const unsubArchives = subscribeArchivedFaults((records) => {
-      setArchivedFaults(records);
-      setLastUpdatedAt(new Date());
+    let cancelled = false;
+    void Promise.all([
+      fetchPerformanceLogsCached().catch(() => null),
+      fetchArchivedFaultsCached().catch(() => null),
+    ]).then(([perfList, archiveList]) => {
+      if (cancelled) return;
+      if (perfList) setPerformanceLogs(perfList);
+      if (archiveList) setArchivedFaults(archiveList);
+      if (perfList || archiveList) setLastUpdatedAt(new Date());
     });
     return () => {
-      unsubPerf();
-      unsubArchives();
+      cancelled = true;
     };
-  }, [activeTab]);
+  }, [isSignedInOperator, activeTab]);
 
   // Automatic daily Firestore cleanup (Admin devices only, runs at most once per calendar day)
   useEffect(() => {
@@ -641,6 +636,15 @@ export default function App() {
     if (!currentOperator) return false;
     return currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
   }, [currentOperator]);
+
+  // Load shift schedule config (15-min TTL cached getDoc) only when Admin is viewing Admin tab
+  useEffect(() => {
+    if (!isAdmin || activeTab !== 'admin') return;
+    const unsubShiftSchedule = subscribeShiftScheduleConfig((cfg) => setShiftScheduleConfig(cfg));
+    return () => {
+      unsubShiftSchedule();
+    };
+  }, [isAdmin, activeTab]);
 
   const pendingFaultPushTimersRef = useRef<number[]>([]);
 
@@ -1124,10 +1128,20 @@ export default function App() {
 
   const handleManualRefresh = async () => {
     if (isRefreshing) return;
+    const MANUAL_REFRESH_COOLDOWN_MS = 30_000;
+    const elapsedMs = Date.now() - lastManualRefreshMsRef.current;
+    if (lastManualRefreshMsRef.current > 0 && elapsedMs < MANUAL_REFRESH_COOLDOWN_MS) {
+      const remainingSec = Math.max(1, Math.ceil((MANUAL_REFRESH_COOLDOWN_MS - elapsedMs) / 1000));
+      showToast('error', `Tekrar yenilemek için ${remainingSec} sn bekleyin.`);
+      return;
+    }
+    lastManualRefreshMsRef.current = Date.now();
+    const refreshScope: 'faults' | 'logs' | 'admin' =
+      activeTab === 'admin' ? 'admin' : activeTab === 'logs' ? 'logs' : 'faults';
     setIsRefreshing(true);
     try {
       const [refreshed, liveEtiket] = await Promise.all([
-        manualRefreshAllData(),
+        manualRefreshAllData({ scope: refreshScope }),
         fetchLiveEtiketQrMappings(),
       ]);
       if (liveEtiket.length > 0) setEtiketQrMappings(liveEtiket);
@@ -1594,6 +1608,11 @@ export default function App() {
     if (pendingCount > 0) {
       try {
         const sent = await syncPendingArchivesToWebhook(cleaned, archivedFaults);
+        if (sent > 0) {
+          setArchivedFaults((prev) =>
+            prev.map((a) => (!a.sheetSynced && a.row.length > 0 ? { ...a, sheetSynced: true } : a)),
+          );
+        }
         showToast(
           'success',
           `Sheets bağlantısı kaydedildi ve bekleyen ${sent} kapanan arıza doğrudan ariza-giris sekmesine yazıldı!`,
@@ -1623,6 +1642,11 @@ export default function App() {
     }
     try {
       const count = await syncPendingArchivesToWebhook(sheetsWebhookUrl, archivedFaults);
+      if (count > 0) {
+        setArchivedFaults((prev) =>
+          prev.map((a) => (!a.sheetSynced && a.row.length > 0 ? { ...a, sheetSynced: true } : a)),
+        );
+      }
       showToast(
         'success',
         count > 0
@@ -2358,6 +2382,9 @@ export default function App() {
                 adminName: currentOperator.name,
                 logSettings,
               });
+              void fetchPerformanceLogsCached()
+                .then((list) => setPerformanceLogs(list))
+                .catch(() => {});
               const actionLabel =
                 action === 'shift'
                   ? 'vardiya devri yapıldı'
