@@ -31,17 +31,23 @@ jobs:
       - name: Bağımlılıkları yükle
         run: npm install --legacy-peer-deps
 
+      - name: Pages yapılandır
+        id: pages
+        uses: actions/configure-pages@v5
+
       - name: Uygulamayı GitHub Pages için derle
         env:
           NODE_ENV: production
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+          REPO_NAME: ${{ github.event.repository.name }}
         run: |
+          if [[ "$REPO_NAME" == *.github.io ]]; then
+            export VITE_BASE_PATH="/"
+          else
+            export VITE_BASE_PATH="/${REPO_NAME}/"
+          fi
           npm run build
           rm -rf dist/assets/aistudio
           cp dist/index.html dist/404.html
-
-      - name: Pages yapılandır
-        uses: actions/configure-pages@v5
 
       - name: Derlenen çıktıyı yükle
         uses: actions/upload-pages-artifact@v3
