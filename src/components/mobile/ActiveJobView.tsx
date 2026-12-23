@@ -484,7 +484,7 @@ export function ActiveJobView({
         <section className="rounded-xl border border-white/10 bg-[#14171A] p-5">
           <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
           <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-            Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilirsiniz. Çalıştığınız süre tutulur ve arıza kapatıldığında işlenir; yalnızca sizin kilidiniz açılır. (Ana operatör arızayı kapatırsa siz de otomatik kapatılırsınız.)
+            Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilirsiniz. Çıkış yaptığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenir ve yalnızca sizin kilidiniz açılır. (Ana operatör arızayı kapatırsa siz de otomatik kapatılırsınız.)
           </p>
           <button
             type="button"
@@ -664,7 +664,7 @@ export function ActiveJobView({
                   <strong className="text-white">
                     {activeFault.helpers.map(formatShortOperatorName).join(', ')}
                   </strong>
-                  ) bu oturumdaki süreleri tutulacak, kilitleri açılacak ve arıza kapatıldığında topluca işlenecektir.
+                  ) bu oturumdaki çalışma süreleri performans kayıtlarına anlık olarak işlenecek ve kilitleri açılacaktır.
                 </div>
               </div>
             )}

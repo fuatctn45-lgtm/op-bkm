@@ -166,6 +166,9 @@ export interface PerformanceLogRecord {
   jobType: string;
   action: string;
   shift: string;
+  faultId?: string | null;
+  jobCount?: number;
+  sheetSynced?: boolean;
   createdAt: Date | null;
 }
 

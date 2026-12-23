@@ -2828,7 +2828,7 @@ export function AdminPanelView({
                       Otomatik Günlük Firestore Temizliği
                     </div>
                     <p className="mt-0.5 text-[11px] text-zinc-400">
-                      Kapanan arıza logları (Sheets’e aktarıldıktan sonra) ve 2 günden eski performans logları (Bugün + Dün korunur) otomatik silinir. Ekip sohbeti otomatik silinmez, yalnızca Admin tarafından silinir.
+                      Yalnızca Google Sheets’e aktarılmış (<code className="text-zinc-300">sheetSynced</code>) 7 günden eski kapanan arıza kayıtları ve 7 günden eski performans logları otomatik silinir (son 7 gün korunur). Ekip sohbeti otomatik silinmez, yalnızca Admin tarafından silinir.
                     </p>
                   </div>
                   <span className="shrink-0 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">

@@ -65,6 +65,7 @@ import {
   findOperatorActiveFault,
   forceUnlockOperator,
   formatShortOperatorName,
+  invalidateLogsCache,
   isFaultBreakPaused,
   isJobTypeVisibleForDiscipline,
   isOperatorQrBypassActive,
@@ -1459,8 +1460,8 @@ export default function App() {
       showToast(
         'success',
         heldHelpersCount > 0
-          ? `Süre kaydedildi ve iş kilitleri açıldı. ${heldHelpersCount} yardımcı bakımcının süresi tutuldu; arıza kapatıldığında işlenecektir.`
-          : 'Süre kaydedildi ve iş kilidiniz açıldı.',
+          ? `Çalışma süreniz performans kayıtlarına anlık olarak işlendi ve kilidiniz açıldı. (${heldHelpersCount} yardımcı bakımcının kilidi de açıldı.)`
+          : 'Çalışma süreniz performans kayıtlarına anlık olarak işlendi ve kilidiniz açıldı.',
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'İşlem kaydedilemedi.');
@@ -1500,13 +1501,13 @@ export default function App() {
       } else if (exitedDuringBreak) {
         showToast(
           'success',
-          'Duraklatma sırasında yardımcılıktan çıkıldı. Mola öncesi süreniz saklandı (arıza kapatıldığında işlenecek); yalnızca sizin kilidiniz açıldı.',
+          'Duraklatma sırasında yardımcılıktan çıkıldı. Çalışma süreniz performans kayıtlarına anlık olarak işlendi ve kilidiniz açıldı.',
         );
       } else {
         showToast(
           'success',
           logged
-            ? `Yardımcılıktan çıkıldı (${mins > 0 ? `${mins} dk` : 'çalışılan süre'} tutuldu, arıza kapatıldığında işlenecektir). Yalnızca sizin kilidiniz açıldı.`
+            ? `Yardımcılıktan çıkıldı${mins > 0 ? ` (${mins} dk)` : ''}. Çalışma süreniz performans kayıtlarına anlık olarak işlendi ve kilidiniz açıldı.`
             : 'Yardımcılıktan çıkıldı. Yalnızca sizin kilidiniz açıldı.',
         );
       }
@@ -1542,7 +1543,21 @@ export default function App() {
     setClosingFault(null);
     setSecondQrUnlockedFaultId(null);
     setSelectedActiveFaultId(null);
-    setActiveTab('faults');
+    if (activeTab === 'admin' || activeTab === 'logs') {
+      invalidateLogsCache();
+      void Promise.all([
+        fetchPerformanceLogsCached({ force: true }),
+        fetchArchivedFaultsCached({ force: true }),
+      ])
+        .then(([freshLogs, freshArchives]) => {
+          setPerformanceLogs(freshLogs);
+          setArchivedFaults(freshArchives);
+        })
+        .catch(() => {});
+    }
+    if (activeTab !== 'admin') {
+      setActiveTab('faults');
+    }
     const helperSuffix =
       processedHelpersCount > 0
         ? ` (${processedHelpersCount} yardımcı bakımcı süresi işlendi${closedHelpersCount > 0 ? ', aktif yardımcılar kapatıldı' : ''}).`
@@ -2317,6 +2332,16 @@ export default function App() {
                 force: true,
                 sheetsWebhookUrl,
               });
+              invalidateLogsCache();
+              void Promise.all([
+                fetchPerformanceLogsCached({ force: true }),
+                fetchArchivedFaultsCached({ force: true }),
+              ])
+                .then(([freshLogs, freshArchives]) => {
+                  setPerformanceLogs(freshLogs);
+                  setArchivedFaults(freshArchives);
+                })
+                .catch(() => {});
               if (res.errors.length > 0) {
                 const detail = res.errors.map((e) => `${e.step} (${e.code})`).join(', ');
                 showToast(
@@ -2382,7 +2407,8 @@ export default function App() {
                 adminName: currentOperator.name,
                 logSettings,
               });
-              void fetchPerformanceLogsCached()
+              invalidateLogsCache();
+              void fetchPerformanceLogsCached({ force: true })
                 .then((list) => setPerformanceLogs(list))
                 .catch(() => {});
               const actionLabel =
@@ -2600,8 +2626,8 @@ export default function App() {
             ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri aynı anda kaldığı yerden yeniden başlayacaktır.'
             : isHelperExit
               ? isFaultBreakPaused(target)
-                ? 'Makine QR kodu doğrulandı. Mola öncesi çalıştığınız süre saklandı (arıza kapatıldığında işlenecek); aşağıdaki butona bastığınızda arızadan çıkacak ve yalnızca sizin kilidiniz açılacaktır.'
-                : 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalıştığınız süre tutulacak (arıza kapatıldığında işlenecek) ve yalnızca sizin iş kilidiniz açılacaktır.'
+                ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenecek ve kilidiniz açılacaktır.'
+                : 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenecek ve kilidiniz açılacaktır.'
               : isJoiningHelper
                 ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda bu arızaya yardımcı bakımcı olarak katılacaksınız; desteğiniz bittiğinde çıkış için 2. kez QR okutacaksınız.'
                 : undefined;

@@ -470,7 +470,12 @@ export function AdminShiftWorkloadPanel({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-zinc-400">
-              1 gün geriden koruma aktif: <strong className="text-zinc-200">Bugün + Dün</strong> kayıtları doğrulama için sistemde kalır, 2 gün öncesi otomatik silinir.
+              Son <strong className="text-zinc-200">7 günün</strong> kayıtları korunur; veri silmeden <strong className="text-zinc-200">Bugün / Dün</strong> ve vardiya seçerek filtreleme yapabilirsiniz.
+              {config.lastResetAt && (
+                <span className="ml-1.5 text-zinc-500">
+                  (Son vardiya kapanış kaydı: {new Date(config.lastResetAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })})
+                </span>
+              )}
             </p>
           </div>
           <ShiftCountdownBadge />

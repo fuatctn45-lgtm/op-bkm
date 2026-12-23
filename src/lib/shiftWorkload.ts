@@ -314,17 +314,10 @@ export function buildShiftWorkloadReport(input: {
 
   const shiftStartMs = shift.start.getTime();
   const shiftEndMs = shift.end.getTime();
-  const globalResetMs = parseIsoMs(input.config.lastResetAt);
 
-  // Only apply an intra-shift manual reset when inspecting the live current shift.
-  // Past shifts always display their complete [shift.start, shift.end) window for Admin verification.
-  const defaultWindowStartMs =
-    isCurrentShift &&
-    globalResetMs !== null &&
-    globalResetMs > shiftStartMs &&
-    globalResetMs < shiftEndMs
-      ? globalResetMs
-      : shiftStartMs;
+  // Always show the complete [shift.start, shift.end) window without hiding earlier records
+  // after "Vardiya Sonunu Kapat & Sıfırla" (config.lastResetAt is kept purely informational).
+  const defaultWindowStartMs = shiftStartMs;
 
   const manualOvertimeSet = new Set(input.config.manualOvertimeShiftKeys ?? []);
   const manualNormalSet = new Set(input.config.manualNormalShiftKeys ?? []);

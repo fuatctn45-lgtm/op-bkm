@@ -178,7 +178,8 @@ service cloud.firestore {
     function isValidPerformanceLog(data) {
       return data.keys().hasAll(['operator', 'role', 'minutes', 'machine', 'action', 'createdAt']) &&
         data.keys().hasOnly([
-          'operator', 'role', 'minutes', 'machine', 'costCenter', 'jobType', 'action', 'shift', 'createdAt'
+          'operator', 'role', 'minutes', 'machine', 'costCenter', 'jobType', 'action', 'shift',
+          'faultId', 'jobCount', 'sheetSynced', 'createdAt'
         ]) &&
         data.operator is string && data.operator.size() >= 1 && data.operator.size() <= 120 &&
         data.role is string && data.role.size() >= 1 && data.role.size() <= 60 &&
@@ -187,7 +188,10 @@ service cloud.firestore {
         data.action is string && data.action.size() >= 1 && data.action.size() <= 160 &&
         isOptionalString(data, 'costCenter', 200) &&
         isOptionalString(data, 'jobType', 120) &&
-        isOptionalString(data, 'shift', 120);
+        isOptionalString(data, 'shift', 120) &&
+        isOptionalString(data, 'faultId', 128) &&
+        isOptionalNumberRange(data, 'jobCount', 0, 100) &&
+        (!('sheetSynced' in data) || data.sheetSynced is bool);
     }
 
     function isValidFaultUpdate(data) {
@@ -245,7 +249,7 @@ service cloud.firestore {
     }
 
     // Performance ledger (Ad & Sure) — ordered by createdAt desc (no alphabetical cutoff, no composite index)
-    // Recent records (<24h) remain immutable/protected; only aged (>24h) logs can be purged by daily cleanup
+    // Last 7 days (<168h) remain immutable/protected; only aged (>168h) logs can be purged by daily cleanup
     match /performansLoglari/{logId} {
       allow get: if isValidId(logId);
       allow list: if resource.data.createdAt is timestamp && request.query.limit <= 500;
@@ -253,7 +257,7 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isValidId(logId) &&
         resource.data.createdAt is timestamp &&
-        resource.data.createdAt < request.time - duration.value(24, 'h');
+        resource.data.createdAt < request.time - duration.value(168, 'h');
     }
 
     // Shared app settings (document-ID-scoped schema validation)

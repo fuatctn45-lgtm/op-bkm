@@ -1204,6 +1204,7 @@ function buildDaySplitPerformanceEntries(
   displayName: string,
   role: 'Ana Operatör' | 'Yardımcı',
   action: string,
+  options?: { minOneMinute?: boolean; earlierDayAction?: string },
 ): InterventionEntry[] {
   const byDay = new Map<
     string,
@@ -1226,19 +1227,29 @@ function buildDaySplitPerformanceEntries(
     byDay.set(dayKey, bucket);
   }
 
+  const sortedDayEntries = Array.from(byDay.entries()).sort(([a], [b]) => a.localeCompare(b));
   const out: InterventionEntry[] = [];
-  for (const bucket of byDay.values()) {
-    const mins = Math.round(bucket.totalMs / 60000);
-    if (mins <= 0) continue;
+  sortedDayEntries.forEach(([, bucket], idx) => {
+    let mins = Math.round(bucket.totalMs / 60000);
+    if (mins <= 0) {
+      if (options?.minOneMinute && bucket.totalMs > 0) {
+        mins = 1;
+      } else {
+        return;
+      }
+    }
+    const isLatestDay = idx === sortedDayEntries.length - 1;
+    const entryAction =
+      !isLatestDay && options?.earlierDayAction ? options.earlierDayAction : action;
     out.push({
       operator: displayName,
       role,
-      action,
+      action: entryAction,
       minutes: mins,
       ...(bucket.earliestStart ? { startedAt: bucket.earliestStart } : {}),
       ...(bucket.latestEnd ? { endedAt: bucket.latestEnd } : {}),
     });
-  }
+  });
   return out;
 }
 
@@ -1260,6 +1271,13 @@ function mapPerformanceLogDoc(id: string, data: Record<string, unknown>): Perfor
     jobType: String(data.jobType ?? ''),
     action: String(data.action ?? ''),
     shift: String(data.shift ?? ''),
+    ...(typeof data.faultId === 'string' && data.faultId.trim()
+      ? { faultId: data.faultId.trim() }
+      : {}),
+    ...(typeof data.jobCount === 'number' && Number.isFinite(data.jobCount)
+      ? { jobCount: data.jobCount }
+      : {}),
+    ...(typeof data.sheetSynced === 'boolean' ? { sheetSynced: data.sheetSynced } : {}),
     createdAt: toDateOrNull(data.createdAt),
   };
 }
@@ -1386,7 +1404,14 @@ export function subscribePerformanceLogs(
 
 async function recordPerformanceEntries(
   entries: InterventionEntry[],
-  meta: { machine: string; costCenter: string; jobType: string; shift: string },
+  meta: {
+    machine: string;
+    costCenter: string;
+    jobType: string;
+    shift: string;
+    faultId?: string | null;
+    jobCount?: number;
+  },
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
 ) {
   const path = 'performansLoglari';
@@ -1400,6 +1425,8 @@ async function recordPerformanceEntries(
     if (minRequired > 0 && roundedMins < minRequired) {
       continue;
     }
+    // When primaryMinLogMinutes === 0 (or minRequired <= 0), ensure sub-30s movements still log at least 1 min with jobCount: 1
+    const effectiveMins = minRequired <= 0 && roundedMins <= 0 ? 1 : roundedMins;
     const endedDate = toDateOrNull(e.endedAt);
     const createdAtValue =
       endedDate && endedDate.getTime() <= nowMs && nowMs - endedDate.getTime() > 60_000
@@ -1409,12 +1436,14 @@ async function recordPerformanceEntries(
       await addDoc(collection(db, path), {
         operator: e.operator,
         role: e.role,
-        minutes: roundedMins,
+        minutes: effectiveMins,
         machine: meta.machine,
         costCenter: meta.costCenter,
         jobType: meta.jobType,
         action: e.action,
         shift: meta.shift,
+        ...(meta.faultId ? { faultId: meta.faultId } : {}),
+        jobCount: typeof meta.jobCount === 'number' ? meta.jobCount : 1,
         createdAt: createdAtValue,
       });
     } catch (error) {
@@ -1582,13 +1611,13 @@ export async function startOrJoinFaultWithQr(
         `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni bir arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
       );
     }
-  } else if (operator.activeFaultId && operator.activeFaultId !== fault.id) {
+  } else if (!operator.id && operator.activeFaultId && operator.activeFaultId !== fault.id) {
     throw new Error(
       `Tek Aktif İş Kilidi: Şu an "${operator.activeFaultMachine ?? 'başka bir iş'}" üzerinde aktif göreviniz var. Yeni iş başlatmadan önce mevcut işi kapatın veya duraklatın.`,
     );
   }
 
-  // 2. Authoritative single-doc lock check on bakimOplari/{operator.id} (1 read instead of 200-doc arizalar scan)
+  // 2. Authoritative single-doc lock check on bakimOplari/{operator.id} with automatic stale-lock cleanup
   if (operator.id) {
     try {
       const opSnap = await getDoc(doc(db, 'bakimOplari', operator.id));
@@ -1599,21 +1628,93 @@ export async function startOrJoinFaultWithQr(
           typeof opData.activeFaultId === 'string' && opData.activeFaultId.trim()
             ? opData.activeFaultId.trim()
             : null;
+        const activeJobKind =
+          opData.activeJobKind === 'planned' ? 'planned' : 'fault';
         if (activeFaultId && activeFaultId !== fault.id) {
-          const matchedLiveFault = liveFaults?.find((f) => f.id === activeFaultId);
-          const machineName =
-            matchedLiveFault?.machine ??
-            (typeof opData.activeFaultMachine === 'string' && opData.activeFaultMachine.trim()
+          const fallbackMachine =
+            typeof opData.activeFaultMachine === 'string' && opData.activeFaultMachine.trim()
               ? opData.activeFaultMachine.trim()
-              : 'başka bir makine');
-          if (matchedLiveFault?.status === 'Duraklatıldı') {
-            throw new Error(
-              `Tek Aktif İş Kilidi: "${machineName}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
-            );
+              : 'başka bir makine';
+          const clearStaleLock = async () => {
+            await setOperatorLock(operator.id, {
+              activeFaultId: null,
+              activeFaultMachine: null,
+              activeRole: null,
+              activeJobKind: null,
+            });
+          };
+
+          if (activeJobKind === 'planned') {
+            const plannedSnap = await getDoc(doc(db, 'planliBakimlar', activeFaultId));
+            recordFirestoreReads(1, 'diger', false);
+            if (!plannedSnap.exists()) {
+              await clearStaleLock();
+            } else {
+              const pData = plannedSnap.data() as Record<string, unknown>;
+              const pStatus = String(pData.status ?? '').trim();
+              const pAssigned = typeof pData.assignedTo === 'string' ? pData.assignedTo : null;
+              if (pStatus !== 'Müdahalede' || !sameOperatorName(pAssigned, operator.name)) {
+                await clearStaleLock();
+              } else {
+                const pMachine =
+                  typeof pData.machine === 'string' && pData.machine.trim()
+                    ? pData.machine.trim()
+                    : fallbackMachine;
+                throw new Error(
+                  `Tek Aktif İş Kilidi: Şu an "${pMachine}" planlı bakımında aktif müdahaledesiniz. Yeni bir arızaya geçmeden önce mevcut işi tamamlayın veya duraklatın.`,
+                );
+              }
+            }
+          } else {
+            const matchedLiveFault = liveFaults?.find((f) => f.id === activeFaultId);
+            if (matchedLiveFault) {
+              const isStillActive =
+                matchedLiveFault.status === 'Müdahalede' ||
+                matchedLiveFault.status === 'Duraklatıldı';
+              const isStillOnFault =
+                sameOperatorName(matchedLiveFault.assignedTo, operator.name) ||
+                matchedLiveFault.helpers.some((h) => sameOperatorName(h, operator.name));
+              if (!isStillActive || !isStillOnFault) {
+                await clearStaleLock();
+              } else if (matchedLiveFault.status === 'Duraklatıldı') {
+                throw new Error(
+                  `Tek Aktif İş Kilidi: "${matchedLiveFault.machine}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
+                );
+              } else {
+                throw new Error(
+                  `Tek Aktif İş Kilidi: Şu an "${matchedLiveFault.machine}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
+                );
+              }
+            } else {
+              // activeFaultId is not in liveFaults -> inspect ONLY that single document (1 read) to verify or auto-clear stale lock
+              const lockedFaultSnap = await getDoc(doc(db, 'arizalar', activeFaultId));
+              recordFirestoreReads(1, 'arizalar', false);
+              if (!lockedFaultSnap.exists()) {
+                await clearStaleLock();
+              } else {
+                const lockedFault = normalizeFaultDoc(
+                  lockedFaultSnap.id,
+                  lockedFaultSnap.data() as Record<string, unknown>,
+                );
+                const isStillActive =
+                  lockedFault.status === 'Müdahalede' || lockedFault.status === 'Duraklatıldı';
+                const isStillOnFault =
+                  sameOperatorName(lockedFault.assignedTo, operator.name) ||
+                  lockedFault.helpers.some((h) => sameOperatorName(h, operator.name));
+                if (lockedFault.status === 'Kapandı' || !isStillActive || !isStillOnFault) {
+                  await clearStaleLock();
+                } else if (lockedFault.status === 'Duraklatıldı') {
+                  throw new Error(
+                    `Tek Aktif İş Kilidi: "${lockedFault.machine || fallbackMachine}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
+                  );
+                } else {
+                  throw new Error(
+                    `Tek Aktif İş Kilidi: Şu an "${lockedFault.machine || fallbackMachine}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
+                  );
+                }
+              }
+            }
           }
-          throw new Error(
-            `Tek Aktif İş Kilidi: Şu an "${machineName}" arızasında aktif müdahaledesiniz. Aynı anda 2 arızaya müdahale edilemez; önce mevcut işi kapatın veya duraklatın.`,
-          );
         }
       }
     } catch (err) {
@@ -1944,6 +2045,7 @@ export async function leaveFaultAsHelper(
             costCenter: liveFault.costCenter,
             jobType: liveFault.jobType,
             shift: liveFault.shift,
+            faultId: liveFault.id,
           },
           updatedFault: {
             ...liveFault,
@@ -2021,6 +2123,7 @@ export async function leaveFaultAsHelper(
           costCenter: liveFault.costCenter,
           jobType: liveFault.jobType,
           shift: liveFault.shift,
+          faultId: liveFault.id,
         },
         updatedFault: {
           ...liveFault,
@@ -2261,6 +2364,8 @@ export async function resumeFaultFromBreak(
             jobType: liveFault.jobType,
             action: actionLabel,
             shift: liveFault.shift,
+            faultId: liveFault.id,
+            jobCount: 0,
             createdAt: serverTimestamp(),
           });
         } catch {
@@ -2357,6 +2462,7 @@ export async function applyFaultPauseVariation(
   let pendingPrimaryMs = 0;
   let lastPendingPrimaryEndedAt: string | null = null;
   let lastPendingPrimaryEndedMs = -1;
+  const pendingPrimarySegments: InterventionEntry[] = [];
   const settledInterventions = liveFault.interventions.map((entry) => {
     if (
       entry.role === 'Ana Operatör' &&
@@ -2364,6 +2470,7 @@ export async function applyFaultPauseVariation(
       sameOperatorName(entry.operator, operator.name)
     ) {
       pendingPrimaryMs += getEntryDurationMs(entry);
+      pendingPrimarySegments.push(entry);
       const entryEndDate = toDateOrNull(entry.endedAt);
       if (entryEndDate && entryEndDate.getTime() > lastPendingPrimaryEndedMs) {
         lastPendingPrimaryEndedMs = entryEndDate.getTime();
@@ -2408,24 +2515,36 @@ export async function applyFaultPauseVariation(
     });
   }
 
-  const totalPrimaryPerfMins = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
   const primaryPerfEndedAt =
     isBreakPaused && lastPendingPrimaryEndedAt ? lastPendingPrimaryEndedAt : nowIso;
-  const primaryPerfEntries: InterventionEntry[] =
-    totalPrimaryPerfMins > 0
-      ? [
-          {
-            operator: operator.name,
-            role: 'Ana Operatör',
-            action: meta.actionText,
-            minutes: totalPrimaryPerfMins,
-            startedAt: primaryStart.toISOString(),
-            endedAt: primaryPerfEndedAt,
-            pendingPerformanceLog: false,
-            ...(note?.trim() ? { note: note.trim() } : {}),
-          },
-        ]
-      : [];
+  const primarySegmentsForPerf: InterventionEntry[] = [
+    ...pendingPrimarySegments,
+    ...primaryEntries,
+  ];
+  const allowSubMinutePrimaryLog = logSettings.primaryMinLogMinutes <= 0;
+  let primaryPerfEntries: InterventionEntry[] = buildDaySplitPerformanceEntries(
+    primarySegmentsForPerf,
+    operator.name,
+    'Ana Operatör',
+    meta.actionText,
+    { minOneMinute: allowSubMinutePrimaryLog },
+  );
+  // Guarantee sub-30s (Math.round === 0) or instant handover / part-wait still writes to performansLoglari when primaryMinLogMinutes === 0
+  if (primaryPerfEntries.length === 0 && allowSubMinutePrimaryLog) {
+    const fallbackTotalMins = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
+    primaryPerfEntries = [
+      {
+        operator: operator.name,
+        role: 'Ana Operatör',
+        action: meta.actionText,
+        minutes: Math.max(1, fallbackTotalMins),
+        startedAt: primaryStart.toISOString(),
+        endedAt: primaryPerfEndedAt,
+        pendingPerformanceLog: false,
+        ...(note?.trim() ? { note: note.trim() } : {}),
+      },
+    ];
+  }
 
   // Collect EVERY active helper + any helper with pending break/exit segments on this fault,
   // and immediately flush qualifying helper durations to performansLoglari alongside the primary operator.
@@ -2577,6 +2696,7 @@ export async function applyFaultPauseVariation(
     costCenter: liveFault.costCenter,
     jobType: liveFault.jobType,
     shift: liveFault.shift,
+    faultId: liveFault.id,
   };
   if (primaryPerfEntries.length > 0) {
     await recordPerformanceEntries(primaryPerfEntries, perfMeta, logSettings);
@@ -2615,6 +2735,8 @@ export async function applyFaultPauseVariation(
             jobType: liveFault.jobType,
             action: actionLabel,
             shift: liveFault.shift,
+            faultId: liveFault.id,
+            jobCount: 0,
             createdAt: serverTimestamp(),
           });
         } catch {
@@ -2680,10 +2802,11 @@ export function buildClosingEntriesPreview(
       : Math.max(0, now.getTime() - primaryStart.getTime());
   const primaryMins = Math.round(currentPrimaryMs / 60000);
 
-  // Sum any held pending primary break-pause segments for this closing operator so performansLoglari gets exact combined minutes
+  // Sum any held pending primary break-pause segments for this closing operator so performansLoglari gets exact combined/day-split minutes
   let pendingPrimaryMs = 0;
   let lastPendingPrimaryEndedAt: string | null = null;
   let lastPendingPrimaryEndedMs = -1;
+  const pendingPrimarySegments: InterventionEntry[] = [];
   for (const seg of fault.interventions) {
     if (
       seg.role === 'Ana Operatör' &&
@@ -2691,6 +2814,7 @@ export function buildClosingEntriesPreview(
       sameOperatorName(seg.operator, primaryOperatorName)
     ) {
       pendingPrimaryMs += getEntryDurationMs(seg);
+      pendingPrimarySegments.push(seg);
       const segEndDate = toDateOrNull(seg.endedAt);
       if (segEndDate && segEndDate.getTime() > lastPendingPrimaryEndedMs) {
         lastPendingPrimaryEndedMs = segEndDate.getTime();
@@ -2698,7 +2822,11 @@ export function buildClosingEntriesPreview(
       }
     }
   }
-  const primaryCombinedPerfMinutes = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
+  const allowSubMinutePrimaryLog = logSettings.primaryMinLogMinutes <= 0;
+  const rawPrimaryCombinedPerfMinutes = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
+  const primaryCombinedPerfMinutes = allowSubMinutePrimaryLog
+    ? Math.max(1, rawPrimaryCombinedPerfMinutes)
+    : rawPrimaryCombinedPerfMinutes;
   const primaryPerformanceEndedAt =
     fault.status === 'Duraklatıldı' && pendingPrimaryMs > 0 && lastPendingPrimaryEndedAt
       ? lastPendingPrimaryEndedAt
@@ -2722,6 +2850,25 @@ export function buildClosingEntriesPreview(
     startedAt: primaryStart.toISOString(),
     endedAt: primaryPerformanceEndedAt,
   };
+
+  // Day-split primary segments (pre-break + active) so midnight-spanning work credits each day accurately
+  const primarySegmentsForPerf: InterventionEntry[] = [
+    ...pendingPrimarySegments,
+    ...(fault.status !== 'Duraklatıldı' && currentPrimaryMs > 0 ? [primaryClosingEntry] : []),
+  ];
+  let primaryPerformanceEntries: InterventionEntry[] = buildDaySplitPerformanceEntries(
+    primarySegmentsForPerf,
+    primaryOperatorName,
+    'Ana Operatör',
+    'ARIZAYI KAPATTI',
+    {
+      minOneMinute: allowSubMinutePrimaryLog,
+      earlierDayAction: 'ARIZA MÜDAHALESİ (ÖNCEKİ GÜN)',
+    },
+  );
+  if (primaryPerformanceEntries.length === 0 && allowSubMinutePrimaryLog) {
+    primaryPerformanceEntries = [primaryPerformanceEntry];
+  }
 
   // Capture currently active helper sessions at fault close
   const activeHelperSegments: InterventionEntry[] = [];
@@ -2834,6 +2981,7 @@ export function buildClosingEntriesPreview(
     now,
     primaryClosingEntry,
     primaryPerformanceEntry,
+    primaryPerformanceEntries,
     helperPerformanceEntries,
     closingEntries,
     finalInterventions,
@@ -2860,7 +3008,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
 
   const {
     now,
-    primaryPerformanceEntry,
+    primaryPerformanceEntries,
     helperPerformanceEntries,
     finalInterventions,
     totalMinutes,
@@ -2901,14 +3049,17 @@ export async function closeFaultArchiveToSheetsAndDelete(
   }
 
   // STEP 3: Persist Ad & Süre performance rows to performansLoglari
-  // Primary uses normal primaryMinLogMinutes; combined helper entries already passed helperMinLogMinutes on total fault time.
+  // Primary uses day-split entries (min 1 min when primaryMinLogMinutes === 0); helper entries already passed helperMinLogMinutes on total fault time.
   const perfMeta = {
     machine: liveFault.machine,
     costCenter: liveFault.costCenter,
     jobType: liveFault.jobType,
     shift: liveFault.shift,
+    faultId: liveFault.id,
   };
-  await recordPerformanceEntries([primaryPerformanceEntry], perfMeta, logSettings);
+  if (primaryPerformanceEntries.length > 0) {
+    await recordPerformanceEntries(primaryPerformanceEntries, perfMeta, logSettings);
+  }
   if (helperPerformanceEntries.length > 0) {
     await recordPerformanceEntries(helperPerformanceEntries, perfMeta, {
       ...logSettings,
@@ -2945,6 +3096,8 @@ export async function closeFaultArchiveToSheetsAndDelete(
             jobType: liveFault.jobType,
             action: actionLabel,
             shift: liveFault.shift,
+            faultId: liveFault.id,
+            jobCount: 0,
             createdAt: serverTimestamp(),
           });
         } catch {
@@ -3551,6 +3704,7 @@ export async function pausePlannedOrderForUrgent(
     costCenter: order.costCenter,
     jobType: 'PLANLI BAKIM',
     shift: '',
+    faultId: order.id,
   });
 }
 
@@ -3606,6 +3760,7 @@ export async function completePlannedOrder(
     costCenter: order.costCenter,
     jobType: 'PLANLI BAKIM',
     shift: '',
+    faultId: order.id,
   });
 }
 
@@ -4877,9 +5032,9 @@ export function subscribeDailyCleanupStatus(
 }
 
 /**
- * Automatically purges previous-day closed archives (already synced to Sheets),
- * performance logs older than yesterday (2+ days old / strictly >24h), and any stray closed faults
- * so Firestore stays lightweight without keeping old history.
+ * Automatically purges closed archives older than 7 days (ONLY when sheetSynced === true),
+ * performance logs older than 7 days (strictly >168h), and any stray closed faults
+ * so Firestore retains the last 7 full days of history without premature deletion.
  * Team chat messages (mesajlar) are intentionally preserved and only deleted manually by Admin.
  */
 export async function runDailyFirestoreCleanup(options?: {
@@ -4889,10 +5044,11 @@ export async function runDailyFirestoreCleanup(options?: {
   const now = new Date();
   const todayKey = getLocalDateKey(now);
   const startOfTodayMs = getStartOfTodayMs(now);
-  // Keep 1 full day behind (Today + Yesterday) for Admin shift workload verification; delete 2+ days old
-  const startOfYesterdayMs = startOfTodayMs - 24 * 60 * 60 * 1000;
-  // Also enforce strict >24h + 60s skew margin to match firestore.rules delete guard on performansLoglari
-  const perfDeleteCutoffMs = Math.min(startOfYesterdayMs, now.getTime() - 24 * 60 * 60 * 1000 - 60_000);
+  // Keep 7 full days of history; only purge records strictly older than 7 days (168 hours)
+  const retentionMs = 7 * 24 * 60 * 60 * 1000;
+  const retentionCutoffMs = startOfTodayMs - retentionMs;
+  // Also enforce strict >168h + 60s skew margin to match firestore.rules delete guard on performansLoglari
+  const perfDeleteCutoffMs = Math.min(retentionCutoffMs, now.getTime() - retentionMs - 60_000);
   const force = Boolean(options?.force);
   const webhookUrl = (options?.sheetsWebhookUrl ?? '').trim();
   const localDoneKey = 'bakim_daily_cleanup_done_date_v1';
@@ -4967,7 +5123,7 @@ export async function runDailyFirestoreCleanup(options?: {
   let deletedMessages = 0;
   let deletedClosedFaults = 0;
 
-  // 1. Clean previous-day closed fault archives (kapananArizalar) — rules-compliant query (where machine >= '')
+  // 1. Clean closed fault archives (kapananArizalar) older than 7 days — ONLY delete sheetSynced: true records
   try {
     const archiveSnap = await getDocs(
       query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(300)),
@@ -4979,19 +5135,20 @@ export async function runDailyFirestoreCleanup(options?: {
     for (const d of archiveSnap.docs) {
       const data = d.data() as Record<string, unknown>;
       const closedAt = toDateOrNull(data.closedAt);
-      if (!closedAt || closedAt.getTime() >= startOfYesterdayMs) continue;
+      if (!closedAt || closedAt.getTime() >= retentionCutoffMs) continue;
 
-      const sheetSynced = Boolean(data.sheetSynced);
+      const sheetSynced = data.sheetSynced === true;
       const row = Array.isArray(data.row) ? data.row.map((c) => String(c ?? '')) : [];
 
-      if (sheetSynced || !webhookUrl || row.length === 0) {
+      if (sheetSynced) {
         safeToDeleteIds.push(d.id);
-      } else {
+      } else if (webhookUrl && row.length > 0) {
         unsyncedOlder.push({ id: d.id, row });
       }
     }
 
-    // If a Sheets webhook is configured and older closed records are still unsynced, push them first before deleting
+    // If a Sheets webhook is configured and 7+ day old closed records are still unsynced, sync them first;
+    // ONLY delete once confirmed synced (never delete unsynced records).
     if (webhookUrl && unsyncedOlder.length > 0) {
       try {
         const res = await sendRowsToSheetsWebhook(
@@ -5020,7 +5177,7 @@ export async function runDailyFirestoreCleanup(options?: {
     recordStepError('kapananArizalar', error);
   }
 
-  // 2. Clean performance logs older than yesterday (single-field createdAt index, strictly >24h)
+  // 2. Clean performance logs older than 7 days (single-field createdAt index, strictly >168h)
   try {
     const perfSnap = await getDocs(
       query(

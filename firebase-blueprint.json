@@ -106,6 +106,9 @@
         "jobType": { "type": "string", "maxLength": 120 },
         "action": { "type": "string", "maxLength": 160 },
         "shift": { "type": "string", "maxLength": 120 },
+        "faultId": { "type": "string", "maxLength": 128 },
+        "jobCount": { "type": "number" },
+        "sheetSynced": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["operator", "role", "minutes", "machine", "action", "createdAt"]
