@@ -284,19 +284,9 @@ function classifyDisciplineJobType(jobType: string | null | undefined): {
 }
 
 export function isJobTypeVisibleForDiscipline(
-  jobType: string | null | undefined,
-  discipline: Discipline,
+  _jobType: string | null | undefined,
+  _discipline: Discipline,
 ): boolean {
-  if (discipline === 'Admin' || discipline === 'Teknisyen') {
-    return true;
-  }
-  const { isElektrik, isMekanik } = classifyDisciplineJobType(jobType);
-  // General job types (İSG, Planlı Bakım, Genel Arıza, etc.) stay visible to all disciplines
-  if (!isElektrik && !isMekanik) {
-    return true;
-  }
-  if (discipline === 'Elektrik') return isElektrik;
-  if (discipline === 'Mekanik') return isMekanik;
   return true;
 }
 

@@ -520,22 +520,6 @@ export default function App() {
     return () => unsubMessages();
   }, [isSignedInOperator]);
 
-  // Load performance logs once upon operator sign-in using 2-min TTL cache (zero new onSnapshot)
-  useEffect(() => {
-    if (!isSignedInOperator) return;
-    let cancelled = false;
-    void fetchPerformanceLogsCached()
-      .then((perfList) => {
-        if (!cancelled && perfList) {
-          setPerformanceLogs(perfList);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [isSignedInOperator]);
-
   // Load performance logs & closed-fault archive via 2-min cached getDocs (no onSnapshot) when Loglar or Admin is open
   useEffect(() => {
     if (!isSignedInOperator) return;
@@ -1475,9 +1459,6 @@ export default function App() {
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
-      void fetchPerformanceLogsCached({ force: true })
-        .then((fresh) => setPerformanceLogs(fresh))
-        .catch(() => {});
       showToast(
         'success',
         heldHelpersCount > 0
@@ -1520,9 +1501,6 @@ export default function App() {
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
-      void fetchPerformanceLogsCached({ force: true })
-        .then((fresh) => setPerformanceLogs(fresh))
-        .catch(() => {});
       if (alreadyClosed) {
         showToast(
           'success',
@@ -1587,10 +1565,6 @@ export default function App() {
             setPerformanceLogs(freshLogs);
             setArchivedFaults(freshArchives);
           })
-          .catch(() => {});
-      } else {
-        void fetchPerformanceLogsCached({ force: true })
-          .then((freshLogs) => setPerformanceLogs(freshLogs))
           .catch(() => {});
       }
     }
@@ -2157,7 +2131,6 @@ export default function App() {
         {activeTab === 'faults' && (
           <LiveFaultBoard
             faults={faults}
-            performanceLogs={performanceLogs}
             currentOperator={currentOperator}
             isAdmin={isAdmin}
             canBypassQr={canBypassQr}
