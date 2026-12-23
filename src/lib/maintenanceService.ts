@@ -4449,8 +4449,8 @@ export async function saveShiftWorkloadConfig(
   return normalized;
 }
 
-const VALID_SHIFT_SLOTS = new Set<ShiftSlotCode>(['v1', 'v2', 'v3', 'off']);
-const VALID_OVERTIME_SHIFTS = new Set<'v1' | 'v2' | 'v3'>(['v1', 'v2', 'v3']);
+const VALID_SHIFT_SLOTS = new Set<ShiftSlotCode>(['v1', 'v2', 'v3', 'g0818', 'off']);
+const VALID_OVERTIME_SHIFTS = new Set<'v1' | 'v2' | 'v3' | 'g0818'>(['v1', 'v2', 'v3', 'g0818']);
 const VALID_SCHEDULE_DAYS = new Set<ScheduleDayCode>([
   'mon',
   'tue',

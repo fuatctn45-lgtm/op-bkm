@@ -47,6 +47,13 @@ export const SHIFT_SLOT_META: Record<
     hours: '16:00 – 24:00',
     badgeText: '3. Vrd (16-24)',
   },
+  g0818: {
+    code: 'g0818',
+    label: 'Gündüz (Sabit Mesai)',
+    shortLabel: 'Gündüz (08-18)',
+    hours: '08:00 – 18:00',
+    badgeText: '08-18',
+  },
   off: {
     code: 'off',
     label: 'İzinli / Plan Dışı',
@@ -156,7 +163,12 @@ export function getAllScheduledOvertimeEntries(
 ): { weekStartIso: string; entry: WeekendOvertimeEntry }[] {
   const collected: { weekStartIso: string; entry: WeekendOvertimeEntry }[] = [];
   const seenIds = new Set<string>();
-  const shiftRank: Record<'v1' | 'v2' | 'v3', number> = { v1: 1, v2: 2, v3: 3 };
+  const shiftRank: Record<'v1' | 'v2' | 'v3' | 'g0818', number> = {
+    v1: 1,
+    v2: 2,
+    g0818: 2.5,
+    v3: 3,
+  };
 
   for (const [weekKey, plan] of Object.entries(config.weeks || {})) {
     for (const entry of plan?.overtime || []) {
@@ -219,11 +231,12 @@ export function getWeeklyPlanOrEmpty(
   };
 }
 
-/** Rotates shifts by 1 step for the following week: v1 -> v2 -> v3 -> v1 (off stays off). */
+/** Rotates shifts by 1 step for the following week: v1 -> v2 -> v3 -> v1 (g0818 and off stay fixed). */
 export function rotateShiftSlot(slot: ShiftSlotCode): ShiftSlotCode {
   if (slot === 'v1') return 'v2';
   if (slot === 'v2') return 'v3';
   if (slot === 'v3') return 'v1';
+  if (slot === 'g0818') return 'g0818';
   return 'off';
 }
 
@@ -274,14 +287,14 @@ export function resolveOperatorScheduledStatus(
     (entry) =>
       entry.operatorId === operatorId &&
       entry.dateIso === targetDateIso &&
-      entry.shift === targetShiftId,
+      (entry.shift === targetShiftId || (entry.shift === 'g0818' && targetShiftId === 'v2')),
   );
   if (overtimeMatch) {
     return {
       status: 'planned_overtime',
       plannedShift: targetShiftId,
       overtimeEntry: overtimeMatch,
-      label: `Planlı Mesai (${SHIFT_SLOT_META[targetShiftId].shortLabel})`,
+      label: `Planlı Mesai (${SHIFT_SLOT_META[overtimeMatch.shift].shortLabel})`,
     };
   }
 
@@ -304,6 +317,14 @@ export function resolveOperatorScheduledStatus(
 
   if (!assigned) {
     return { status: 'unscheduled', plannedShift: null, label: 'Plansız' };
+  }
+
+  if (assigned === 'g0818' && targetShiftId === 'v2') {
+    return {
+      status: 'planned_shift',
+      plannedShift: 'v2',
+      label: 'Gündüz (08:00–18:00)',
+    };
   }
 
   if (assigned === targetShiftId) {
@@ -353,6 +374,15 @@ export function getOperatorTodayScheduleTag(
     (o) => o.operatorId === operatorId && o.dateIso === todayIso,
   );
   if (todayOvertime) {
+    if (todayOvertime.shift === 'g0818') {
+      const onNow = h >= 8 && h < 18;
+      return {
+        isOnDutyNow: onNow,
+        isOvertimeNow: onNow,
+        shortTag: '08-18',
+        plannedShift: 'g0818',
+      };
+    }
     const onNow = todayOvertime.shift === currentShiftId;
     return {
       isOnDutyNow: onNow,
@@ -380,6 +410,15 @@ export function getOperatorTodayScheduleTag(
       isOvertimeNow: false,
       shortTag: 'İzinli',
       plannedShift: 'off',
+    };
+  }
+
+  if (assigned === 'g0818') {
+    return {
+      isOnDutyNow: h >= 8 && h < 18,
+      isOvertimeNow: false,
+      shortTag: '08-18',
+      plannedShift: 'g0818',
     };
   }
 
@@ -422,7 +461,12 @@ function sortOperatorsForReport(ops: MaintenanceOperator[]): MaintenanceOperator
 }
 
 export function sortOvertimeEntries(entries: WeekendOvertimeEntry[]): WeekendOvertimeEntry[] {
-  const shiftRank: Record<'v1' | 'v2' | 'v3', number> = { v1: 1, v2: 2, v3: 3 };
+  const shiftRank: Record<'v1' | 'v2' | 'v3' | 'g0818', number> = {
+    v1: 1,
+    v2: 2,
+    g0818: 2.5,
+    v3: 3,
+  };
   return [...entries].sort((a, b) => {
     if (a.dateIso !== b.dateIso) return a.dateIso.localeCompare(b.dateIso);
     if (a.shift !== b.shift) return shiftRank[a.shift] - shiftRank[b.shift];
@@ -440,7 +484,7 @@ export interface BuiltScheduleReport {
     rangeLabel: string;
     weekdayRangeLabel: string;
     shifts: {
-      shiftId: PlantShiftId;
+      shiftId: PlantShiftId | 'g0818';
       label: string;
       hours: string;
       operators: MaintenanceOperator[];
@@ -473,23 +517,23 @@ export function buildShiftScheduleReport(input: {
             { title: '2. Hafta (Önümüzdeki Hafta)', iso: nextWeekIso },
           ];
 
-  const fieldOperators = sortOperatorsForReport(
-    input.operators.filter((op) => op.role !== 'admin' && op.discipline !== 'Admin'),
-  );
+  const allPersonnel = sortOperatorsForReport(input.operators);
 
   const thisWeekSatIso = getDateIsoForWeekDay(thisWeekIso, 'sat');
   const thisWeekSunIso = getDateIsoForWeekDay(thisWeekIso, 'sun');
 
   const weekBlocks = selectedWeeks.map((w) => {
     const plan = getWeeklyPlanOrEmpty(input.config, w.iso);
-    const shiftIds: PlantShiftId[] = ['v1', 'v2', 'v3'];
-    const shifts = shiftIds.map((shiftId) => ({
-      shiftId,
-      label: SHIFT_SLOT_META[shiftId].label,
-      hours: SHIFT_SLOT_META[shiftId].hours,
-      operators: fieldOperators.filter((op) => plan.assignments[op.id] === shiftId),
-    }));
-    const offOperators = fieldOperators.filter((op) => plan.assignments[op.id] === 'off');
+    const baseShiftIds: (PlantShiftId | 'g0818')[] = ['v1', 'v2', 'v3', 'g0818'];
+    const shifts = baseShiftIds
+      .map((shiftId) => ({
+        shiftId,
+        label: SHIFT_SLOT_META[shiftId].label,
+        hours: SHIFT_SLOT_META[shiftId].hours,
+        operators: allPersonnel.filter((op) => plan.assignments[op.id] === shiftId),
+      }))
+      .filter((sh) => sh.shiftId !== 'g0818' || sh.operators.length > 0);
+    const offOperators = allPersonnel.filter((op) => plan.assignments[op.id] === 'off');
 
     let combinedOvertime = [...(plan.overtime || [])];
     if (

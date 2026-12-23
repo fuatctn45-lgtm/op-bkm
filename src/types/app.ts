@@ -237,7 +237,7 @@ export interface ShiftWorkloadConfig {
   manualNormalShiftKeys?: string[];
 }
 
-export type ShiftSlotCode = 'v1' | 'v2' | 'v3' | 'off';
+export type ShiftSlotCode = 'v1' | 'v2' | 'v3' | 'g0818' | 'off';
 
 export type ScheduleDayCode = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
 
@@ -248,13 +248,13 @@ export interface WeekendOvertimeEntry {
   discipline: Discipline;
   day: ScheduleDayCode;
   dateIso: string; // YYYY-MM-DD
-  shift: 'v1' | 'v2' | 'v3';
+  shift: 'v1' | 'v2' | 'v3' | 'g0818';
   note?: string;
 }
 
 export interface WeeklyShiftPlan {
   weekStartIso: string; // Monday YYYY-MM-DD
-  /** Map of operatorId -> weekly shift ('v1' | 'v2' | 'v3' | 'off') */
+  /** Map of operatorId -> weekly shift ('v1' | 'v2' | 'v3' | 'g0818' | 'off') */
   assignments: Record<string, ShiftSlotCode>;
   /** Weekend & extra overtime entries for this week */
   overtime: WeekendOvertimeEntry[];

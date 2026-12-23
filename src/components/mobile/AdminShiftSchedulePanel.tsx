@@ -65,6 +65,7 @@ const DISCIPLINE_FILTERS: { id: 'ALL' | Discipline; label: string }[] = [
   { id: 'Mekanik', label: 'Mekanik' },
   { id: 'Elektrik', label: 'Elektrik' },
   { id: 'Teknisyen', label: 'Teknisyen' },
+  { id: 'Admin', label: 'Yönetici' },
 ];
 
 const SHIFT_BUTTONS: {
@@ -92,6 +93,12 @@ const SHIFT_BUTTONS: {
     activeClass: 'border-amber-400/70 bg-amber-500/20 text-amber-200',
   },
   {
+    code: 'g0818',
+    short: '08-18',
+    hours: 'Sabit',
+    activeClass: 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200',
+  },
+  {
     code: 'off',
     short: 'İzin',
     hours: 'Yok',
@@ -99,11 +106,63 @@ const SHIFT_BUTTONS: {
   },
 ];
 
-const OVERTIME_SHIFT_BUTTONS: { code: PlantShiftId; label: string; hours: string }[] = [
+const OVERTIME_SHIFT_BUTTONS: { code: PlantShiftId | 'g0818'; label: string; hours: string }[] = [
   { code: 'v1', label: '1. Vardiya', hours: '00:00–08:00' },
   { code: 'v2', label: '2. Vardiya', hours: '08:00–16:00' },
   { code: 'v3', label: '3. Vardiya', hours: '16:00–24:00' },
+  { code: 'g0818', label: 'Gündüz', hours: '08:00–18:00' },
 ];
+
+function isAdminOperator(op: MaintenanceOperator): boolean {
+  return op.role === 'admin' || op.discipline === 'Admin';
+}
+
+function getDefaultAdminShiftSlot(op: MaintenanceOperator): ShiftSlotCode | undefined {
+  if (!isAdminOperator(op)) return undefined;
+  const upperName = op.name.toLocaleUpperCase('tr-TR');
+  if (upperName.includes('FUAT')) return 'g0818';
+  if (upperName.includes('AYKUT')) return 'v2';
+  return undefined;
+}
+
+function applyAdminShiftDefaults(
+  baseConfig: ShiftScheduleConfig,
+  operators: MaintenanceOperator[],
+  weekIsos: string[],
+): ShiftScheduleConfig {
+  const adminDefaults: { id: string; slot: ShiftSlotCode }[] = [];
+  for (const op of operators) {
+    const defSlot = getDefaultAdminShiftSlot(op);
+    if (defSlot) {
+      adminDefaults.push({ id: op.id, slot: defSlot });
+    }
+  }
+  if (adminDefaults.length === 0) return baseConfig;
+
+  let changed = false;
+  const nextWeeks: Record<string, WeeklyShiftPlan> = { ...(baseConfig.weeks || {}) };
+
+  for (const weekIso of weekIsos) {
+    const currentPlan = getWeeklyPlanOrEmpty(baseConfig, weekIso);
+    let weekChanged = false;
+    const nextAssignments: Record<string, ShiftSlotCode> = { ...currentPlan.assignments };
+    for (const def of adminDefaults) {
+      if (!nextAssignments[def.id]) {
+        nextAssignments[def.id] = def.slot;
+        weekChanged = true;
+      }
+    }
+    if (weekChanged) {
+      nextWeeks[weekIso] = {
+        ...currentPlan,
+        assignments: nextAssignments,
+      };
+      changed = true;
+    }
+  }
+
+  return changed ? { ...baseConfig, weeks: nextWeeks } : baseConfig;
+}
 
 function parseEmailList(raw: string): string[] {
   const parts = raw
@@ -135,7 +194,9 @@ export function AdminShiftSchedulePanel({
 
   const [activeWeekTab, setActiveWeekTab] = useState<'this' | 'next'>('this');
   const [disciplineFilter, setDisciplineFilter] = useState<'ALL' | Discipline>('ALL');
-  const [draftConfig, setDraftConfig] = useState<ShiftScheduleConfig>(config);
+  const [draftConfig, setDraftConfig] = useState<ShiftScheduleConfig>(() =>
+    applyAdminShiftDefaults(config, operators, [thisWeekIso, nextWeekIso]),
+  );
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(
@@ -150,7 +211,7 @@ export function AdminShiftSchedulePanel({
 
   const [otOperatorId, setOtOperatorId] = useState('');
   const [otDateIso, setOtDateIso] = useState<string>(() => getDateIsoForWeekDay(getWeekMondayIso(new Date(), 0), 'sat'));
-  const [otShift, setOtShift] = useState<PlantShiftId>('v2');
+  const [otShift, setOtShift] = useState<PlantShiftId | 'g0818'>('v2');
   const [otNote, setOtNote] = useState('');
 
   // Report & Email controls
@@ -169,9 +230,9 @@ export function AdminShiftSchedulePanel({
   // Sync incoming Firestore config when user does not have unsaved local edits
   useEffect(() => {
     if (!isDirty) {
-      setDraftConfig(config);
+      setDraftConfig(applyAdminShiftDefaults(config, operators, [thisWeekIso, nextWeekIso]));
     }
-  }, [config, isDirty]);
+  }, [config, operators, isDirty, thisWeekIso, nextWeekIso]);
 
   useEffect(() => {
     if (!emailInput && config.lastUsedEmail) {
@@ -186,13 +247,11 @@ export function AdminShiftSchedulePanel({
       Teknisyen: 2,
       Admin: 3,
     };
-    return operators
-      .filter((op) => op.role !== 'admin' && op.discipline !== 'Admin')
-      .sort((a, b) => {
-        const d = (discOrder[a.discipline] ?? 9) - (discOrder[b.discipline] ?? 9);
-        if (d !== 0) return d;
-        return a.name.localeCompare(b.name, 'tr');
-      });
+    return [...operators].sort((a, b) => {
+      const d = (discOrder[a.discipline] ?? 9) - (discOrder[b.discipline] ?? 9);
+      if (d !== 0) return d;
+      return a.name.localeCompare(b.name, 'tr');
+    });
   }, [operators]);
 
   useEffect(() => {
@@ -209,6 +268,9 @@ export function AdminShiftSchedulePanel({
 
   const visibleOperators = useMemo(() => {
     if (disciplineFilter === 'ALL') return fieldOperators;
+    if (disciplineFilter === 'Admin') {
+      return fieldOperators.filter(isAdminOperator);
+    }
     return fieldOperators.filter((op) => op.discipline === disciplineFilter);
   }, [fieldOperators, disciplineFilter]);
 
@@ -216,6 +278,7 @@ export function AdminShiftSchedulePanel({
     let v1 = 0;
     let v2 = 0;
     let v3 = 0;
+    let g0818 = 0;
     let off = 0;
     let unassigned = 0;
     for (const op of fieldOperators) {
@@ -223,10 +286,11 @@ export function AdminShiftSchedulePanel({
       if (slot === 'v1') v1 += 1;
       else if (slot === 'v2') v2 += 1;
       else if (slot === 'v3') v3 += 1;
+      else if (slot === 'g0818') g0818 += 1;
       else if (slot === 'off') off += 1;
       else unassigned += 1;
     }
-    return { v1, v2, v3, off, unassigned, overtimeCount: activePlan.overtime.length };
+    return { v1, v2, v3, g0818, off, unassigned, overtimeCount: activePlan.overtime.length };
   }, [fieldOperators, activePlan]);
 
   const allScheduledOvertime = useMemo(
@@ -300,9 +364,11 @@ export function AdminShiftSchedulePanel({
       });
       return;
     }
+    const adminIds = new Set(operators.filter(isAdminOperator).map((op) => op.id));
     const nextAssignments: Record<string, ShiftSlotCode> = {};
     for (const [opId, slot] of sourceEntries) {
-      nextAssignments[opId] = rotate ? rotateShiftSlot(slot) : slot;
+      const keepFixed = !rotate || slot === 'g0818' || adminIds.has(opId);
+      nextAssignments[opId] = keepFixed ? slot : rotateShiftSlot(slot);
     }
     updateActiveWeekPlan((plan) => ({
       ...plan,
@@ -311,7 +377,7 @@ export function AdminShiftSchedulePanel({
     setFeedback({
       kind: 'success',
       text: rotate
-        ? 'Bu haftanın vardiyaları 1 adım döndürülerek (1→2→3) önümüzdeki haftaya aktarıldı. Kaydetmeyi unutmayın.'
+        ? 'Bu haftanın saha vardiyaları 1 adım döndürülerek (1→2→3) önümüzdeki haftaya aktarıldı; sabit gündüz (08-18) ve yönetici saatleri korundu. Kaydetmeyi unutmayın.'
         : 'Bu haftanın vardiyaları önümüzdeki haftaya kopyalandı. Kaydetmeyi unutmayın.',
     });
   };
@@ -623,7 +689,7 @@ export function AdminShiftSchedulePanel({
             ).map((wk) => {
               const plan = getWeeklyPlanOrEmpty(draftConfig, wk.iso);
               const assignedCount = Object.values(plan.assignments).filter(
-                (v) => v === 'v1' || v === 'v2' || v === 'v3',
+                (v) => v === 'v1' || v === 'v2' || v === 'v3' || v === 'g0818',
               ).length;
               const otCount = plan.overtime.length;
               const isActive = activeWeekTab === wk.id;
@@ -665,7 +731,7 @@ export function AdminShiftSchedulePanel({
           </div>
 
           {/* Active Week Headcount KPI Strip */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             <div className="rounded-lg border border-indigo-400/25 bg-[#0D1013] px-3 py-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
                 1. Vardiya (00–08)
@@ -692,6 +758,14 @@ export function AdminShiftSchedulePanel({
             </div>
             <div className="rounded-lg border border-emerald-400/25 bg-[#0D1013] px-3 py-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                Gündüz (08–18)
+              </div>
+              <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-white">
+                {weekSummary.g0818} <span className="text-xs font-normal text-zinc-500">kişi</span>
+              </div>
+            </div>
+            <div className="col-span-2 sm:col-span-1 rounded-lg border border-fuchsia-400/25 bg-[#0D1013] px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-fuchsia-300">
                 Planlı Mesai
               </div>
               <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-white">
@@ -797,23 +871,30 @@ export function AdminShiftSchedulePanel({
               <div className="divide-y divide-white/8 rounded-xl border border-white/10 bg-[#0D1013] overflow-hidden">
                 {visibleOperators.map((op) => {
                   const selectedSlot = activePlan.assignments[op.id];
+                  const isAdminRow = isAdminOperator(op);
                   return (
                     <div
                       key={op.id}
                       className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-bold text-white">
                             {formatShortOperatorName(op.name)}
                           </span>
-                          <span className="font-mono text-[10px] uppercase text-zinc-400">
-                            {op.discipline}
-                          </span>
+                          {isAdminRow ? (
+                            <span className="inline-flex shrink-0 items-center rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                              YÖNETİCİ
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[10px] uppercase text-zinc-400">
+                              {op.discipline}
+                            </span>
+                          )}
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-1.5 sm:w-[340px] shrink-0">
+                      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5 sm:w-[410px] shrink-0">
                         {SHIFT_BUTTONS.map((btn) => {
                           const isSelected = selectedSlot === btn.code;
                           return (
@@ -939,7 +1020,7 @@ export function AdminShiftSchedulePanel({
                   <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                     Mesai Vardiyası
                   </span>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                     {OVERTIME_SHIFT_BUTTONS.map((sh) => {
                       const active = otShift === sh.code;
                       return (
@@ -949,7 +1030,9 @@ export function AdminShiftSchedulePanel({
                           onClick={() => setOtShift(sh.code)}
                           className={`flex min-h-[42px] flex-col items-center justify-center rounded-lg border px-2 py-1 text-center transition-colors ${
                             active
-                              ? 'border-[#22D3EE]/70 bg-[#22D3EE]/20 text-[#22D3EE]'
+                              ? sh.code === 'g0818'
+                                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                                : 'border-[#22D3EE]/70 bg-[#22D3EE]/20 text-[#22D3EE]'
                               : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25'
                           }`}
                         >
