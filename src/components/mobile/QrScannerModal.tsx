@@ -1,6 +1,6 @@
 import { Html5Qrcode } from 'html5-qrcode';
-import { Camera, CheckCircle2, Link2, QrCode, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Camera, CheckCircle2, Keyboard, Link2, QrCode, RefreshCw, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   buildExpectedQrCode,
   evaluateMachineQrScan,
@@ -9,6 +9,8 @@ import {
   normalizeMachineNameKey,
 } from '../../lib/maintenanceService';
 import type { MachineQrMapping } from '../../types/app';
+
+const DUPLICATE_REJECT_THROTTLE_MS = 1500;
 
 interface QrScannerModalProps {
   machine: string;
@@ -45,6 +47,7 @@ export function QrScannerModal({
   const readerId = `qr-reader-${reactId}`;
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const handledRef = useRef(false);
+  const lastRejectedRef = useRef<{ code: string; ts: number }>({ code: '', ts: 0 });
 
   const [cameraState, setCameraState] = useState<'starting' | 'active' | 'unavailable'>('starting');
   const [cameraRetryKey, setCameraRetryKey] = useState(0);
@@ -55,16 +58,22 @@ export function QrScannerModal({
     rawCode: string;
     qrToken: string;
   } | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualCode, setManualCode] = useState('');
 
   const expectedQr = buildExpectedQrCode(machine, costCenter);
 
+  const mergedMappings = useMemo(
+    () => mergeMachineQrMappings(machineQrMappings),
+    [machineQrMappings],
+  );
+
   const currentMappings = useMemo(() => {
-    const merged = mergeMachineQrMappings(machineQrMappings);
     const targetKey = normalizeMachineNameKey(machine);
-    return merged.filter(
+    return mergedMappings.filter(
       (item) => normalizeMachineNameKey(item.machine) === targetKey,
     );
-  }, [machineQrMappings, machine]);
+  }, [mergedMappings, machine]);
   const currentMapping = currentMappings[0];
 
   const stopCamera = async () => {
@@ -81,12 +90,37 @@ export function QrScannerModal({
     }
   };
 
-  const handleCandidateCode = async (rawCode: string) => {
+  const restartCamera = (preserveError = false) => {
+    handledRef.current = false;
+    lastRejectedRef.current = { code: '', ts: 0 };
+    setVerifying(false);
+    setVerifiedReadyCode(null);
+    setPendingBind(null);
+    if (!preserveError) {
+      setError(null);
+    }
+    setCameraRetryKey((k) => k + 1);
+  };
+
+  const handleCandidateCode = async (
+    rawCode: string,
+    source: 'camera' | 'manual' = 'camera',
+  ) => {
     if (handledRef.current || verifying || pendingBind || verifiedReadyCode) return;
     const trimmed = rawCode.trim();
     if (!trimmed) {
-      setError('Lütfen makine üzerindeki QR kodunu okutun.');
+      setError('Lütfen makine üzerindeki QR kodunu okutun veya manuel girin.');
       return;
+    }
+
+    if (source === 'camera') {
+      const now = Date.now();
+      if (
+        lastRejectedRef.current.code === trimmed &&
+        now - lastRejectedRef.current.ts < DUPLICATE_REJECT_THROTTLE_MS
+      ) {
+        return;
+      }
     }
 
     if (pairOnly) {
@@ -97,9 +131,8 @@ export function QrScannerModal({
       try {
         await onVerified(trimmed);
       } catch (err) {
-        handledRef.current = false;
-        setVerifying(false);
         setError(err instanceof Error ? err.message : 'QR eşleştirme kaydedilemedi.');
+        restartCamera(true);
       }
       return;
     }
@@ -108,11 +141,12 @@ export function QrScannerModal({
       trimmed,
       machine,
       costCenter,
-      machineQrMappings,
+      mergedMappings,
     );
 
     if (evaluation.status === 'matched') {
       handledRef.current = true;
+      lastRejectedRef.current = { code: '', ts: 0 };
       setError(null);
       await stopCamera();
 
@@ -125,14 +159,16 @@ export function QrScannerModal({
       try {
         await onVerified(trimmed);
       } catch (err) {
-        handledRef.current = false;
-        setVerifying(false);
         setError(err instanceof Error ? err.message : 'İşlem başlatılamadı.');
+        restartCamera(true);
       }
       return;
     }
 
     if (evaluation.status === 'wrong-machine') {
+      if (source === 'camera') {
+        lastRejectedRef.current = { code: trimmed, ts: Date.now() };
+      }
       setError(
         `Yanlış makine QR kodu! Bu etiket "${evaluation.conflictMachine}" makinesine kayıtlı. Beklenen makine: ${machine}`,
       );
@@ -150,6 +186,10 @@ export function QrScannerModal({
         qrToken: evaluation.qrToken || extractQrToken(trimmed),
       });
       return;
+    }
+
+    if (source === 'camera') {
+      lastRejectedRef.current = { code: trimmed, ts: Date.now() };
     }
 
     if (evaluation.status === 'mismatch' && evaluation.expectedToken) {
@@ -171,8 +211,8 @@ export function QrScannerModal({
     try {
       await onVerified(verifiedReadyCode);
     } catch (err) {
-      setVerifying(false);
       setError(err instanceof Error ? err.message : 'İşlem başlatılamadı.');
+      restartCamera(true);
     }
   };
 
@@ -185,11 +225,14 @@ export function QrScannerModal({
     try {
       await onPairAndVerify(pendingBind.rawCode);
     } catch (err) {
-      handledRef.current = false;
-      setVerifying(false);
-      setPendingBind(null);
       setError(err instanceof Error ? err.message : 'QR eşleştirme yapılamadı.');
+      restartCamera(true);
     }
+  };
+
+  const handleManualSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void handleCandidateCode(manualCode, 'manual');
   };
 
   const handleCandidateCodeRef = useRef(handleCandidateCode);
@@ -210,15 +253,24 @@ export function QrScannerModal({
     };
 
     const onDecodeSuccess = (decodedText: string) => {
-      if (!cancelled) {
-        void handleCandidateCodeRef.current(decodedText);
+      if (cancelled) return;
+      const trimmed = decodedText.trim();
+      const now = Date.now();
+      if (
+        lastRejectedRef.current.code === trimmed &&
+        now - lastRejectedRef.current.ts < DUPLICATE_REJECT_THROTTLE_MS
+      ) {
+        return;
       }
+      void handleCandidateCodeRef.current(decodedText, 'camera');
     };
     const onDecodeMiss = () => {
       // Ignore per-frame decode misses
     };
 
     async function initScanner() {
+      await stopCamera();
+      if (cancelled) return;
       setCameraState('starting');
       const scanner = new Html5Qrcode(readerId);
       scannerRef.current = scanner;
@@ -323,15 +375,15 @@ export function QrScannerModal({
             {cameraState === 'unavailable' && (
               <div className="space-y-3 px-4 py-4 text-center text-xs text-zinc-400">
                 <p>
-                  Kamera izni verilmedi veya cihazda arka kamera açılamadı. Tarayıcı / Android uygulama kamera iznini açıp tekrar deneyin.
+                  Kamera izni verilmedi veya cihazda arka kamera açılamadı. Tarayıcı / Android uygulama kamera iznini açıp tekrar deneyin veya aşağıdan makine kodunu manuel girin.
                 </p>
                 <button
                   type="button"
-                  onClick={() => setCameraRetryKey((k) => k + 1)}
+                  onClick={() => restartCamera(false)}
                   className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#22D3EE]/40 bg-[#22D3EE]/15 px-3.5 py-2 text-xs font-bold text-[#22D3EE] hover:bg-[#22D3EE]/25"
                 >
                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Kamerayı Tekrar Dene</span>
+                  <span>Kamerayı Yeniden Başlat</span>
                 </button>
               </div>
             )}
@@ -405,9 +457,69 @@ export function QrScannerModal({
         {error && (
           <div
             role="alert"
-            className="mt-3 rounded-xl border border-red-500/40 bg-red-950/50 px-3.5 py-2.5 text-xs font-medium text-red-200 break-words"
+            className="mt-3 rounded-xl border border-red-500/40 bg-red-950/50 px-3.5 py-2.5 text-xs font-medium text-red-200 break-words space-y-2.5"
           >
-            {error}
+            <div>{error}</div>
+            <button
+              type="button"
+              onClick={() => restartCamera(false)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/20 px-3 text-[11px] font-bold text-red-100 hover:bg-red-500/30"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Kamerayı Yeniden Başlat</span>
+            </button>
+          </div>
+        )}
+
+        {/* Manual fallback when QR label is damaged/dirty or camera cannot read */}
+        {!verifiedReadyCode && !pendingBind && (
+          <div className="mt-3 border-t border-white/10 pt-3">
+            {!manualOpen ? (
+              <button
+                type="button"
+                onClick={() => setManualOpen(true)}
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#0D1013] px-3 text-xs font-semibold text-zinc-300 transition-colors hover:border-[#22D3EE]/40 hover:text-[#22D3EE]"
+              >
+                <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>QR Okunmuyor · Makine Kodunu Manuel Gir</span>
+              </button>
+            ) : (
+              <form onSubmit={handleManualSubmit} className="space-y-2 rounded-xl border border-white/10 bg-[#0D1013] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#22D3EE]">
+                    <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>MANUEL MAKİNE / QR KODU</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setManualOpen(false)}
+                    className="text-[11px] font-semibold text-zinc-400 hover:text-zinc-200"
+                  >
+                    Gizle
+                  </button>
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Etiket yırtık veya karanlıksa makine üzerindeki QR / etiket kodunu yazıp doğrulayın.
+                </p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={manualCode}
+                    onChange={(e) => setManualCode(e.target.value)}
+                    disabled={verifying}
+                    placeholder={currentMapping?.qrToken || expectedQr}
+                    className="min-h-[42px] min-w-0 flex-1 rounded-lg border border-white/15 bg-[#14171A] px-3 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-[#22D3EE] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={verifying || !manualCode.trim()}
+                    className="min-h-[42px] shrink-0 rounded-lg bg-[#22D3EE] px-3.5 text-xs font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-45"
+                  >
+                    {verifying ? '...' : 'Doğrula'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         )}
 

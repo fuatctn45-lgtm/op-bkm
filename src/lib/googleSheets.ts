@@ -12,6 +12,7 @@ import type {
 
 export const DEFAULT_SPREADSHEET_ID = '17SimRKvaSCkCSTQcW8rQzn-xgJX9lpYE0t6FME_qANA';
 export const ARCHIVE_SHEET_NAME = 'ariza-giris';
+export const OPERATOR_LOGS_SHEET_NAME = 'operator_logs';
 export const REFERENCE_SHEET_NAME = 'veri';
 export const ETIKET_SPREADSHEET_ID = '13pjcli1vFeM_DuHk7y5HV1DBpqXE_IlaQtdhMsvf_6U';
 export const ETIKET_BATKOD_GID = '1078561341';
@@ -42,10 +43,79 @@ export const ARIZA_GIRIS_HEADERS = [
   'DEĞİŞEN PARÇA',
 ] as const;
 
+export const OPERATOR_LOGS_HEADERS = [
+  'TARİH',
+  'SAAT',
+  'VARDİYA',
+  'OPERATÖR',
+  'ROL',
+  'BÖLÜM',
+  'MAKİNE',
+  'İŞ TÜRÜ',
+  'İŞLEM',
+  'SÜRE (DK)',
+  'İŞ ADEDİ',
+  'ARIZA ID',
+  'LOG ID',
+] as const;
+
+export interface OperatorLogSheetPayload {
+  date: string;
+  time: string;
+  shift: string;
+  operator: string;
+  role: string;
+  discipline: string;
+  machine: string;
+  jobType: string;
+  action: string;
+  minutes: number;
+  jobCount: number;
+  faultId: string;
+  logId: string;
+}
+
 export const APPS_SCRIPT_BRIDGE_CODE = `var SPREADSHEET_ID = '${DEFAULT_SPREADSHEET_ID}';
 var ARCHIVE_SHEET = '${ARCHIVE_SHEET_NAME}';
+var OPERATOR_LOGS_SHEET = '${OPERATOR_LOGS_SHEET_NAME}';
 var PUSH_TOKENS_SHEET = 'push-tokens';
 var FIREBASE_PROJECT_ID = 'arizabildirim-89dfa';
+var TRIGGER_INTERVAL_MINUTES = 2;
+
+var ARIZA_GIRIS_HEADERS_ARR = [
+  'TARİH',
+  'İŞ İSTEK AÇAN',
+  'maliyet merkezi',
+  'İŞ İSTEK MAKİNE',
+  'VARDİYA',
+  'İŞ TÜRÜ',
+  'YAPILMASI İSTENEN İŞİN AÇIKLAMASI',
+  'FOTO',
+  'BAKIM LOGU',
+  'BİT TARİH',
+  'SAAT',
+  'SÜRE',
+  'DURUŞ NEDENİ',
+  'YAPILAN BAKIM',
+  'ACIKLAMA',
+  'DEĞİŞEN PARÇA'
+];
+
+var OPERATOR_LOGS_HEADERS_ARR = [
+  'TARİH',
+  'SAAT',
+  'VARDİYA',
+  'OPERATÖR',
+  'ROL',
+  'BÖLÜM',
+  'MAKİNE',
+  'İŞ TÜRÜ',
+  'İŞLEM',
+  'SÜRE (DK)',
+  'İŞ ADEDİ',
+  'ARIZA ID',
+  'LOG ID'
+];
 
 /**
  * Apps Script editöründe "Çalıştır" butonuna bastığınızda bu fonksiyon güvenle çalışır:
@@ -75,9 +145,27 @@ function findNextEmptyRow(sheet) {
   return 2;
 }
 
+function resolveDefaultHeadersForSheet_(cleanName, providedHeaders) {
+  if (Array.isArray(providedHeaders) && providedHeaders.length > 0) {
+    return providedHeaders;
+  }
+  var lower = String(cleanName || '').trim().toLowerCase();
+  if (lower === ARCHIVE_SHEET.toLowerCase()) {
+    return ARIZA_GIRIS_HEADERS_ARR;
+  }
+  if (lower === OPERATOR_LOGS_SHEET.toLowerCase()) {
+    return OPERATOR_LOGS_HEADERS_ARR;
+  }
+  if (lower === SHIFT_WORKLOAD_DEFAULT_SHEET.toLowerCase()) {
+    return SHIFT_WORKLOAD_HEADERS_ARR;
+  }
+  return [];
+}
+
 function getTargetSheet(sheetName, headers) {
   var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   var cleanName = String(sheetName || ARCHIVE_SHEET).trim() || ARCHIVE_SHEET;
+  var effectiveHeaders = resolveDefaultHeadersForSheet_(cleanName, headers);
   var sheet = ss.getSheetByName(cleanName);
   if (!sheet) {
     // Case-insensitive match before creating a new sheet tab
@@ -91,27 +179,26 @@ function getTargetSheet(sheetName, headers) {
     }
   }
   if (!sheet) {
-    if (cleanName !== ARCHIVE_SHEET && Array.isArray(headers) && headers.length > 0) {
-      sheet = ss.insertSheet(cleanName);
-      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    // Never fall back to ss.getSheets()[0] (prevents corrupting unrelated sheets)
+    sheet = ss.insertSheet(cleanName);
+    if (effectiveHeaders.length > 0) {
+      sheet.getRange(1, 1, 1, effectiveHeaders.length).setValues([effectiveHeaders]);
       sheet.setFrozenRows(1);
-    } else {
-      sheet = ss.getSheets()[0];
     }
-  } else if (Array.isArray(headers) && headers.length > 0) {
+  } else if (effectiveHeaders.length > 0) {
     var maxCols = sheet.getMaxColumns();
-    if (maxCols < headers.length) {
-      sheet.insertColumnsAfter(maxCols, headers.length - maxCols);
+    if (maxCols < effectiveHeaders.length) {
+      sheet.insertColumnsAfter(maxCols, effectiveHeaders.length - maxCols);
     }
-    var headerRowVals = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+    var headerRowVals = sheet.getRange(1, 1, 1, effectiveHeaders.length).getValues()[0];
     var firstCell = String(headerRowVals[0] || '').trim();
     if (!firstCell) {
-      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.getRange(1, 1, 1, effectiveHeaders.length).setValues([effectiveHeaders]);
       sheet.setFrozenRows(1);
     } else {
-      for (var hIdx = 0; hIdx < headers.length; hIdx++) {
+      for (var hIdx = 0; hIdx < effectiveHeaders.length; hIdx++) {
         var existingHeader = String(headerRowVals[hIdx] || '').trim();
-        var nextHeader = String(headers[hIdx] || '').trim();
+        var nextHeader = String(effectiveHeaders[hIdx] || '').trim();
         if (!existingHeader && nextHeader) {
           sheet.getRange(1, hIdx + 1).setValue(nextHeader);
         }
@@ -552,17 +639,26 @@ function getAppsScriptQuotaSummary_() {
     lastRunAt: sameDay ? (props.getProperty('QUOTA_LAST_RUN_AT') || null) : null,
     lastError: sameDay ? (props.getProperty('QUOTA_LAST_ERROR') || null) : null,
     lastErrorAt: sameDay ? (props.getProperty('QUOTA_LAST_ERROR_AT') || null) : null,
-    intervalMin: 1,
+    intervalMin: TRIGGER_INTERVAL_MINUTES,
     triggerActive: triggerActive
   };
 }
 
 function checkNewFaultsAndPush() {
+  var pollProps = PropertiesService.getScriptProperties();
+  var nowPollMs = Date.now();
+  var lastPollMs = Number(pollProps.getProperty('LAST_POLL_MS') || '0') || 0;
+  var minIntervalMs = (TRIGGER_INTERVAL_MINUTES * 60000) - 15000;
+  if (lastPollMs > 0 && (nowPollMs - lastPollMs) < minIntervalMs) {
+    return;
+  }
+  pollProps.setProperty('LAST_POLL_MS', String(nowPollMs));
+
   var sa = getServiceAccountConfig();
   if (!sa) return;
   var projectId = sa.projectId || FIREBASE_PROJECT_ID;
   var accessToken = getFirebaseAccessToken();
-  // Ultra quota-safe + fast: read only the 5 newest faults (max 5 reads/min = 7,200/day out of 50,000 free cap)
+  // Ultra quota-safe + fast: read only the 5 newest faults every 2 min (max 3,600/day out of 50,000 free cap)
   var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents:runQuery';
   var res = UrlFetchApp.fetch(url, {
     method: 'post',
@@ -697,18 +793,27 @@ function upsertRowsToSheet_(sheet, rows, upsertKeyCols) {
       }
     }
 
+    var isWorkloadSheet = normTr(sheet.getName()) === normTr(SHIFT_WORKLOAD_DEFAULT_SHEET);
     var duplicateRowsToDelete = [];
     rows.forEach(function(r) {
       if (!Array.isArray(r) || r.length === 0) return;
-      var curMaxCols = sheet.getMaxColumns();
-      if (curMaxCols < r.length) {
-        sheet.insertColumnsAfter(curMaxCols, r.length - curMaxCols);
+      var preparedRow = r.slice();
+      if (isWorkloadSheet && preparedRow.length > 4) {
+        var rawDur = String(preparedRow[4] !== undefined && preparedRow[4] !== null ? preparedRow[4] : '').trim();
+        var numDur = Number(rawDur.replace(',', '.'));
+        if (rawDur !== '' && !isNaN(numDur)) {
+          preparedRow[4] = numDur;
+        }
       }
-      var key = buildKey(r);
+      var curMaxCols = sheet.getMaxColumns();
+      if (curMaxCols < preparedRow.length) {
+        sheet.insertColumnsAfter(curMaxCols, preparedRow.length - curMaxCols);
+      }
+      var key = buildKey(preparedRow);
       var matches = existingByKey[key];
       if (matches && matches.length > 0) {
         var targetRow = matches[0];
-        sheet.getRange(targetRow, 1, 1, r.length).setValues([r]);
+        sheet.getRange(targetRow, 1, 1, preparedRow.length).setValues([preparedRow]);
         updated++;
         for (var d = 1; d < matches.length; d++) {
           duplicateRowsToDelete.push(matches[d]);
@@ -716,7 +821,7 @@ function upsertRowsToSheet_(sheet, rows, upsertKeyCols) {
         existingByKey[key] = [targetRow];
       } else {
         var appendRow = findNextEmptyRow(sheet);
-        sheet.getRange(appendRow, 1, 1, r.length).setValues([r]);
+        sheet.getRange(appendRow, 1, 1, preparedRow.length).setValues([preparedRow]);
         existingByKey[key] = [appendRow];
         inserted++;
       }
@@ -739,6 +844,192 @@ function upsertRowsToSheet_(sheet, rows, upsertKeyCols) {
     written: updated + inserted,
     updated: updated,
     inserted: inserted,
+    nextRow: findNextEmptyRow(sheet)
+  };
+}
+
+function buildArchiveRowFingerprint_(row) {
+  if (!Array.isArray(row) || row.length < 4) return '';
+  var p0 = normTr(row[0] || '');
+  var p3 = normTr(row[3] || '');
+  var p9 = normTr(row[9] || '');
+  var p10 = normTr(row[10] || '');
+  if (!p3 || (!p9 && !p10)) return '';
+  return p0 + '||' + p3 + '||' + p9 + '||' + p10;
+}
+
+function appendArizaGirisRowsDedup_(sheet, rows, faultIds) {
+  var written = 0;
+  var skipped = 0;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var writtenIdsList = [];
+    try {
+      var rawIds = JSON.parse(props.getProperty('WRITTEN_ARCHIVE_FAULT_IDS') || '[]');
+      if (Array.isArray(rawIds)) writtenIdsList = rawIds;
+    } catch (e) {
+      writtenIdsList = [];
+    }
+    var writtenIdsMap = {};
+    for (var wi = 0; wi < writtenIdsList.length; wi++) {
+      var idStr = String(writtenIdsList[wi] || '').trim();
+      if (idStr) writtenIdsMap[idStr] = true;
+    }
+
+    var existingFpMap = {};
+    var lastRow = sheet.getLastRow();
+    if (lastRow >= 2) {
+      var scanStart = Math.max(2, lastRow - 79);
+      var scanCount = lastRow - scanStart + 1;
+      var readCols = Math.min(Math.max(sheet.getLastColumn(), 11), 16);
+      var existingVals = sheet.getRange(scanStart, 1, scanCount, readCols).getDisplayValues();
+      for (var ei = 0; ei < existingVals.length; ei++) {
+        var fp = buildArchiveRowFingerprint_(existingVals[ei]);
+        if (fp) existingFpMap[fp] = true;
+      }
+    }
+
+    var idsChanged = false;
+    var nextRow = findNextEmptyRow(sheet);
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!Array.isArray(r) || r.length === 0) continue;
+      var fid = (Array.isArray(faultIds) && faultIds[i]) ? String(faultIds[i]).trim() : '';
+      if (fid && writtenIdsMap[fid]) {
+        skipped++;
+        continue;
+      }
+      var rowFp = buildArchiveRowFingerprint_(r);
+      if (rowFp && existingFpMap[rowFp]) {
+        skipped++;
+        if (fid && !writtenIdsMap[fid]) {
+          writtenIdsMap[fid] = true;
+          writtenIdsList.push(fid);
+          idsChanged = true;
+        }
+        continue;
+      }
+
+      var curMaxCols = sheet.getMaxColumns();
+      if (curMaxCols < r.length) {
+        sheet.insertColumnsAfter(curMaxCols, r.length - curMaxCols);
+      }
+      sheet.getRange(nextRow, 1, 1, r.length).setValues([r]);
+      nextRow++;
+      written++;
+
+      if (rowFp) existingFpMap[rowFp] = true;
+      if (fid) {
+        writtenIdsMap[fid] = true;
+        writtenIdsList.push(fid);
+        idsChanged = true;
+      }
+    }
+
+    if (idsChanged) {
+      props.setProperty('WRITTEN_ARCHIVE_FAULT_IDS', JSON.stringify(writtenIdsList.slice(-500)));
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return {
+    written: written,
+    skipped: skipped,
+    nextRow: findNextEmptyRow(sheet)
+  };
+}
+
+function appendOperatorLogsDedup_(sheet, logs) {
+  var written = 0;
+  var skipped = 0;
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var existingLogIds = {};
+    var lastRow = sheet.getLastRow();
+    if (lastRow >= 2 && sheet.getMaxColumns() >= 13) {
+      var idVals = sheet.getRange(2, 13, lastRow - 1, 1).getDisplayValues();
+      for (var i = 0; i < idVals.length; i++) {
+        var existingId = String(idVals[i][0] || '').trim();
+        if (existingId) existingLogIds[existingId] = true;
+      }
+    }
+
+    var rowsToWrite = [];
+    for (var j = 0; j < logs.length; j++) {
+      var item = logs[j];
+      if (!item) continue;
+      var row;
+      var logId = '';
+      if (Array.isArray(item)) {
+        if (item.length === 0) continue;
+        logId = String(item[12] || '').trim();
+        if (logId && existingLogIds[logId]) {
+          skipped++;
+          continue;
+        }
+        var minsNumArr = Number(String(item[9] !== undefined ? item[9] : '0').replace(',', '.'));
+        var countNumArr = Number(String(item[10] !== undefined ? item[10] : '1').replace(',', '.'));
+        row = [
+          String(item[0] || '-'),
+          String(item[1] || '-'),
+          String(item[2] || '-'),
+          String(item[3] || '-'),
+          String(item[4] || '-'),
+          String(item[5] || '-'),
+          String(item[6] || '-'),
+          String(item[7] || '-'),
+          String(item[8] || '-'),
+          isNaN(minsNumArr) ? 0 : minsNumArr,
+          isNaN(countNumArr) ? 1 : countNumArr,
+          String(item[11] || '-'),
+          logId
+        ];
+      } else {
+        logId = String(item.logId || '').trim();
+        if (logId && existingLogIds[logId]) {
+          skipped++;
+          continue;
+        }
+        var minsNum = Number(item.minutes);
+        var countNum = Number(item.jobCount !== undefined && item.jobCount !== null ? item.jobCount : 1);
+        row = [
+          String(item.date || '-'),
+          String(item.time || '-'),
+          String(item.shift || '-'),
+          String(item.operator || '-'),
+          String(item.role || '-'),
+          String(item.discipline || '-'),
+          String(item.machine || '-'),
+          String(item.jobType || '-'),
+          String(item.action || '-'),
+          isNaN(minsNum) ? 0 : minsNum,
+          isNaN(countNum) ? 1 : countNum,
+          String(item.faultId || '-'),
+          logId
+        ];
+      }
+      if (logId) existingLogIds[logId] = true;
+      rowsToWrite.push(row);
+    }
+
+    if (rowsToWrite.length > 0) {
+      var curMaxCols = sheet.getMaxColumns();
+      if (curMaxCols < 13) {
+        sheet.insertColumnsAfter(curMaxCols, 13 - curMaxCols);
+      }
+      var startRow = findNextEmptyRow(sheet);
+      sheet.getRange(startRow, 1, rowsToWrite.length, 13).setValues(rowsToWrite);
+      written = rowsToWrite.length;
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return {
+    written: written,
+    skipped: skipped,
     nextRow: findNextEmptyRow(sheet)
   };
 }
@@ -1690,7 +1981,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       endedShiftLabel,
       s.name,
       s.discipline,
-      String(s.minutes),
+      Number(s.minutes) || 0,
       s.closedCount > 0 ? ('Kapatılan İş (' + s.closedCount + ')') : '-',
       closedMachinesStr,
       movStr,
@@ -1719,12 +2010,15 @@ function kurulumBildirimTetikleyici() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
+  // Google Apps Script everyMinutes() yalnızca 1, 5, 10, 15, 30 değerlerini kabul eder;
+  // 1 dk saat tetikleyicisi kurulup checkNewFaultsAndPush başında 2 dk (TRIGGER_INTERVAL_MINUTES) kotası uygulanır.
   ScriptApp.newTrigger('checkNewFaultsAndPush')
     .timeBased()
     .everyMinutes(1)
     .create();
+  PropertiesService.getScriptProperties().deleteProperty('LAST_POLL_MS');
   checkNewFaultsAndPush();
-  Logger.log('1 dakikalik kota-dostu (max 5 kayit) kapali-ekran ariza + otomatik vardiya sonu tetikleyicisi kuruldu.');
+  Logger.log(TRIGGER_INTERVAL_MINUTES + ' dakikalik kota-dostu (max 5 kayit) kapali-ekran ariza + otomatik vardiya sonu tetikleyicisi kuruldu.');
 }
 
 function getBridgeSecret_() {
@@ -1967,6 +2261,32 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
+    if (action === 'append_operator_log') {
+      var opLogSheet = getTargetSheet(
+        data.sheet || OPERATOR_LOGS_SHEET,
+        Array.isArray(data.headers) && data.headers.length > 0 ? data.headers : OPERATOR_LOGS_HEADERS_ARR
+      );
+      var opLogItems = Array.isArray(data.logs)
+        ? data.logs
+        : (Array.isArray(data.rows) ? data.rows : (data.log ? [data.log] : []));
+      var opLogRes = appendOperatorLogsDedup_(opLogSheet, opLogItems);
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          sheet: opLogSheet.getName(),
+          written: opLogRes.written,
+          skipped: opLogRes.skipped,
+          nextRow: opLogRes.nextRow
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action && action !== 'append_rows' && action !== 'upsert_rows') {
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: false, error: 'Bilinmeyen action: ' + action })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     var sheet = getTargetSheet(data.sheet || ARCHIVE_SHEET, data.headers);
     var rows = Array.isArray(data.rows) ? data.rows : (Array.isArray(data.row) ? [data.row] : []);
     var upsertKeyCols = Array.isArray(data.upsertKeyCols) ? data.upsertKeyCols : [];
@@ -1985,15 +2305,44 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
-    var nextRow = findNextEmptyRow(sheet);
-    rows.forEach(function(r) {
-      if (Array.isArray(r) && r.length > 0) {
-        sheet.getRange(nextRow, 1, 1, r.length).setValues([r]);
-        nextRow++;
-      }
-    });
+    var isArchiveTarget =
+      normTr(sheet.getName()) === normTr(ARCHIVE_SHEET) ||
+      (Array.isArray(data.faultIds) && data.faultIds.length > 0);
+    if (isArchiveTarget) {
+      var archiveRes = appendArizaGirisRowsDedup_(sheet, rows, data.faultIds);
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          sheet: sheet.getName(),
+          written: archiveRes.written,
+          skipped: archiveRes.skipped,
+          nextRow: archiveRes.nextRow
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var appendLock = LockService.getScriptLock();
+    appendLock.waitLock(10000);
+    var nextRow;
+    var writtenCount = 0;
+    try {
+      nextRow = findNextEmptyRow(sheet);
+      rows.forEach(function(r) {
+        if (Array.isArray(r) && r.length > 0) {
+          var curCols = sheet.getMaxColumns();
+          if (curCols < r.length) {
+            sheet.insertColumnsAfter(curCols, r.length - curCols);
+          }
+          sheet.getRange(nextRow, 1, 1, r.length).setValues([r]);
+          nextRow++;
+          writtenCount++;
+        }
+      });
+    } finally {
+      appendLock.releaseLock();
+    }
     return ContentService.createTextOutput(
-      JSON.stringify({ ok: true, sheet: sheet.getName(), written: rows.length, nextRow: nextRow })
+      JSON.stringify({ ok: true, sheet: sheet.getName(), written: writtenCount, nextRow: nextRow })
     ).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(
@@ -2002,29 +2351,71 @@ function doPost(e) {
   }
 }`;
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
+const ISTANBUL_TIMEZONE = 'Europe/Istanbul';
+const istanbulPartsFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: ISTANBUL_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
+
+function getIstanbulDateParts(date: Date): {
+  day: string;
+  month: string;
+  year: string;
+  hour: string;
+  minute: string;
+  second: string;
+} {
+  const parts = istanbulPartsFormatter.formatToParts(date);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? '00';
+  const rawHour = pick('hour');
+  const hour = rawHour === '24' ? '00' : rawHour.padStart(2, '0');
+  return {
+    day: pick('day').padStart(2, '0'),
+    month: pick('month').padStart(2, '0'),
+    year: pick('year'),
+    hour,
+    minute: pick('minute').padStart(2, '0'),
+    second: pick('second').padStart(2, '0'),
+  };
 }
 
 export function formatTrDateTime(date: Date | null): string {
   if (!date || Number.isNaN(date.getTime())) {
-    return formatTrDateTime(new Date());
+    return '-';
   }
-  return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.${date.getFullYear()} ${pad2(
-    date.getHours(),
-  )}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const p = getIstanbulDateParts(date);
+  return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}:${p.second}`;
 }
 
 export function formatTrDate(date: Date): string {
-  return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}.${date.getFullYear()}`;
+  if (!date || Number.isNaN(date.getTime())) {
+    return '-';
+  }
+  const p = getIstanbulDateParts(date);
+  return `${p.day}.${p.month}.${p.year}`;
 }
 
 export function formatTrTime(date: Date): string {
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  if (!date || Number.isNaN(date.getTime())) {
+    return '-';
+  }
+  const p = getIstanbulDateParts(date);
+  return `${p.hour}:${p.minute}`;
 }
 
 export function formatTrTimeWithSeconds(date: Date): string {
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  if (!date || Number.isNaN(date.getTime())) {
+    return '-';
+  }
+  const p = getIstanbulDateParts(date);
+  return `${p.hour}:${p.minute}:${p.second}`;
 }
 
 export function formatTrDateAndTime(date: Date | null): string {
@@ -2147,8 +2538,12 @@ export function buildArizaGirisRow(fault: FaultRecord, payload: SheetClosePayloa
   const bakimLogu = buildBakimLoguText(payload.finalInterventions);
 
   // Exact 16-column mapping A -> P matching ariza-takip-sistemi / ariza-giris
+  const createdAtCell =
+    fault.createdAt && !Number.isNaN(fault.createdAt.getTime())
+      ? formatTrDateTime(fault.createdAt)
+      : '-';
   return [
-    formatTrDateTime(fault.createdAt), // A: TARİH
+    createdAtCell, // A: TARİH
     fault.userName || '-', // B: İŞ İSTEK AÇAN
     fault.costCenter || '-', // C: maliyet merkezi
     fault.machine || '-', // D: İŞ İSTEK MAKİNE
@@ -2205,6 +2600,7 @@ export interface SheetsWebhookResult {
   sheet?: string;
   nextRow?: number;
   written?: number;
+  skipped?: number;
   bridgeSecretConfigured?: boolean;
   securityWarning?: string | null;
 }
@@ -2287,6 +2683,7 @@ export async function testSheetsWebhook(webhookUrl: string): Promise<SheetsWebho
 export async function sendRowsToSheetsWebhook(
   webhookUrl: string,
   rows: string[][],
+  faultIds?: string[],
 ): Promise<SheetsWebhookResult> {
   const { cleaned, error } = validateAppsScriptUrl(webhookUrl);
   if (error) return { ok: false, error };
@@ -2294,8 +2691,12 @@ export async function sendRowsToSheetsWebhook(
   const secret = getClientBridgeSecret();
   const payload: Record<string, unknown> = {
     sheet: ARCHIVE_SHEET_NAME,
+    headers: Array.from(ARIZA_GIRIS_HEADERS),
     rows,
   };
+  if (Array.isArray(faultIds) && faultIds.length > 0) {
+    payload.faultIds = faultIds;
+  }
   if (secret) payload.bridgeSecret = secret;
   const body = JSON.stringify(payload);
 
@@ -2317,6 +2718,7 @@ export async function sendRowsToSheetsWebhook(
         error?: string;
         unauthorized?: boolean;
         written?: number;
+        skipped?: number;
         nextRow?: number;
       };
       if (json.ok === false) {
@@ -2326,7 +2728,12 @@ export async function sendRowsToSheetsWebhook(
           error: json.error || 'Apps Script yazma hatası döndürdü.',
         };
       }
-      return { ok: true, written: json.written ?? rows.length, nextRow: json.nextRow };
+      return {
+        ok: true,
+        written: json.written ?? rows.length,
+        skipped: json.skipped,
+        nextRow: json.nextRow,
+      };
     } catch {
       return {
         ok: false,
@@ -2339,6 +2746,72 @@ export async function sendRowsToSheetsWebhook(
       ok: false,
       error:
         'Google Sheets Web Uygulamasına ulaşılamadı. Apps Script’te "Erişim sahibi: Herkes" olarak yeni dağıtım yapın.',
+    };
+  }
+}
+
+export async function sendOperatorLogsToWebhook(
+  webhookUrl: string,
+  logs: OperatorLogSheetPayload[],
+): Promise<SheetsWebhookResult> {
+  const { cleaned, error } = validateAppsScriptUrl(webhookUrl);
+  if (error) return { ok: false, error };
+  if (logs.length === 0) return { ok: true, written: 0, skipped: 0 };
+
+  const secret = getClientBridgeSecret();
+  const payload: Record<string, unknown> = {
+    action: 'append_operator_log',
+    sheet: OPERATOR_LOGS_SHEET_NAME,
+    headers: Array.from(OPERATOR_LOGS_HEADERS),
+    logs,
+  };
+  if (secret) payload.bridgeSecret = secret;
+
+  try {
+    const res = await fetch(cleaned, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Apps Script HTTP ${res.status} hatası döndürdü.` };
+    }
+    const text = await res.text();
+    try {
+      const json = JSON.parse(text) as {
+        ok?: boolean;
+        error?: string;
+        unauthorized?: boolean;
+        sheet?: string;
+        written?: number;
+        skipped?: number;
+        nextRow?: number;
+      };
+      if (json.ok === false) {
+        return {
+          ok: false,
+          unauthorized: Boolean(json.unauthorized),
+          error: json.error || 'Apps Script operator_logs yazma hatası döndürdü.',
+        };
+      }
+      return {
+        ok: true,
+        sheet: json.sheet ?? OPERATOR_LOGS_SHEET_NAME,
+        written: json.written ?? logs.length,
+        skipped: json.skipped,
+        nextRow: json.nextRow,
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'Apps Script operator_logs için geçerli JSON yanıtı döndürmedi.',
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      error: 'Google Sheets operator_logs bağlantısı kurulamadı.',
     };
   }
 }

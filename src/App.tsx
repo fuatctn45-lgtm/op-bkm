@@ -520,6 +520,22 @@ export default function App() {
     return () => unsubMessages();
   }, [isSignedInOperator]);
 
+  // Load performance logs once upon operator sign-in using 2-min TTL cache (zero new onSnapshot)
+  useEffect(() => {
+    if (!isSignedInOperator) return;
+    let cancelled = false;
+    void fetchPerformanceLogsCached()
+      .then((perfList) => {
+        if (!cancelled && perfList) {
+          setPerformanceLogs(perfList);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedInOperator]);
+
   // Load performance logs & closed-fault archive via 2-min cached getDocs (no onSnapshot) when Loglar or Admin is open
   useEffect(() => {
     if (!isSignedInOperator) return;
@@ -769,7 +785,8 @@ export default function App() {
       .find(
         (f) =>
           isAdmin ||
-          isJobTypeVisibleForDiscipline(f.jobType, currentOperator.discipline),
+          isJobTypeVisibleForDiscipline(f.jobType, currentOperator.discipline) ||
+          sameOperatorName(f.preAssignedTo, currentOperator.name),
       );
 
     if (relevant) {
@@ -1447,6 +1464,7 @@ export default function App() {
         variation,
         note,
         logSettings,
+        sheetsWebhookUrl || null,
       );
       syncLocalOperatorLock({
         activeFaultId: null,
@@ -1457,6 +1475,9 @@ export default function App() {
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
+      void fetchPerformanceLogsCached({ force: true })
+        .then((fresh) => setPerformanceLogs(fresh))
+        .catch(() => {});
       showToast(
         'success',
         heldHelpersCount > 0
@@ -1477,7 +1498,13 @@ export default function App() {
     helperExitInFlightRef.current = true;
     try {
       const { mins, logged, alreadyClosed, exitedDuringBreak, updatedFault } =
-        await leaveFaultAsHelper(liveTarget, currentOperator, logSettings, operators);
+        await leaveFaultAsHelper(
+          liveTarget,
+          currentOperator,
+          logSettings,
+          operators,
+          sheetsWebhookUrl || null,
+        );
       if (updatedFault) {
         setFaults((prev) => prev.map((f) => (f.id === updatedFault.id ? updatedFault : f)));
       } else if (alreadyClosed) {
@@ -1493,6 +1520,9 @@ export default function App() {
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(null);
       setActiveTab('faults');
+      void fetchPerformanceLogsCached({ force: true })
+        .then((fresh) => setPerformanceLogs(fresh))
+        .catch(() => {});
       if (alreadyClosed) {
         showToast(
           'success',
@@ -1525,7 +1555,7 @@ export default function App() {
   const handleConfirmCloseFault = async (input: CloseFaultInput) => {
     if (!closingFault || !currentOperator) return;
     const liveTarget = faults.find((f) => f.id === closingFault.id) ?? closingFault;
-    const { sheetSynced, sheetError, closedHelpersCount, processedHelpersCount } =
+    const { sheetSynced, sheetError, closedHelpersCount, processedHelpersCount, queuedOffline } =
       await closeFaultArchiveToSheetsAndDelete(
         liveTarget,
         currentOperator,
@@ -1540,23 +1570,39 @@ export default function App() {
       activeRole: null,
       activeJobKind: null,
     });
+    if (queuedOffline) {
+      setFaults((prev) => prev.filter((f) => f.id !== liveTarget.id));
+    }
     setClosingFault(null);
     setSecondQrUnlockedFaultId(null);
     setSelectedActiveFaultId(null);
-    if (activeTab === 'admin' || activeTab === 'logs') {
+    if (!queuedOffline) {
       invalidateLogsCache();
-      void Promise.all([
-        fetchPerformanceLogsCached({ force: true }),
-        fetchArchivedFaultsCached({ force: true }),
-      ])
-        .then(([freshLogs, freshArchives]) => {
-          setPerformanceLogs(freshLogs);
-          setArchivedFaults(freshArchives);
-        })
-        .catch(() => {});
+      if (activeTab === 'admin' || activeTab === 'logs') {
+        void Promise.all([
+          fetchPerformanceLogsCached({ force: true }),
+          fetchArchivedFaultsCached({ force: true }),
+        ])
+          .then(([freshLogs, freshArchives]) => {
+            setPerformanceLogs(freshLogs);
+            setArchivedFaults(freshArchives);
+          })
+          .catch(() => {});
+      } else {
+        void fetchPerformanceLogsCached({ force: true })
+          .then((freshLogs) => setPerformanceLogs(freshLogs))
+          .catch(() => {});
+      }
     }
     if (activeTab !== 'admin') {
       setActiveTab('faults');
+    }
+    if (queuedOffline) {
+      showToast(
+        'success',
+        'Çevrimdışı/zayıf bağlantı algılandı — kapatma kaydı yerel çevrimdışı kuyruğa alındı, internet gelince otomatik senkronize edilecek.',
+      );
+      return;
     }
     const helperSuffix =
       processedHelpersCount > 0
@@ -1801,14 +1847,14 @@ export default function App() {
               </button>
             )}
 
-            {/* Last Updated Time + Manual Refresh Icon Button */}
-            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14171A] pl-2 pr-1 py-0.5 shrink-0">
-              <div className="flex flex-col leading-none">
+            {/* Last Updated Time (desktop/tablet) + Manual Refresh Icon Button */}
+            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14171A] p-0.5 sm:pl-2 sm:pr-1 sm:py-0.5 shrink-0">
+              <div className="hidden sm:flex flex-col leading-none">
                 <span className="text-[8px] font-semibold uppercase tracking-wider text-zinc-500">
                   Son Günc.
                 </span>
                 <span
-                  className="font-mono text-[11px] sm:text-xs font-bold tabular-nums text-zinc-100"
+                  className="font-mono text-xs font-bold tabular-nums text-zinc-100"
                   title={`Son güncelleme: ${formatTrTimeWithSeconds(lastUpdatedAt)}`}
                 >
                   {formatTrTimeWithSeconds(lastUpdatedAt)}
@@ -1819,7 +1865,7 @@ export default function App() {
                 onClick={() => void handleManualRefresh()}
                 disabled={isRefreshing}
                 aria-label="Sistemi manuel güncelle"
-                title="Sistemi manuel güncelle"
+                title={`Sistemi manuel güncelle (Son: ${formatTrTimeWithSeconds(lastUpdatedAt)})`}
                 className="flex h-8 w-8 items-center justify-center rounded-md bg-[#22D3EE]/15 text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-95 disabled:opacity-60"
               >
                 <RefreshCw
@@ -1890,182 +1936,190 @@ export default function App() {
         </div>
       </header>
 
-      {/* Live Top Incoming New Fault Alert Banner */}
-      {incomingFaultBanner && (() => {
-        const bannerTheme = getJobTypeCardTheme(incomingFaultBanner.jobType);
-        const bannerPushStyle = getJobTypePushStyle(incomingFaultBanner.jobType);
-        return (
-          <div
-            className={`sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b-2 ${bannerPushStyle.bannerBorderClass} ${bannerPushStyle.bannerBgClass} backdrop-blur-md text-white shadow-xl print:hidden`}
-          >
-            <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2.5 md:px-6">
-              <button
-                type="button"
-                onClick={() => {
-                  setIncomingFaultBanner(null);
-                  setActiveTab('faults');
-                }}
-                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+      {/* Single Sticky Top Banner Stack (prevents overlapping banners at identical top offsets) */}
+      {(incomingFaultBanner ||
+        shiftWarningRemainingSec > 0 ||
+        (isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin') ||
+        (activeFaultForCurrentOp && isFaultBreakPaused(activeFaultForCurrentOp))) && (
+        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 flex w-full flex-col print:hidden">
+          {/* Live Top Incoming New Fault Alert Banner */}
+          {incomingFaultBanner && (() => {
+            const bannerTheme = getJobTypeCardTheme(incomingFaultBanner.jobType);
+            const bannerPushStyle = getJobTypePushStyle(incomingFaultBanner.jobType);
+            return (
+              <div
+                className={`w-full border-b-2 ${bannerPushStyle.bannerBorderClass} ${bannerPushStyle.bannerBgClass} backdrop-blur-md text-white shadow-xl`}
               >
-                <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${bannerTheme.headerBgClass}`}
-                >
-                  <BellRing className="h-4.5 w-4.5 animate-bounce" aria-hidden="true" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="truncate text-sm sm:text-base font-extrabold tracking-tight text-white">
-                      {incomingFaultBanner.machine}
+                <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2.5 md:px-6">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncomingFaultBanner(null);
+                      setActiveTab('faults');
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${bannerTheme.headerBgClass}`}
+                    >
+                      <BellRing className="h-4.5 w-4.5 animate-bounce" aria-hidden="true" />
                     </span>
-                    {incomingFaultBanner.jobType && (
-                      <span
-                        className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wide ${bannerTheme.headerBgClass}`}
-                      >
-                        {incomingFaultBanner.jobType}
-                      </span>
-                    )}
-                  </div>
-                  {(incomingFaultBanner.costCenter || incomingFaultBanner.description) && (
-                    <p className="mt-0.5 truncate text-xs font-semibold text-zinc-200/90">
-                      {incomingFaultBanner.costCenter ? `${incomingFaultBanner.costCenter} · ` : ''}
-                      {incomingFaultBanner.description || 'Yeni arıza kaydı açıldı'}
-                    </p>
-                  )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="truncate text-sm sm:text-base font-extrabold tracking-tight text-white">
+                          {incomingFaultBanner.machine}
+                        </span>
+                        {incomingFaultBanner.jobType && (
+                          <span
+                            className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wide ${bannerTheme.headerBgClass}`}
+                          >
+                            {incomingFaultBanner.jobType}
+                          </span>
+                        )}
+                      </div>
+                      {(incomingFaultBanner.costCenter || incomingFaultBanner.description) && (
+                        <p className="mt-0.5 truncate text-xs font-semibold text-zinc-200/90">
+                          {incomingFaultBanner.costCenter ? `${incomingFaultBanner.costCenter} · ` : ''}
+                          {incomingFaultBanner.description || 'Yeni arıza kaydı açıldı'}
+                        </p>
+                      )}
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-extrabold ${bannerTheme.primaryButtonClass}`}
+                    >
+                      Gör
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncomingFaultBanner(null)}
+                    aria-label="Yeni arıza bildirimini kapat"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
-                <span
-                  className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-extrabold ${bannerTheme.primaryButtonClass}`}
-                >
-                  Gör
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIncomingFaultBanner(null)}
-                aria-label="Yeni arıza bildirimini kapat"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+              </div>
+            );
+          })()}
 
-      {/* Live Top 2-Minute Shift-End Warning Banner for All Operators */}
-      {shiftWarningRemainingSec > 0 && (
-        <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 w-full border-b-2 border-amber-400/80 bg-[#2A1806]/95 backdrop-blur-md text-white shadow-xl print:hidden">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-3 py-2.5 md:px-6">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-300">
-                <BellRing className="h-4 w-4 animate-bounce" aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2 font-mono text-xs font-bold text-amber-300">
-                  <span>VARDİYA SONU UYARISI</span>
-                  <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[#070A0D] tabular-nums">
-                    {String(Math.floor(shiftWarningRemainingSec / 60)).padStart(2, '0')}:
-                    {String(shiftWarningRemainingSec % 60).padStart(2, '0')}
+          {/* Live Top 2-Minute Shift-End Warning Banner for All Operators */}
+          {shiftWarningRemainingSec > 0 && (
+            <div className="w-full border-b-2 border-amber-400/80 bg-[#2A1806]/95 backdrop-blur-md text-white shadow-xl">
+              <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-3 py-2.5 md:px-6">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/25 text-amber-300">
+                    <BellRing className="h-4 w-4 animate-bounce" aria-hidden="true" />
                   </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs font-bold text-amber-300">
+                      <span>VARDİYA SONU UYARISI</span>
+                      <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[#070A0D] tabular-nums">
+                        {String(Math.floor(shiftWarningRemainingSec / 60)).padStart(2, '0')}:
+                        {String(shiftWarningRemainingSec % 60).padStart(2, '0')}
+                      </span>
+                    </div>
+                    <p className="text-xs font-medium text-amber-50">
+                      Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde işlerinizi devredin veya kapatın.
+                    </p>
+                  </div>
                 </div>
-                <p className="text-xs font-medium text-amber-50">
-                  Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde işlerinizi devredin veya kapatın.
-                </p>
+                {myActiveFaults.length > 0 && activeTab !== 'active' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('active')}
+                    className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
+                  >
+                    Aktif İşe Git
+                  </button>
+                )}
               </div>
             </div>
-            {myActiveFaults.length > 0 && activeTab !== 'active' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('active')}
-                className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
-              >
-                Aktif İşe Git
-              </button>
-            )}
-          </div>
+          )}
+
+          {/* Live Top Admin Alert Banner for Pending Wrong-Machine Requests */}
+          {isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin' && (() => {
+            const firstFault = pendingMachineRequests[0];
+            const req = firstFault.machineChangeRequest!;
+            return (
+              <div className="w-full border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg">
+                <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('admin')}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/20 text-amber-300">
+                      <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-amber-300">
+                        <span>YANLIŞ MAKİNE TALEBİ ({pendingMachineRequests.length})</span>
+                        <span aria-hidden="true" className="text-zinc-500">·</span>
+                        <span className="truncate font-sans text-white">
+                          {formatShortOperatorName(req.requestedBy)}
+                        </span>
+                      </div>
+                      <p className="truncate text-xs font-medium text-amber-100">
+                        {req.currentMachine || firstFault.machine} →{' '}
+                        <strong className="text-emerald-300">{req.requestedMachine}</strong>
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D]">
+                      OK’le
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Persistent Global "DURAKLATILDI" Banner whenever current operator's active fault is on Tea/Meal break */}
+          {activeFaultForCurrentOp && isFaultBreakPaused(activeFaultForCurrentOp) && (() => {
+            const pausedFault = activeFaultForCurrentOp;
+            const isPrimaryOnPaused = sameOperatorName(pausedFault.assignedTo, currentOperator.name);
+            return (
+              <div className="w-full border-b border-amber-400/70 bg-amber-400 text-[#070A0D] shadow-lg">
+                <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 md:px-6">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('active')}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <PauseCircle className="h-4 w-4 shrink-0 text-[#070A0D]" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-xs font-black tracking-wide">
+                        <span>DURAKLATILDI</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-bold">{pausedFault.breakReason || 'Mola'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate font-bold">{pausedFault.machine}</span>
+                      </div>
+                    </div>
+                  </button>
+                  {isPrimaryOnPaused ? (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestBreakResume(pausedFault)}
+                      className="shrink-0 rounded-lg bg-[#070A0D] px-2.5 py-1 text-[11px] font-extrabold text-amber-300 hover:bg-zinc-900"
+                    >
+                      {canBypassQr ? 'Devam Et' : 'QR · Devam Et'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('active')}
+                      className="shrink-0 rounded-lg bg-[#070A0D]/15 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D] hover:bg-[#070A0D]/25"
+                    >
+                      Detay
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
-
-      {/* Live Top Admin Alert Banner for Pending Wrong-Machine Requests */}
-      {isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin' && (() => {
-        const firstFault = pendingMachineRequests[0];
-        const req = firstFault.machineChangeRequest!;
-        return (
-          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/55 bg-[#1B1408]/95 backdrop-blur-md text-white shadow-lg print:hidden">
-            <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-2.5 sm:px-4 py-2 md:px-6">
-              <button
-                type="button"
-                onClick={() => setActiveTab('admin')}
-                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-              >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/20 text-amber-300">
-                  <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold text-amber-300">
-                    <span>YANLIŞ MAKİNE TALEBİ ({pendingMachineRequests.length})</span>
-                    <span aria-hidden="true" className="text-zinc-500">·</span>
-                    <span className="truncate font-sans text-white">
-                      {formatShortOperatorName(req.requestedBy)}
-                    </span>
-                  </div>
-                  <p className="truncate text-xs font-medium text-amber-100">
-                    {req.currentMachine || firstFault.machine} →{' '}
-                    <strong className="text-emerald-300">{req.requestedMachine}</strong>
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D]">
-                  OK’le
-                </span>
-              </button>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Persistent Global "DURAKLATILDI" Banner whenever current operator's active fault is on Tea/Meal break */}
-      {activeFaultForCurrentOp && isFaultBreakPaused(activeFaultForCurrentOp) && (() => {
-        const pausedFault = activeFaultForCurrentOp;
-        const isPrimaryOnPaused = sameOperatorName(pausedFault.assignedTo, currentOperator.name);
-        return (
-          <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-20 w-full border-b border-amber-400/70 bg-amber-400 text-[#070A0D] shadow-lg print:hidden">
-            <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 md:px-6">
-              <button
-                type="button"
-                onClick={() => setActiveTab('active')}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                <PauseCircle className="h-4 w-4 shrink-0 text-[#070A0D]" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-1.5 text-xs font-black tracking-wide">
-                    <span>DURAKLATILDI</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-bold">{pausedFault.breakReason || 'Mola'}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate font-bold">{pausedFault.machine}</span>
-                  </div>
-                </div>
-              </button>
-              {isPrimaryOnPaused ? (
-                <button
-                  type="button"
-                  onClick={() => handleRequestBreakResume(pausedFault)}
-                  className="shrink-0 rounded-lg bg-[#070A0D] px-2.5 py-1 text-[11px] font-extrabold text-amber-300 hover:bg-zinc-900"
-                >
-                  {canBypassQr ? 'Devam Et' : 'QR · Devam Et'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('active')}
-                  className="shrink-0 rounded-lg bg-[#070A0D]/15 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D] hover:bg-[#070A0D]/25"
-                >
-                  Detay
-                </button>
-              )}
-            </div>
-          </div>
-        );
-      })()}
 
       {/* Toast Feedback Banner */}
       {toast && (
@@ -2103,6 +2157,7 @@ export default function App() {
         {activeTab === 'faults' && (
           <LiveFaultBoard
             faults={faults}
+            performanceLogs={performanceLogs}
             currentOperator={currentOperator}
             isAdmin={isAdmin}
             canBypassQr={canBypassQr}
@@ -2406,6 +2461,7 @@ export default function App() {
                 action,
                 adminName: currentOperator.name,
                 logSettings,
+                sheetsWebhookUrl: sheetsWebhookUrl || null,
               });
               invalidateLogsCache();
               void fetchPerformanceLogsCached({ force: true })

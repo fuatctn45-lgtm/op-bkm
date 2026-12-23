@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, type Auth } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -11,6 +12,30 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const app = initializeApp(firebaseConfig);
+
+export let auth: Auth | null = null;
+try {
+  auth = getAuth(app);
+} catch {
+  auth = null;
+}
+
+/**
+ * Silent, fail-soft Anonymous Auth bootstrap.
+ * Never throws or blocks the app if Anonymous Auth is not yet enabled in Firebase Console.
+ */
+export async function ensureAnonymousSession(): Promise<void> {
+  if (!auth) return;
+  try {
+    if (!auth.currentUser) {
+      await signInAnonymously(auth);
+    }
+  } catch {
+    // Fail-soft: keep app fully functional even when Anonymous Auth is disabled or offline
+  }
+}
+
+void ensureAnonymousSession();
 
 const optionalDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 

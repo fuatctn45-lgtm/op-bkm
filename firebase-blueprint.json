@@ -149,6 +149,7 @@
       "description": "Closed 16-column ariza-giris row archive backup and Google Sheets sync state.",
       "type": "object",
       "properties": {
+        "faultId": { "type": "string", "maxLength": 128 },
         "machine": { "type": "string", "maxLength": 200 },
         "costCenter": { "type": "string", "maxLength": 200 },
         "closedBy": { "type": "string", "maxLength": 120 },

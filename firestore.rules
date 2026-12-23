@@ -254,7 +254,9 @@ service cloud.firestore {
       allow get: if isValidId(logId);
       allow list: if resource.data.createdAt is timestamp && request.query.limit <= 500;
       allow create: if isValidId(logId) && isValidPerformanceLog(incoming());
-      allow update: if false;
+      allow update: if isValidId(logId) &&
+        incoming().diff(resource.data).affectedKeys().hasOnly(['sheetSynced']) &&
+        incoming().sheetSynced is bool;
       allow delete: if isValidId(logId) &&
         resource.data.createdAt is timestamp &&
         resource.data.createdAt < request.time - duration.value(168, 'h');
@@ -279,7 +281,8 @@ service cloud.firestore {
       allow list: if resource.data.machine is string && request.query.limit <= 300;
       allow create: if isValidId(archiveId) &&
         incoming().keys().hasAll(['machine', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
-        incoming().keys().hasOnly(['machine', 'costCenter', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
+        incoming().keys().hasOnly(['faultId', 'machine', 'costCenter', 'closedBy', 'row', 'sheetSynced', 'closedAt']) &&
+        isOptionalString(incoming(), 'faultId', 128) &&
         incoming().machine is string && incoming().machine.size() >= 1 && incoming().machine.size() <= 200 &&
         isOptionalString(incoming(), 'costCenter', 200) &&
         incoming().closedBy is string && incoming().closedBy.size() >= 1 && incoming().closedBy.size() <= 120 &&

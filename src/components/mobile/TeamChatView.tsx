@@ -42,6 +42,7 @@ export function TeamChatView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -58,10 +59,15 @@ export function TeamChatView({
     const trimmed = text.trim();
     if (!trimmed || sending) return;
     setSending(true);
+    setActionError(null);
     try {
       await onSendMessage(trimmed, linkedFault);
       setText('');
       if (linkedFault) onClearLinkedFault();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Mesaj gönderilemedi. Bağlantınızı kontrol edip tekrar deneyin.',
+      );
     } finally {
       setSending(false);
     }
@@ -69,8 +75,13 @@ export function TeamChatView({
 
   const handleDelete = async (id: string) => {
     setDeletingId(id);
+    setActionError(null);
     try {
       await onDeleteMessage(id);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Mesaj silinemedi. Lütfen tekrar deneyin.',
+      );
     } finally {
       setDeletingId(null);
     }
@@ -79,9 +90,14 @@ export function TeamChatView({
   const handleClearAll = async () => {
     if (!onDeleteAllMessages || clearingAll) return;
     setClearingAll(true);
+    setActionError(null);
     try {
       await onDeleteAllMessages();
       setConfirmClearAll(false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Mesajlar toplu silinemedi. Lütfen tekrar deneyin.',
+      );
     } finally {
       setClearingAll(false);
     }
@@ -119,6 +135,23 @@ export function TeamChatView({
           )}
         </div>
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-xl border border-red-500/45 bg-red-950/50 px-3.5 py-2.5 text-xs font-medium text-red-100"
+        >
+          <span className="min-w-0 break-words">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="Hata bildirimini kapat"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-red-200 hover:bg-red-500/20 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {isAdmin && confirmClearAll && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-100">

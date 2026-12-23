@@ -381,6 +381,7 @@ export function AdminPanelView({
   onExportShiftWorkloadRows,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
+  const [panelError, setPanelError] = useState<string | null>(null);
   const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
   const [workloadPanelOpen, setWorkloadPanelOpen] = useState(true);
   const [workloadDisciplineFilter, setWorkloadDisciplineFilter] = useState<'ALL' | Discipline>('ALL');
@@ -556,8 +557,13 @@ export function AdminPanelView({
 
   const handleSaveLogConfig = async (next: LogDurationSettings) => {
     setSavingLogSettings(true);
+    setPanelError(null);
     try {
       await onSaveLogDurationSettings(next);
+    } catch (err) {
+      setPanelError(
+        err instanceof Error ? err.message : 'Süre ayarları kaydedilemedi.',
+      );
     } finally {
       setSavingLogSettings(false);
     }
@@ -567,6 +573,7 @@ export function AdminPanelView({
     e.preventDefault();
     if (opName.trim().length < 2 || opPin.trim().length < 4) return;
     setOpBusy(true);
+    setPanelError(null);
     try {
       await onCreateOperator({
         name: opName.trim(),
@@ -578,6 +585,10 @@ export function AdminPanelView({
       setOpName('');
       setOpPin('');
       setOpPhotoUrl('');
+    } catch (err) {
+      setPanelError(
+        err instanceof Error ? err.message : 'Operatör oluşturulamadı.',
+      );
     } finally {
       setOpBusy(false);
     }
@@ -585,8 +596,13 @@ export function AdminPanelView({
 
   const handleSync = async () => {
     setSyncingSheets(true);
+    setPanelError(null);
     try {
       await onSyncVeriSheet();
+    } catch (err) {
+      setPanelError(
+        err instanceof Error ? err.message : 'Veri sayfası senkronizasyonu başarısız oldu.',
+      );
     } finally {
       setSyncingSheets(false);
     }
@@ -878,6 +894,23 @@ export function AdminPanelView({
         })}
       </div>
 
+      {panelError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-2 rounded-xl border border-red-500/45 bg-red-950/50 px-3.5 py-2.5 text-xs font-medium text-red-100"
+        >
+          <span className="min-w-0 break-words">{panelError}</span>
+          <button
+            type="button"
+            onClick={() => setPanelError(null)}
+            aria-label="Hata bildirimini kapat"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-red-200 hover:bg-red-500/20 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* TAB 1: ASSIGN OPERATORS & MACHINE CHANGE REQUESTS */}
       {subTab === 'assign' && (
         <div className="space-y-4">
@@ -959,11 +992,18 @@ export function AdminPanelView({
                           disabled={isBusy}
                           onClick={async () => {
                             setMachineReqBusyId(fault.id);
+                            setPanelError(null);
                             try {
                               await onApproveMachineChange(
                                 fault,
                                 req.requestedMachine,
                                 req.requestedCostCenter,
+                              );
+                            } catch (err) {
+                              setPanelError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Makine değişikliği onaylanamadı.',
                               );
                             } finally {
                               setMachineReqBusyId(null);
@@ -990,8 +1030,15 @@ export function AdminPanelView({
                           disabled={isBusy}
                           onClick={async () => {
                             setMachineReqBusyId(fault.id);
+                            setPanelError(null);
                             try {
                               await onRejectMachineChange(fault.id);
+                            } catch (err) {
+                              setPanelError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Makine talebi reddedilemedi.',
+                              );
                             } finally {
                               setMachineReqBusyId(null);
                             }
@@ -1769,9 +1816,16 @@ export function AdminPanelView({
                     disabled={qrBusyId === 'ALL'}
                     onClick={async () => {
                       setQrBusyId('ALL');
+                      setPanelError(null);
                       try {
                         await onSetAllOperatorsQrBypass(preset.id);
                         setNowMs(Date.now());
+                      } catch (err) {
+                        setPanelError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Toplu QR yetkisi güncellenemedi.',
+                        );
                       } finally {
                         setQrBusyId(null);
                       }
@@ -1881,8 +1935,15 @@ export function AdminPanelView({
                               onClick={async () => {
                                 if (isSelected) return;
                                 setDisciplineBusyId(op.id);
+                                setPanelError(null);
                                 try {
                                   await onSetOperatorDiscipline(op, branch.id);
+                                } catch (err) {
+                                  setPanelError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Operatör branşı güncellenemedi.',
+                                  );
                                 } finally {
                                   setDisciplineBusyId(null);
                                 }
@@ -1935,9 +1996,16 @@ export function AdminPanelView({
                                 disabled={qrBusyId === op.id}
                                 onClick={async () => {
                                   setQrBusyId(op.id);
+                                  setPanelError(null);
                                   try {
                                     await onSetOperatorQrBypass(op, preset.id);
                                     setNowMs(Date.now());
+                                  } catch (err) {
+                                    setPanelError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Operatör QR yetkisi güncellenemedi.',
+                                    );
                                   } finally {
                                     setQrBusyId(null);
                                   }

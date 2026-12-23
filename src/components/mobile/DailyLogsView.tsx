@@ -13,6 +13,7 @@ import {
   getJobTypeSortRank,
   isJobTypeVisibleForDiscipline,
   isOwnDisciplineJobType,
+  sameOperatorName,
 } from '../../lib/maintenanceService';
 import type {
   ArchivedFaultRecord,
@@ -167,7 +168,10 @@ export function DailyLogsView({
       const row = rec.row ?? [];
       const jobType = (row[5] && row[5] !== '-' ? row[5] : 'GENEL ARIZA').trim();
 
-      if (!isJobTypeVisibleForDiscipline(jobType, currentOperator.discipline)) {
+      if (
+        !isJobTypeVisibleForDiscipline(jobType, currentOperator.discipline) &&
+        !sameOperatorName(rec.closedBy, currentOperator.name)
+      ) {
         continue;
       }
 
@@ -216,7 +220,10 @@ export function DailyLogsView({
       }
 
       const jobType = (log.jobType || 'GENEL ARIZA').trim();
-      if (!isJobTypeVisibleForDiscipline(jobType, currentOperator.discipline)) {
+      if (
+        !isJobTypeVisibleForDiscipline(jobType, currentOperator.discipline) &&
+        !sameOperatorName(log.operator, currentOperator.name)
+      ) {
         continue;
       }
 
@@ -251,7 +258,7 @@ export function DailyLogsView({
     }
 
     return items.sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [archivedFaults, performanceLogs, targetDate, currentOperator.discipline]);
+  }, [archivedFaults, performanceLogs, targetDate, currentOperator.discipline, currentOperator.name]);
 
   // Available shifts (always show 1., 2., 3. Vardiya + any custom shift present)
   const shiftCounts = useMemo(() => {

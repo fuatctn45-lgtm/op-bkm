@@ -17,6 +17,7 @@ import {
   Timestamp,
   updateDoc as fsUpdateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import type {
   ArchivedFaultRecord,
@@ -127,7 +128,11 @@ import {
   buildArizaGirisRow,
   DEFAULT_SPREADSHEET_ID,
   fetchLiveVeriSheet,
+  formatTrDate,
+  formatTrTime,
+  sendOperatorLogsToWebhook,
   sendRowsToSheetsWebhook,
+  type OperatorLogSheetPayload,
 } from './googleSheets';
 
 function toDateOrNull(val: unknown): Date | null {
@@ -251,11 +256,47 @@ export function isFaultInTodayList(fault: FaultRecord): boolean {
   return isFaultFromToday(fault.createdAt) || isOverdueFaultOpenedToday(fault);
 }
 
+function normalizeDisciplineText(value: string | null | undefined): string {
+  return String(value ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/İ/g, 'I')
+    .replace(/I\u0307/g, 'I')
+    .replace(/Ş/g, 'S')
+    .replace(/Ğ/g, 'G')
+    .replace(/Ü/g, 'U')
+    .replace(/Ö/g, 'O')
+    .replace(/Ç/g, 'C')
+    .replace(/\s+/g, ' ');
+}
+
+function classifyDisciplineJobType(jobType: string | null | undefined): {
+  isElektrik: boolean;
+  isMekanik: boolean;
+} {
+  const jt = normalizeDisciplineText(jobType);
+  if (!jt) return { isElektrik: false, isMekanik: false };
+  const isElektrik =
+    jt.includes('ELEKTRIK') || jt.includes('OTOMASYON') || jt.includes('PLC');
+  const isMekanik =
+    jt.includes('MEKANIK') || jt.includes('HIDROLIK') || jt.includes('PNOMATIK');
+  return { isElektrik, isMekanik };
+}
+
 export function isJobTypeVisibleForDiscipline(
-  _jobType: string | null | undefined,
-  _discipline: Discipline,
+  jobType: string | null | undefined,
+  discipline: Discipline,
 ): boolean {
-  // All operators can view every fault/job type; their own specialty is prioritized & enlarged.
+  if (discipline === 'Admin' || discipline === 'Teknisyen') {
+    return true;
+  }
+  const { isElektrik, isMekanik } = classifyDisciplineJobType(jobType);
+  // General job types (İSG, Planlı Bakım, Genel Arıza, etc.) stay visible to all disciplines
+  if (!isElektrik && !isMekanik) {
+    return true;
+  }
+  if (discipline === 'Elektrik') return isElektrik;
+  if (discipline === 'Mekanik') return isMekanik;
   return true;
 }
 
@@ -266,24 +307,16 @@ export function isOwnDisciplineJobType(
   if (discipline !== 'Elektrik' && discipline !== 'Mekanik') {
     return false;
   }
-  const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
-  const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
-  const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
-
+  const { isElektrik, isMekanik } = classifyDisciplineJobType(jobType);
   if (discipline === 'Elektrik') return isElektrik;
   if (discipline === 'Mekanik') return isMekanik;
   return false;
 }
 
 export function getJobTypeSortRank(jobTypeKey: string, discipline: Discipline): number {
-  const norm = jobTypeKey.trim().toLocaleUpperCase('tr-TR');
-  const isElektrik = norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK');
-  const isMekanik = norm.includes('MEKANİK') || norm.includes('MEKANIK');
-  const isIsg =
-    norm.includes('GÜVENL') ||
-    norm.includes('GUVENL') ||
-    norm.includes('İSG') ||
-    norm.includes('ISG');
+  const norm = normalizeDisciplineText(jobTypeKey);
+  const { isElektrik, isMekanik } = classifyDisciplineJobType(jobTypeKey);
+  const isIsg = norm.includes('GUVENL') || norm.includes('ISG');
   const isTekrar = norm.includes('TEKRAR') || norm.includes('EKRAR');
   const isPlanli = norm.includes('PLANLI');
 
@@ -1285,6 +1318,9 @@ function mapPerformanceLogDoc(id: string, data: Record<string, unknown>): Perfor
 function mapArchivedFaultDoc(id: string, data: Record<string, unknown>): ArchivedFaultRecord {
   return {
     id,
+    ...(typeof data.faultId === 'string' && data.faultId.trim()
+      ? { faultId: data.faultId.trim() }
+      : {}),
     machine: String(data.machine ?? ''),
     costCenter: String(data.costCenter ?? ''),
     closedBy: String(data.closedBy ?? ''),
@@ -1402,6 +1438,66 @@ export function subscribePerformanceLogs(
   };
 }
 
+const istanbulHourFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Istanbul',
+  hour: '2-digit',
+  hour12: false,
+});
+
+function resolveIstanbulShiftLabel(date: Date): string {
+  const rawHour = Number(istanbulHourFormatter.format(date));
+  const hour = Number.isNaN(rawHour) ? 0 : rawHour % 24;
+  if (hour < 8) return '1. Vardiya';
+  if (hour < 16) return '2. Vardiya';
+  return '3. Vardiya';
+}
+
+function resolveOperatorDiscipline(
+  operatorName: string,
+  allOperators?: MaintenanceOperator[],
+): string {
+  const pool =
+    allOperators && allOperators.length > 0
+      ? allOperators
+      : (cachedOperatorsInMemory ?? []);
+  const matched = pool.find((op) => sameOperatorName(op.name, operatorName));
+  return matched?.discipline || 'Teknisyen';
+}
+
+function resolveSheetsWebhookUrl(explicitUrl?: string | null): string {
+  const direct = (explicitUrl ?? '').trim();
+  if (direct) return direct;
+  if (lastKnownSheetsWebhookUrl) return lastKnownSheetsWebhookUrl;
+  const cached = readLocalTtlCache<string>('bakim_cache_sheets_webhook_v1', CONFIG_CACHE_TTL_MS);
+  return typeof cached === 'string' ? cached.trim() : '';
+}
+
+function syncOperatorLogsToSheetsInBackground(
+  webhookUrl: string,
+  items: OperatorLogSheetPayload[],
+): void {
+  const cleanUrl = webhookUrl.trim();
+  if (!cleanUrl || items.length === 0) return;
+
+  void sendOperatorLogsToWebhook(cleanUrl, items)
+    .then(async (res) => {
+      if (!res.ok) return;
+      for (const item of items) {
+        if (!item.logId) continue;
+        try {
+          await updateDoc(doc(db, 'performansLoglari', item.logId), {
+            sheetSynced: true,
+          });
+        } catch {
+          // Keep sheetSynced: false if update fails
+        }
+      }
+    })
+    .catch(() => {
+      // Background sync failure leaves sheetSynced: false without blocking UI
+    });
+}
+
 async function recordPerformanceEntries(
   entries: InterventionEntry[],
   meta: {
@@ -1413,9 +1509,16 @@ async function recordPerformanceEntries(
     jobCount?: number;
   },
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  options?: {
+    sheetsWebhookUrl?: string | null;
+    allOperators?: MaintenanceOperator[];
+  },
 ) {
   const path = 'performansLoglari';
-  const nowMs = Date.now();
+  const nowDate = new Date();
+  const nowMs = nowDate.getTime();
+  const createdForSheet: OperatorLogSheetPayload[] = [];
+
   for (const e of entries) {
     const roundedMins = Math.max(0, Math.round(e.minutes));
     const minRequired =
@@ -1427,13 +1530,19 @@ async function recordPerformanceEntries(
     }
     // When primaryMinLogMinutes === 0 (or minRequired <= 0), ensure sub-30s movements still log at least 1 min with jobCount: 1
     const effectiveMins = minRequired <= 0 && roundedMins <= 0 ? 1 : roundedMins;
+    const effectiveJobCount = typeof meta.jobCount === 'number' ? meta.jobCount : 1;
     const endedDate = toDateOrNull(e.endedAt);
+    const useHistoricalTimestamp =
+      Boolean(endedDate) &&
+      endedDate!.getTime() <= nowMs &&
+      nowMs - endedDate!.getTime() > 60_000;
+    const effectiveDate = useHistoricalTimestamp && endedDate ? endedDate : nowDate;
     const createdAtValue =
-      endedDate && endedDate.getTime() <= nowMs && nowMs - endedDate.getTime() > 60_000
+      useHistoricalTimestamp && endedDate
         ? Timestamp.fromDate(endedDate)
         : serverTimestamp();
     try {
-      await addDoc(collection(db, path), {
+      const docRef = await addDoc(collection(db, path), {
         operator: e.operator,
         role: e.role,
         minutes: effectiveMins,
@@ -1443,12 +1552,36 @@ async function recordPerformanceEntries(
         action: e.action,
         shift: meta.shift,
         ...(meta.faultId ? { faultId: meta.faultId } : {}),
-        jobCount: typeof meta.jobCount === 'number' ? meta.jobCount : 1,
+        jobCount: effectiveJobCount,
+        sheetSynced: false,
         createdAt: createdAtValue,
       });
+
+      if (String(e.role) !== 'Mola') {
+        createdForSheet.push({
+          date: formatTrDate(effectiveDate),
+          time: formatTrTime(effectiveDate),
+          shift: resolveIstanbulShiftLabel(effectiveDate),
+          operator: e.operator,
+          role: e.role,
+          discipline: resolveOperatorDiscipline(e.operator, options?.allOperators),
+          machine: meta.machine || '-',
+          jobType: meta.jobType || '-',
+          action: e.action || '-',
+          minutes: Number(effectiveMins) || 0,
+          jobCount: Number(effectiveJobCount) || 1,
+          faultId: meta.faultId || '-',
+          logId: docRef.id,
+        });
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }
+  }
+
+  const webhookUrl = resolveSheetsWebhookUrl(options?.sheetsWebhookUrl);
+  if (webhookUrl && createdForSheet.length > 0) {
+    syncOperatorLogsToSheetsInBackground(webhookUrl, createdForSheet);
   }
 }
 
@@ -1593,11 +1726,40 @@ export interface StartOrJoinFaultResult {
   fault: FaultRecord;
 }
 
+const OFFLINE_ACTION_ERROR =
+  'İnternet bağlantısı kesik — bağlantı geldiğinde tekrar deneyin.';
+
+function isDeviceOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isOfflineOrNetworkError(error: unknown): boolean {
+  if (isDeviceOffline()) return true;
+  if (!error || typeof error !== 'object') return false;
+  const code =
+    'code' in error ? String((error as { code?: unknown }).code ?? '').toLowerCase() : '';
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network error') ||
+    msg.includes('unavailable') ||
+    (msg.includes('transaction') && msg.includes('offline'))
+  );
+}
+
 export async function startOrJoinFaultWithQr(
   fault: FaultRecord,
   operator: MaintenanceOperator,
   liveFaults?: FaultRecord[],
 ): Promise<StartOrJoinFaultResult> {
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
+  }
   // 1. Immediate client-state check against live faults (applies equally to operators AND admins)
   if (liveFaults) {
     const otherActive = findOperatorActiveFault(liveFaults, operator, fault.id);
@@ -1885,6 +2047,9 @@ export async function startOrJoinFaultWithQr(
       };
     });
   } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
     if (
       error instanceof Error &&
       (error.message.includes('arız') ||
@@ -1920,6 +2085,7 @@ export async function leaveFaultAsHelper(
   operator: MaintenanceOperator,
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
   allOperators?: MaintenanceOperator[],
+  sheetsWebhookUrl?: string | null,
 ): Promise<{
   mins: number;
   logged: boolean;
@@ -1927,6 +2093,9 @@ export async function leaveFaultAsHelper(
   exitedDuringBreak?: boolean;
   updatedFault?: FaultRecord;
 }> {
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
+  }
   const now = new Date();
   const nowIso = now.toISOString();
   const path = `arizalar/${fault.id}`;
@@ -2135,6 +2304,9 @@ export async function leaveFaultAsHelper(
       };
     });
   } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
     if (error instanceof Error && error.message.includes('ana bakımcı')) {
       throw error;
     }
@@ -2144,10 +2316,18 @@ export async function leaveFaultAsHelper(
 
   // Record qualifying helper duration immediately to performansLoglari so daily shift reports stay live
   if (txResult.perfEntriesToRecord.length > 0 && txResult.perfMeta) {
-    await recordPerformanceEntries(txResult.perfEntriesToRecord, txResult.perfMeta, {
-      ...logSettings,
-      helperMinLogMinutes: 0,
-    });
+    await recordPerformanceEntries(
+      txResult.perfEntriesToRecord,
+      txResult.perfMeta,
+      {
+        ...logSettings,
+        helperMinLogMinutes: 0,
+      },
+      {
+        sheetsWebhookUrl,
+        allOperators,
+      },
+    );
   }
 
   // Always release the helper's lock (including any duplicate operator docs with same name)
@@ -2446,6 +2626,7 @@ export async function applyFaultPauseVariation(
   variation: PauseVariationKey,
   note?: string,
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  sheetsWebhookUrl?: string | null,
 ): Promise<{ heldHelpersCount: number }> {
   const liveFault = (await fetchLiveFaultOrFallback(fault)) ?? fault;
   const now = new Date();
@@ -2699,13 +2880,24 @@ export async function applyFaultPauseVariation(
     faultId: liveFault.id,
   };
   if (primaryPerfEntries.length > 0) {
-    await recordPerformanceEntries(primaryPerfEntries, perfMeta, logSettings);
+    await recordPerformanceEntries(primaryPerfEntries, perfMeta, logSettings, {
+      sheetsWebhookUrl,
+      allOperators,
+    });
   }
   if (helperPerfEntries.length > 0) {
-    await recordPerformanceEntries(helperPerfEntries, perfMeta, {
-      ...logSettings,
-      helperMinLogMinutes: 0,
-    });
+    await recordPerformanceEntries(
+      helperPerfEntries,
+      perfMeta,
+      {
+        ...logSettings,
+        helperMinLogMinutes: 0,
+      },
+      {
+        sheetsWebhookUrl,
+        allOperators,
+      },
+    );
   }
 
   // Persist any open break that was just closed during pause variation (role: 'Mola')
@@ -3002,9 +3194,13 @@ export async function closeFaultArchiveToSheetsAndDelete(
   sheetError?: string;
   closedHelpersCount: number;
   processedHelpersCount: number;
+  queuedOffline?: boolean;
 }> {
-  // Always read the latest Firestore fault doc so helpers who joined/exited while the close sheet was open are never lost or left locked
-  const liveFault = (await fetchLiveFaultOrFallback(fault)) ?? fault;
+  const offlineAtStart = isDeviceOffline();
+  // Always read the latest Firestore fault doc when online so helpers who joined/exited while the close sheet was open are never lost or left locked
+  const liveFault = offlineAtStart
+    ? fault
+    : ((await fetchLiveFaultOrFallback(fault)) ?? fault);
 
   const {
     now,
@@ -3024,50 +3220,117 @@ export async function closeFaultArchiveToSheetsAndDelete(
     totalMinutes,
   });
 
-  // STEP 1: Send directly to Google Sheets (ariza-giris A-P) via passwordless Apps Script bridge if configured
+  // STEP 1: Send directly to Google Sheets (ariza-giris A-P) via Apps Script bridge if online & configured
   let sheetSynced = false;
   let sheetError: string | undefined;
   if (sheetsWebhookUrl && sheetsWebhookUrl.trim()) {
-    const res = await sendRowsToSheetsWebhook(sheetsWebhookUrl, [row]);
-    sheetSynced = res.ok;
-    sheetError = res.error;
+    if (isDeviceOffline()) {
+      sheetSynced = false;
+      sheetError = 'Çevrimdışı — bağlantı geldiğinde arşivden senkronize edilebilir.';
+    } else {
+      try {
+        const res = await sendRowsToSheetsWebhook(sheetsWebhookUrl, [row], [liveFault.id]);
+        sheetSynced = res.ok;
+        sheetError = res.error;
+      } catch {
+        sheetSynced = false;
+        sheetError = 'Google Sheets bağlantısı kurulamadı.';
+      }
+    }
   }
 
-  // STEP 2: Persist permanent archive backup in kapananArizalar (so zero closed records are ever lost)
-  const archivePath = 'kapananArizalar';
-  try {
-    await addDoc(collection(db, archivePath), {
-      machine: liveFault.machine || 'Bilinmeyen Makine',
-      costCenter: liveFault.costCenter || '-',
-      closedBy: operator.name,
-      row,
-      sheetSynced,
-      closedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, archivePath);
-  }
+  // STEP 2: Build ONE atomic writeBatch(db) for archive + performance logs + operator unlocks + fault delete
+  const batch = writeBatch(db);
+  let batchWrites = 0;
 
-  // STEP 3: Persist Ad & Süre performance rows to performansLoglari
-  // Primary uses day-split entries (min 1 min when primaryMinLogMinutes === 0); helper entries already passed helperMinLogMinutes on total fault time.
-  const perfMeta = {
-    machine: liveFault.machine,
-    costCenter: liveFault.costCenter,
-    jobType: liveFault.jobType,
-    shift: liveFault.shift,
+  // 2a. Permanent archive backup in kapananArizalar
+  const archiveRef = doc(collection(db, 'kapananArizalar'));
+  batch.set(archiveRef, {
     faultId: liveFault.id,
+    machine: liveFault.machine || 'Bilinmeyen Makine',
+    costCenter: liveFault.costCenter || '-',
+    closedBy: operator.name,
+    row,
+    sheetSynced,
+    closedAt: serverTimestamp(),
+  });
+  batchWrites += 1;
+
+  // 2b. Performance rows in performansLoglari (primary + helpers + open breaks)
+  const nowMs = now.getTime();
+  const createdForSheet: OperatorLogSheetPayload[] = [];
+  const queuePerformanceEntriesToBatch = (
+    entries: InterventionEntry[],
+    effectiveSettings: LogDurationSettings,
+  ) => {
+    for (const e of entries) {
+      const roundedMins = Math.max(0, Math.round(e.minutes));
+      const minRequired =
+        e.role === 'Yardımcı'
+          ? effectiveSettings.helperMinLogMinutes
+          : effectiveSettings.primaryMinLogMinutes;
+      if (minRequired > 0 && roundedMins < minRequired) {
+        continue;
+      }
+      const effectiveMins = minRequired <= 0 && roundedMins <= 0 ? 1 : roundedMins;
+      const endedDate = toDateOrNull(e.endedAt);
+      const useHistoricalTimestamp =
+        Boolean(endedDate) &&
+        endedDate!.getTime() <= nowMs &&
+        nowMs - endedDate!.getTime() > 60_000;
+      const effectiveDate = useHistoricalTimestamp && endedDate ? endedDate : now;
+      const createdAtValue =
+        useHistoricalTimestamp && endedDate
+          ? Timestamp.fromDate(endedDate)
+          : serverTimestamp();
+      const perfRef = doc(collection(db, 'performansLoglari'));
+      batch.set(perfRef, {
+        operator: e.operator,
+        role: e.role,
+        minutes: effectiveMins,
+        machine: liveFault.machine,
+        costCenter: liveFault.costCenter,
+        jobType: liveFault.jobType,
+        action: e.action,
+        shift: liveFault.shift,
+        faultId: liveFault.id,
+        jobCount: 1,
+        sheetSynced: false,
+        createdAt: createdAtValue,
+      });
+      batchWrites += 1;
+
+      if (String(e.role) !== 'Mola') {
+        createdForSheet.push({
+          date: formatTrDate(effectiveDate),
+          time: formatTrTime(effectiveDate),
+          shift: resolveIstanbulShiftLabel(effectiveDate),
+          operator: e.operator,
+          role: e.role,
+          discipline: resolveOperatorDiscipline(e.operator, allOperators),
+          machine: liveFault.machine || '-',
+          jobType: liveFault.jobType || '-',
+          action: e.action || '-',
+          minutes: Number(effectiveMins) || 0,
+          jobCount: 1,
+          faultId: liveFault.id,
+          logId: perfRef.id,
+        });
+      }
+    }
   };
+
   if (primaryPerformanceEntries.length > 0) {
-    await recordPerformanceEntries(primaryPerformanceEntries, perfMeta, logSettings);
+    queuePerformanceEntriesToBatch(primaryPerformanceEntries, logSettings);
   }
   if (helperPerformanceEntries.length > 0) {
-    await recordPerformanceEntries(helperPerformanceEntries, perfMeta, {
+    queuePerformanceEntriesToBatch(helperPerformanceEntries, {
       ...logSettings,
       helperMinLogMinutes: 0,
     });
   }
 
-  // Persist any still-open break (resumedAt empty) to performansLoglari before deleting the fault doc
+  // Persist any still-open break (resumedAt empty) atomically in the same batch
   const openBreaksAtClose = liveFault.breakLogs.filter((b) => !b.resumedAt);
   if (openBreaksAtClose.length > 0) {
     const recipientSeen = new Set<string>();
@@ -3086,30 +3349,30 @@ export async function closeFaultArchiveToSheetsAndDelete(
         ? 'YEMEK MOLASI'
         : 'ÇAY MOLASI';
       for (const recipient of breakRecipients) {
-        try {
-          await addDoc(collection(db, 'performansLoglari'), {
-            operator: recipient,
-            role: 'Mola',
-            minutes: breakMins,
-            machine: liveFault.machine,
-            costCenter: liveFault.costCenter,
-            jobType: liveFault.jobType,
-            action: actionLabel,
-            shift: liveFault.shift,
-            faultId: liveFault.id,
-            jobCount: 0,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Non-fatal: fault close continues cleanly
-        }
+        const breakRef = doc(collection(db, 'performansLoglari'));
+        batch.set(breakRef, {
+          operator: recipient,
+          role: 'Mola',
+          minutes: breakMins,
+          machine: liveFault.machine,
+          costCenter: liveFault.costCenter,
+          jobType: liveFault.jobType,
+          action: actionLabel,
+          shift: liveFault.shift,
+          faultId: liveFault.id,
+          jobCount: 0,
+          sheetSynced: false,
+          createdAt: serverTimestamp(),
+        });
+        batchWrites += 1;
       }
     }
   }
 
-  // STEP 4: Unlock primary operator AND all active helper operators (including any duplicate docs)
+  // 2c. Unlock primary operator AND all active helper operators (only known existing operator docs)
+  const knownOperatorIds = new Set(allOperators.map((op) => op.id));
   const unlockIds = new Set<string>();
-  if (operator.id) unlockIds.add(operator.id);
+  if (operator.id && knownOperatorIds.has(operator.id)) unlockIds.add(operator.id);
   for (const op of allOperators) {
     if (
       op.id === operator.id ||
@@ -3120,23 +3383,73 @@ export async function closeFaultArchiveToSheetsAndDelete(
       unlockIds.add(op.id);
     }
   }
+  const clearedLock = {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  };
   for (const opId of unlockIds) {
-    await setOperatorLock(opId, {
-      activeFaultId: null,
-      activeFaultMachine: null,
-      activeRole: null,
-      activeJobKind: null,
+    batch.update(doc(db, 'bakimOplari', opId), {
+      ...clearedLock,
+      updatedAt: serverTimestamp(),
     });
+    batchWrites += 1;
   }
 
-  // STEP 5: Safely delete active fault from arizalar
-  const path = `arizalar/${liveFault.id}`;
-  try {
-    await deleteDoc(doc(db, 'arizalar', liveFault.id));
-  } catch (error) {
-    if (!isFirestoreNotFoundError(error)) {
-      handleFirestoreError(error, OperationType.DELETE, path);
+  // 2d. Delete active fault from arizalar atomically in the same batch
+  batch.delete(doc(db, 'arizalar', liveFault.id));
+
+  // STEP 3: Commit batch atomically with offline / 5-second timeout protection so UI never freezes on "Kapatılıyor..."
+  const commitPromise = batch.commit();
+  recordFirestoreWrites(batchWrites);
+  recordFirestoreDeletes(1);
+
+  let queuedOffline = false;
+  if (isDeviceOffline()) {
+    queuedOffline = true;
+    void commitPromise.catch((err) => {
+      console.warn('[closeFault] Çevrimdışı kuyruk senkronizasyon uyarısı:', err);
+    });
+  } else {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timedOut = await Promise.race([
+        commitPromise.then(() => false),
+        new Promise<boolean>((resolve) => {
+          timeoutHandle = setTimeout(() => resolve(true), 5000);
+        }),
+      ]);
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+      if (timedOut) {
+        queuedOffline = true;
+        void commitPromise.catch((err) => {
+          console.warn('[closeFault] Gecikmeli senkronizasyon uyarısı:', err);
+        });
+      }
+    } catch (error) {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+      if (isOfflineOrNetworkError(error)) {
+        queuedOffline = true;
+      } else {
+        handleFirestoreError(error, OperationType.WRITE, `arizalar/${liveFault.id}`);
+      }
     }
+  }
+
+  // Keep local operators cache immediately unlocked even while offline
+  if (unlockIds.size > 0 || operator.id) {
+    const localUnlockIds = new Set(unlockIds);
+    if (operator.id) localUnlockIds.add(operator.id);
+    updateOperatorsCacheAndNotify((prev) =>
+      prev.map((op) => (localUnlockIds.has(op.id) ? { ...op, ...clearedLock } : op)),
+    );
+  }
+
+  // Background operator_logs Sheets sync when online
+  const resolvedWebhook = resolveSheetsWebhookUrl(sheetsWebhookUrl);
+  if (!queuedOffline && resolvedWebhook && createdForSheet.length > 0) {
+    syncOperatorLogsToSheetsInBackground(resolvedWebhook, createdForSheet);
   }
 
   invalidateLogsCache();
@@ -3146,6 +3459,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
     sheetError,
     closedHelpersCount: liveFault.helpers.length,
     processedHelpersCount: helperPerformanceEntries.length,
+    queuedOffline,
   };
 }
 
@@ -3865,6 +4179,7 @@ const CONFIG_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min
 const FACTORY_MACHINES_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 const webhookSubscribers = new Set<(url: string) => void>();
+let lastKnownSheetsWebhookUrl = '';
 const logConfigSubscribers = new Set<(settings: LogDurationSettings) => void>();
 const pushConfigSubscribers = new Set<(settings: { vapidKey: string; enabled: boolean }) => void>();
 const manualQrSubscribers = new Set<(mappings: MachineQrMapping[]) => void>();
@@ -3877,6 +4192,7 @@ export function subscribeSheetsWebhookUrl(onData: (url: string) => void) {
   const cacheKey = 'bakim_cache_sheets_webhook_v1';
   const cached = readLocalTtlCache<string>(cacheKey, CONFIG_CACHE_TTL_MS);
   if (cached !== null) {
+    lastKnownSheetsWebhookUrl = cached.trim();
     onData(cached);
   } else {
     void getDoc(doc(db, 'ayarlar', 'sheetsConfig'))
@@ -3884,6 +4200,7 @@ export function subscribeSheetsWebhookUrl(onData: (url: string) => void) {
         recordFirestoreReads(1, 'ayarlar', false);
         const data = snap.data() as { sheetsWebhookUrl?: string } | undefined;
         const url = typeof data?.sheetsWebhookUrl === 'string' ? data.sheetsWebhookUrl : '';
+        lastKnownSheetsWebhookUrl = url.trim();
         writeLocalTtlCache(cacheKey, url);
         onData(url);
       })
@@ -3905,6 +4222,7 @@ export async function saveSheetsWebhookUrl(webhookUrl: string): Promise<void> {
       sheetsWebhookUrl: cleaned || null,
       updatedAt: serverTimestamp(),
     });
+    lastKnownSheetsWebhookUrl = cleaned;
     writeLocalTtlCache('bakim_cache_sheets_webhook_v1', cleaned);
     for (const cb of webhookSubscribers) cb(cleaned);
   } catch (error) {
@@ -4355,6 +4673,7 @@ export async function adminResolveShiftOperatorJob(input: {
   action: 'shift' | 'urgent' | 'part';
   adminName: string;
   logSettings: LogDurationSettings;
+  sheetsWebhookUrl?: string | null;
 }): Promise<void> {
   if (input.role === 'Yardımcı') {
     await leaveFaultAsHelper(
@@ -4362,6 +4681,7 @@ export async function adminResolveShiftOperatorJob(input: {
       input.operator,
       input.logSettings,
       input.allOperators,
+      input.sheetsWebhookUrl,
     );
     return;
   }
@@ -4379,6 +4699,7 @@ export async function adminResolveShiftOperatorJob(input: {
     input.action,
     noteMap[input.action],
     input.logSettings,
+    input.sheetsWebhookUrl,
   );
 }
 
@@ -4791,6 +5112,7 @@ export async function syncPendingArchivesToWebhook(
   const res = await sendRowsToSheetsWebhook(
     webhookUrl,
     pending.map((p) => p.row),
+    pending.map((p) => p.faultId || p.id),
   );
   if (!res.ok) {
     throw new Error(
@@ -5129,7 +5451,7 @@ export async function runDailyFirestoreCleanup(options?: {
       query(collection(db, 'kapananArizalar'), where('machine', '>=', ''), limit(300)),
     );
     recordFirestoreReads(Math.max(1, archiveSnap.size), 'arsiv', false);
-    const unsyncedOlder: { id: string; row: string[] }[] = [];
+    const unsyncedOlder: { id: string; faultId: string; row: string[] }[] = [];
     const safeToDeleteIds: string[] = [];
 
     for (const d of archiveSnap.docs) {
@@ -5143,7 +5465,9 @@ export async function runDailyFirestoreCleanup(options?: {
       if (sheetSynced) {
         safeToDeleteIds.push(d.id);
       } else if (webhookUrl && row.length > 0) {
-        unsyncedOlder.push({ id: d.id, row });
+        const faultId =
+          typeof data.faultId === 'string' && data.faultId.trim() ? data.faultId.trim() : d.id;
+        unsyncedOlder.push({ id: d.id, faultId, row });
       }
     }
 
@@ -5154,6 +5478,7 @@ export async function runDailyFirestoreCleanup(options?: {
         const res = await sendRowsToSheetsWebhook(
           webhookUrl,
           unsyncedOlder.map((item) => item.row),
+          unsyncedOlder.map((item) => item.faultId),
         );
         if (res.ok) {
           for (const item of unsyncedOlder) {

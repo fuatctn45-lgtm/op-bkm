@@ -182,6 +182,7 @@ export interface ReferenceLists {
 
 export interface ArchivedFaultRecord {
   id: string;
+  faultId?: string | null;
   machine: string;
   costCenter: string;
   closedBy: string;

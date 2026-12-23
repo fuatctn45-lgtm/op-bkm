@@ -1,6 +1,8 @@
 import {
+  Activity,
   ArrowLeft,
   ArrowLeftRight,
+  ChevronUp,
   Clock,
   Image as ImageIcon,
   Lock,
@@ -15,10 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatTrDateAndTime, formatTrDuration } from '../../lib/googleSheets';
+import { formatTrDate, formatTrDateAndTime, formatTrDuration } from '../../lib/googleSheets';
 import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   diffMinutes,
+  extractPendingPerformanceLogsFromFaults,
   findOperatorActiveFault,
   formatShortOperatorName,
   getJobTypeSortRank,
@@ -29,11 +32,12 @@ import {
   isOwnDisciplineJobType,
   sameOperatorName,
 } from '../../lib/maintenanceService';
-import type { FaultRecord, MaintenanceOperator } from '../../types/app';
+import type { FaultRecord, MaintenanceOperator, PerformanceLogRecord } from '../../types/app';
 import { JobTypeIcon } from './JobTypeIcon';
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
+  performanceLogs?: PerformanceLogRecord[];
   currentOperator: MaintenanceOperator;
   isAdmin: boolean;
   canBypassQr: boolean;
@@ -53,6 +57,7 @@ type FilterMode = 'today' | 'overdue' | 'assigned';
 
 export function LiveFaultBoard({
   faults,
+  performanceLogs = [],
   currentOperator,
   isAdmin,
   canBypassQr,
@@ -109,6 +114,104 @@ export function LiveFaultBoard({
     () => faults.filter(isAssignedToMe),
     [faults, currentOperator.name],
   );
+
+  // Live 30s ticker only while current operator has an active ongoing intervention
+  const hasLiveMyIntervention = useMemo(
+    () =>
+      faults.some(
+        (f) =>
+          f.status === 'Müdahalede' &&
+          (sameOperatorName(f.assignedTo, currentOperator.name) ||
+            f.helpers.some((h) => sameOperatorName(h, currentOperator.name))),
+      ),
+    [faults, currentOperator.name],
+  );
+  const [perfNowMs, setPerfNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasLiveMyIntervention) return;
+    setPerfNowMs(Date.now());
+    const id = window.setInterval(() => setPerfNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [hasLiveMyIntervention]);
+
+  const myTodayPerf = useMemo(() => {
+    const nowDate = new Date(perfNowMs);
+    const todayTrKey = formatTrDate(nowDate);
+    const pendingLogs = extractPendingPerformanceLogsFromFaults(faults);
+    const combinedLogs = [...performanceLogs, ...pendingLogs];
+
+    let loggedMinutes = 0;
+    let closedJobs = 0;
+    let handoverOrWaitJobs = 0;
+
+    for (const log of combinedLogs) {
+      if (log.role === 'Mola') continue;
+      if (!sameOperatorName(log.operator, currentOperator.name)) continue;
+      if (!log.createdAt || formatTrDate(log.createdAt) !== todayTrKey) continue;
+
+      loggedMinutes += Math.max(0, Number(log.minutes) || 0);
+      const upperAction = (log.action || '').trim().toLocaleUpperCase('tr-TR');
+      const count = typeof log.jobCount === 'number' && log.jobCount > 0 ? log.jobCount : 1;
+      if (
+        upperAction.includes('KAPAT') ||
+        upperAction.includes('TAMAMLA') ||
+        upperAction.includes('ARIZAYI GİDERDİ') ||
+        upperAction.includes('ARIZAYI GIDERDI')
+      ) {
+        closedJobs += count;
+      } else if (
+        upperAction.includes('DEVİR') ||
+        upperAction.includes('DEVIR') ||
+        upperAction.includes('DEVRETT') ||
+        upperAction.includes('VARDİYA') ||
+        upperAction.includes('VARDIYA') ||
+        upperAction.includes('PARÇA') ||
+        upperAction.includes('PARCA') ||
+        upperAction.includes('DIŞ SERVİS') ||
+        upperAction.includes('DIS SERVIS') ||
+        upperAction.includes('ACİL') ||
+        upperAction.includes('ACIL')
+      ) {
+        handoverOrWaitJobs += count;
+      }
+    }
+
+    let liveMinutes = 0;
+    for (const f of faults) {
+      if (f.status !== 'Müdahalede') continue;
+      if (sameOperatorName(f.assignedTo, currentOperator.name)) {
+        const start = f.activeStartedAt ?? f.startedAt;
+        if (start) {
+          liveMinutes += Math.max(0, Math.round((perfNowMs - start.getTime()) / 60000));
+        }
+      } else if (f.helpers.some((h) => sameOperatorName(h, currentOperator.name))) {
+        let joinedAt: Date | null = null;
+        for (const [k, v] of Object.entries(f.helperJoinedAt)) {
+          if (sameOperatorName(k, currentOperator.name)) {
+            const parsed = new Date(v);
+            if (!Number.isNaN(parsed.getTime())) joinedAt = parsed;
+            break;
+          }
+        }
+        const base = joinedAt ?? f.activeStartedAt ?? f.startedAt;
+        if (base) {
+          liveMinutes += Math.max(0, Math.round((perfNowMs - base.getTime()) / 60000));
+        }
+      }
+    }
+
+    const totalMinutes = Math.max(0, Math.round(loggedMinutes + liveMinutes));
+    const targetMinutes = 480;
+    const progressPct = Math.min(100, Math.round((totalMinutes / targetMinutes) * 100));
+
+    return {
+      totalMinutes,
+      liveMinutes,
+      closedJobs,
+      handoverOrWaitJobs,
+      progressPct,
+    };
+  }, [performanceLogs, faults, currentOperator.name, perfNowMs]);
 
   const activeList = useMemo(() => {
     if (filterMode === 'today') return todayFaults;
@@ -512,6 +615,49 @@ export function LiveFaultBoard({
 
   return (
     <div className="flex flex-1 flex-col space-y-3 sm:space-y-4">
+      {/* Compact Personal Daily Performance Bar (Zero new onSnapshot; reuses cached logs + live intervention) */}
+      <section
+        aria-label="Bugünkü Performansım"
+        className="min-w-0 rounded-xl border border-white/10 bg-[#14171A] px-3 py-2.5 sm:px-3.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Activity className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
+            <span className="truncate text-xs font-bold text-white">
+              Bugünkü Performansım
+            </span>
+            {hasLiveMyIntervention && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
+                <span>CANLI</span>
+              </span>
+            )}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums">
+            <span className="font-bold text-[#22D3EE]">
+              {formatTrDuration(myTodayPerf.totalMinutes)}
+            </span>
+            <span className="text-zinc-500" aria-hidden="true">·</span>
+            <span className="text-emerald-300 font-semibold">
+              {myTodayPerf.closedJobs} kapalı
+            </span>
+            <span className="text-zinc-500" aria-hidden="true">·</span>
+            <span className="text-amber-300 font-semibold">
+              {myTodayPerf.handoverOrWaitJobs} devir/bekl.
+            </span>
+            <span className="text-zinc-400">
+              %{myTodayPerf.progressPct}
+            </span>
+          </div>
+        </div>
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] to-emerald-400 transition-all duration-300"
+            style={{ width: `${myTodayPerf.progressPct}%` }}
+          />
+        </div>
+      </section>
+
       {/* 3-Tab Filter Controls: Bugün Gelenler · Sarkanlar · Görevlerim */}
       <div className="flex items-center justify-between">
         <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#14171A] p-1 sm:w-auto">
@@ -622,18 +768,24 @@ export function LiveFaultBoard({
                       aria-expanded="true"
                       title="Kart düzenine dönmek için dokunun"
                       onClick={() => toggleGroup(jobTypeKey)}
-                      className={`flex min-h-[52px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-all active:scale-[0.99] ${groupTheme.focusHeaderClass}`}
+                      className={`flex min-h-[52px] w-full flex-col gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-all active:scale-[0.99] sm:flex-row sm:items-center sm:justify-between ${groupTheme.focusHeaderClass}`}
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <JobTypeIcon
-                          jobType={jobTypeKey}
-                          className={`h-5 w-5 shrink-0 ${groupTheme.accentTextClass}`}
+                      <div className="flex w-full min-w-0 items-center justify-between gap-2 sm:w-auto sm:flex-1">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <JobTypeIcon
+                            jobType={jobTypeKey}
+                            className={`h-5 w-5 shrink-0 ${groupTheme.accentTextClass}`}
+                          />
+                          <span className="min-w-0 whitespace-normal break-words font-sans text-[13px] sm:text-[15px] font-extrabold uppercase leading-snug tracking-tight text-white">
+                            {jobTypeKey}
+                          </span>
+                        </div>
+                        <ChevronUp
+                          className="h-4 w-4 shrink-0 text-zinc-300 sm:hidden"
+                          aria-hidden="true"
                         />
-                        <span className="truncate font-sans text-[13px] sm:text-[15px] font-extrabold uppercase leading-tight tracking-tight text-white">
-                          {jobTypeKey}
-                        </span>
                       </div>
-                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                      <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0 sm:justify-end">
                         <span className="inline-flex items-baseline gap-1 rounded-lg border border-white/10 bg-[#0A1116]/90 px-2 py-1 font-mono leading-none tabular-nums">
                           <span
                             className={`text-[13px] font-black ${groupTheme.accentTextClass}`}
@@ -662,6 +814,10 @@ export function LiveFaultBoard({
                             <span>{pausedInGroupCount} mola</span>
                           </span>
                         )}
+                        <ChevronUp
+                          className="hidden h-4 w-4 shrink-0 text-zinc-300 sm:inline-block"
+                          aria-hidden="true"
+                        />
                       </div>
                     </button>
 
