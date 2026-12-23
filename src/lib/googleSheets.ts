@@ -99,10 +99,23 @@ function getTargetSheet(sheetName, headers) {
       sheet = ss.getSheets()[0];
     }
   } else if (Array.isArray(headers) && headers.length > 0) {
-    var firstCell = String(sheet.getRange(1, 1).getValue() || '').trim();
+    var maxCols = sheet.getMaxColumns();
+    if (maxCols < headers.length) {
+      sheet.insertColumnsAfter(maxCols, headers.length - maxCols);
+    }
+    var headerRowVals = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+    var firstCell = String(headerRowVals[0] || '').trim();
     if (!firstCell) {
       sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
       sheet.setFrozenRows(1);
+    } else {
+      for (var hIdx = 0; hIdx < headers.length; hIdx++) {
+        var existingHeader = String(headerRowVals[hIdx] || '').trim();
+        var nextHeader = String(headers[hIdx] || '').trim();
+        if (!existingHeader && nextHeader) {
+          sheet.getRange(1, hIdx + 1).setValue(nextHeader);
+        }
+      }
     }
   }
   return sheet;
@@ -649,7 +662,8 @@ var SHIFT_WORKLOAD_HEADERS_ARR = [
   'KAPATILAN MAKİNELER',
   'DİĞER HAREKETLER',
   'KAYIT TÜRÜ',
-  'GÖNDERİM ZAMANI'
+  'GÖNDERİM ZAMANI',
+  'VARDİYA AKIŞ LOGU'
 ];
 
 function upsertRowsToSheet_(sheet, rows, upsertKeyCols) {
@@ -686,6 +700,10 @@ function upsertRowsToSheet_(sheet, rows, upsertKeyCols) {
     var duplicateRowsToDelete = [];
     rows.forEach(function(r) {
       if (!Array.isArray(r) || r.length === 0) return;
+      var curMaxCols = sheet.getMaxColumns();
+      if (curMaxCols < r.length) {
+        sheet.insertColumnsAfter(curMaxCols, r.length - curMaxCols);
+      }
       var key = buildKey(r);
       var matches = existingByKey[key];
       if (matches && matches.length > 0) {
@@ -813,6 +831,223 @@ function classifyMovementTr_(action) {
   if (up.indexOf('MOLA') !== -1) return 'Mola';
   if (up.indexOf('PLANLI') !== -1) return 'Planlı Bakım';
   return String(action || '').trim() || 'Müdahale';
+}
+
+function formatFlowActionLabelTr_(action, isHelper, isLive) {
+  if (isLive) return 'Müdahalede';
+  var up = normTr(action || '');
+  if (up.indexOf('ACIL') !== -1) return 'Acil Geçiş';
+  if (up.indexOf('KAPAT') !== -1 || up.indexOf('TAMAMLA') !== -1 || up.indexOf('ARIZAYI GIDERDI') !== -1) {
+    return 'Arızayı Kapattı';
+  }
+  if (up.indexOf('PARCA') !== -1) return 'Parça Bekliyor';
+  if (up.indexOf('DIS SERVIS') !== -1) return 'Dış Servis';
+  if (up.indexOf('VARDIYA') !== -1) return 'Vardiya Devri';
+  if (up.indexOf('DEVRET') !== -1 || up.indexOf('ARIZA DEVR') !== -1) return 'Arıza Devri';
+  if (up.indexOf('YEMEK') !== -1) return 'Yemek Molası';
+  if (up.indexOf('CAY') !== -1 || up.indexOf('MOLA') !== -1) return 'Çay Molası';
+  if (isHelper || up.indexOf('YARDIMCI') !== -1) return 'Yardım Bitti';
+  return 'Müdahalede';
+}
+
+function splitCombinedPerfWorkAroundBreaksTr_(rawEvents) {
+  var allBreaks = [];
+  var perfWorkEvents = [];
+  for (var i = 0; i < rawEvents.length; i++) {
+    var ev = rawEvents[i];
+    if ((ev.kind === 'break-tea' || ev.kind === 'break-meal') && ev.startMs > 0 && ev.endMs > ev.startMs) {
+      allBreaks.push(ev);
+    } else if (ev.source === 'perf-work' && ev.startMs > 0 && ev.endMs > 0 && ev.minutes > 0) {
+      perfWorkEvents.push(ev);
+    }
+  }
+  if (allBreaks.length === 0 || perfWorkEvents.length === 0) return rawEvents;
+
+  allBreaks.sort(function(a, b) { return a.startMs - b.startMs; });
+  perfWorkEvents.sort(function(a, b) { return a.endMs - b.endMs; });
+
+  var usedBreakIds = {};
+  var prevEndByMachine = {};
+  var replacements = {};
+  var hasReplacement = false;
+
+  for (var pi = 0; pi < perfWorkEvents.length; pi++) {
+    var pev = perfWorkEvents[pi];
+    var machineNorm = normTr(pev.machine || '');
+    var endMs = pev.endMs;
+    var workMs = pev.minutes * 60000;
+    var prevMachineEndMs = typeof prevEndByMachine[machineNorm] === 'number' ? prevEndByMachine[machineNorm] : -Infinity;
+    prevEndByMachine[machineNorm] = Math.max(prevMachineEndMs, endMs);
+
+    var spanStartMs = endMs - workMs;
+    var matchedBreaks = [];
+    var foundMore = true;
+    while (foundMore) {
+      foundMore = false;
+      for (var bi = allBreaks.length - 1; bi >= 0; bi--) {
+        var br = allBreaks[bi];
+        if (usedBreakIds[br.id]) continue;
+        var brMachineNorm = normTr(br.machine || '');
+        if (brMachineNorm && brMachineNorm !== machineNorm) continue;
+        if (br.endMs > endMs + 90000) continue;
+        if (br.startMs < prevMachineEndMs - 90000) continue;
+        if (br.endMs <= spanStartMs - 60000) continue;
+
+        matchedBreaks.push(br);
+        usedBreakIds[br.id] = true;
+        spanStartMs -= (br.endMs - br.startMs);
+        foundMore = true;
+        break;
+      }
+    }
+
+    if (matchedBreaks.length === 0) continue;
+    matchedBreaks.sort(function(a, b) { return a.startMs - b.startMs; });
+
+    var rawSlices = [];
+    var cursorMs = spanStartMs;
+    for (var mi = 0; mi < matchedBreaks.length; mi++) {
+      var mbr = matchedBreaks[mi];
+      var brStartMs = Math.max(cursorMs, Math.min(mbr.startMs, endMs));
+      var brEndMs = Math.max(brStartMs, Math.min(mbr.endMs, endMs));
+      if (brStartMs - cursorMs >= 30000) {
+        rawSlices.push({
+          startMs: cursorMs,
+          endMs: brStartMs,
+          pauseAction: mbr.kind === 'break-meal' ? 'YEMEK MOLASI DURAKLATILDI' : 'ÇAY MOLASI DURAKLATILDI'
+        });
+      }
+      cursorMs = Math.max(cursorMs, brEndMs);
+    }
+    if (endMs - cursorMs >= 30000) {
+      rawSlices.push({
+        startMs: cursorMs,
+        endMs: endMs,
+        pauseAction: null
+      });
+    }
+    if (rawSlices.length === 0) continue;
+
+    var sliceMins = [];
+    var totalSliceMins = 0;
+    for (var si = 0; si < rawSlices.length; si++) {
+      var sm = Math.max(1, Math.round((rawSlices[si].endMs - rawSlices[si].startMs) / 60000));
+      sliceMins.push(sm);
+      totalSliceMins += sm;
+    }
+    var diff = pev.minutes - totalSliceMins;
+    if (diff !== 0) {
+      var longestIdx = 0;
+      for (var li2 = 1; li2 < sliceMins.length; li2++) {
+        if (sliceMins[li2] > sliceMins[longestIdx]) longestIdx = li2;
+      }
+      sliceMins[longestIdx] = Math.max(1, sliceMins[longestIdx] + diff);
+    }
+
+    var splitEvents = [];
+    for (var ri = 0; ri < rawSlices.length; ri++) {
+      var isLast = ri === rawSlices.length - 1;
+      splitEvents.push({
+        id: pev.id + '::part-' + ri,
+        source: pev.source,
+        kind: pev.kind,
+        machine: pev.machine,
+        action: isLast ? pev.action : (rawSlices[ri].pauseAction || pev.action),
+        minutes: sliceMins[ri],
+        startMs: rawSlices[ri].startMs,
+        endMs: rawSlices[ri].endMs,
+        isLive: false
+      });
+    }
+    replacements[pev.id] = splitEvents;
+    hasReplacement = true;
+  }
+
+  if (!hasReplacement) return rawEvents;
+  var out = [];
+  for (var oi2 = 0; oi2 < rawEvents.length; oi2++) {
+    var orig = rawEvents[oi2];
+    var repl = replacements[orig.id];
+    if (repl) {
+      for (var rj = 0; rj < repl.length; rj++) out.push(repl[rj]);
+    } else {
+      out.push(orig);
+    }
+  }
+  return out;
+}
+
+function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz) {
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) return '-';
+  var resolved = splitCombinedPerfWorkAroundBreaksTr_(rawEvents);
+  var clipped = [];
+
+  for (var i = 0; i < resolved.length; i++) {
+    var ev = resolved[i];
+    var sMs = ev.startMs;
+    var eMs = ev.endMs;
+    if (!sMs && eMs) sMs = eMs - Math.max(1, ev.minutes || 1) * 60000;
+    if (!eMs && sMs) eMs = sMs + Math.max(1, ev.minutes || 1) * 60000;
+    if (!sMs || !eMs) continue;
+    if (eMs < sMs) eMs = sMs;
+    var effEndMs = (ev.isLive && eMs === sMs) ? (sMs + 60000) : eMs;
+    if (effEndMs <= winStartMs || sMs >= winEndMs) continue;
+
+    var cStart = Math.max(sMs, winStartMs);
+    var cEnd = Math.min(effEndMs, winEndMs);
+    if (cEnd <= cStart) continue;
+
+    var clippedFromStart = sMs < winStartMs;
+    var clippedFromEnd = effEndMs > winEndMs;
+    var cMins = (clippedFromStart || clippedFromEnd)
+      ? Math.max(1, Math.round((cEnd - cStart) / 60000))
+      : (ev.isLive
+        ? Math.max(1, Math.round(ev.minutes || ((cEnd - cStart) / 60000)))
+        : Math.max(0, Math.round(ev.minutes || ((cEnd - cStart) / 60000))));
+
+    clipped.push({
+      kind: ev.kind,
+      machine: ev.machine,
+      action: ev.action,
+      isLive: Boolean(ev.isLive),
+      clippedFromEnd: clippedFromEnd,
+      clipStartMs: cStart,
+      clipEndMs: cEnd,
+      clippedMinutes: cMins
+    });
+  }
+
+  if (clipped.length === 0) return '-';
+  clipped.sort(function(a, b) {
+    return (a.clipStartMs - b.clipStartMs) || (a.clipEndMs - b.clipEndMs);
+  });
+
+  var lines = [];
+  for (var k = 0; k < clipped.length; k++) {
+    var item = clipped[k];
+    var startTxt = Utilities.formatDate(new Date(item.clipStartMs), tz, 'HH:mm');
+    var endTxt = (item.isLive && !item.clippedFromEnd)
+      ? 'Devam'
+      : Utilities.formatDate(new Date(item.clipEndMs), tz, 'HH:mm');
+    var mins = Math.max(0, Math.round(item.clippedMinutes));
+
+    if (item.kind === 'break-tea') {
+      lines.push(startTxt + ' - ' + endTxt + ' | ÇAY MOLASI (' + mins + ' dk)');
+    } else if (item.kind === 'break-meal') {
+      lines.push(startTxt + ' - ' + endTxt + ' | YEMEK MOLASI (' + mins + ' dk)');
+    } else {
+      var macName = String(item.machine || 'Makine').trim() || 'Makine';
+      var isHelper = item.kind === 'work-helper';
+      var actLabel = formatFlowActionLabelTr_(item.action, isHelper, item.isLive);
+      if (isHelper) {
+        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) [Yardımcı] - ' + actLabel);
+      } else {
+        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) - ' + actLabel);
+      }
+    }
+  }
+
+  return lines.length > 0 ? lines.join('\\n') : '-';
 }
 
 function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
@@ -1075,18 +1310,257 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     return Math.max(0, Math.round((e - s) / 60000));
   }
 
+  // Collect chronological flow events per operator from ALREADY-FETCHED faultDocs & logDocs (0 extra Firestore reads)
+  var opFlowEvents = {};
+  var openWorkSigs = {};
+  var openBreakSigs = {};
+  var flowLookbackMs = endedShiftStartMs - 12 * 60 * 60 * 1000;
+  var flowLookaheadMs = endedShiftEndMs + 4 * 60 * 60 * 1000;
+
+  function pushOpFlowEvent_(opKey, ev) {
+    if (!opKey) return;
+    if (!opFlowEvents[opKey]) opFlowEvents[opKey] = [];
+    opFlowEvents[opKey].push(ev);
+  }
+  function pushOpenWorkSig_(opKey, sig) {
+    if (!opKey) return;
+    if (!openWorkSigs[opKey]) openWorkSigs[opKey] = [];
+    openWorkSigs[opKey].push(sig);
+  }
+  function pushOpenBreakSig_(opKey, sig) {
+    if (!opKey) return;
+    if (!openBreakSigs[opKey]) openBreakSigs[opKey] = [];
+    openBreakSigs[opKey].push(sig);
+  }
+  function hasMatchingBreakSig_(opKey, machineNorm, isMeal, refMs) {
+    var sigs = openBreakSigs[opKey];
+    if (!sigs) return false;
+    for (var sIdx = 0; sIdx < sigs.length; sIdx++) {
+      var sg = sigs[sIdx];
+      if (sg.machineNorm === machineNorm && sg.isMeal === isMeal && Math.abs(sg.refMs - refMs) <= 180000) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function hasMatchingWorkSig_(opKey, machineNorm, isHelper, endMs) {
+    var sigs = openWorkSigs[opKey];
+    if (!sigs) return false;
+    for (var sIdx = 0; sIdx < sigs.length; sIdx++) {
+      var sg = sigs[sIdx];
+      if (sg.machineNorm === machineNorm && sg.isHelper === isHelper && Math.abs(sg.endMs - endMs) <= 240000) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Step A: Open faults (exact interventions segments, breakLogs, and active MUDAHALEDE live work — paused = 0 dk)
+  for (var ffIdx = 0; ffIdx < faultDocs.length; ffIdx++) {
+    var fFields = faultDocs[ffIdx].fields || {};
+    var fStNorm = normTr(readFsStr(fFields, ['status', 'durum']));
+    if (fStNorm === 'KAPANDI') continue;
+    var fMac = readFsStr(fFields, ['machine', 'makine']) || 'Makine';
+    var fMacNorm = normTr(fMac);
+    var fAssigned = readFsStr(fFields, ['assignedTo']);
+    var fAssignedKey = normTr(fAssigned);
+    var fHelperNames = [];
+    var fHelperKeys = {};
+    var fHelperVals = fFields.helpers && fFields.helpers.arrayValue && fFields.helpers.arrayValue.values;
+    if (Array.isArray(fHelperVals)) {
+      for (var fhi = 0; fhi < fHelperVals.length; fhi++) {
+        var fhn = String((fHelperVals[fhi] && fHelperVals[fhi].stringValue) || '').trim();
+        if (fhn) {
+          fHelperNames.push(fhn);
+          fHelperKeys[normTr(fhn)] = true;
+        }
+      }
+    }
+
+    var parsedSegs = [];
+    var fIntVals = fFields.interventions && fFields.interventions.arrayValue && fFields.interventions.arrayValue.values;
+    if (Array.isArray(fIntVals)) {
+      for (var fii = 0; fii < fIntVals.length; fii++) {
+        var segMap = fIntVals[fii] && fIntVals[fii].mapValue && fIntVals[fii].mapValue.fields;
+        if (!segMap) continue;
+        var sOpName = readFsStr(segMap, ['operator']);
+        var sOpKey = normTr(sOpName);
+        if (!sOpKey) continue;
+        var sStartMs = readFsTsMs_(segMap.startedAt);
+        var sEndMs = readFsTsMs_(segMap.endedAt);
+        var sRawMins = Math.max(0, Math.round(readFsNum_(segMap.minutes)));
+        if (!sStartMs && sEndMs && sRawMins > 0) sStartMs = sEndMs - sRawMins * 60000;
+        if (!sEndMs && sStartMs && sRawMins > 0) sEndMs = sStartMs + sRawMins * 60000;
+        var sCalcMins = (sStartMs && sEndMs && sEndMs > sStartMs)
+          ? Math.max(0, Math.round((sEndMs - sStartMs) / 60000))
+          : sRawMins;
+        parsedSegs.push({ opKey: sOpKey, startMs: sStartMs, endMs: sEndMs });
+        if (sCalcMins <= 0 || !sStartMs || !sEndMs) continue;
+        if (sEndMs < flowLookbackMs || sStartMs > flowLookaheadMs) continue;
+
+        var sIsHelper = normTr(readFsStr(segMap, ['role'])) === 'YARDIMCI';
+        pushOpenWorkSig_(sOpKey, { machineNorm: fMacNorm, isHelper: sIsHelper, endMs: sEndMs });
+        pushOpFlowEvent_(sOpKey, {
+          id: 'open-seg::' + ffIdx + '::' + fii,
+          source: 'open-seg',
+          kind: sIsHelper ? 'work-helper' : 'work-primary',
+          machine: fMac,
+          action: readFsStr(segMap, ['action']),
+          minutes: sCalcMins,
+          startMs: sStartMs,
+          endMs: sEndMs,
+          isLive: false
+        });
+      }
+    }
+
+    // Open fault breakLogs
+    var fBreakVals = fFields.breakLogs && fFields.breakLogs.arrayValue && fFields.breakLogs.arrayValue.values;
+    if (Array.isArray(fBreakVals)) {
+      for (var fbi = 0; fbi < fBreakVals.length; fbi++) {
+        var bMap = fBreakVals[fbi] && fBreakVals[fbi].mapValue && fBreakVals[fbi].mapValue.fields;
+        if (!bMap) continue;
+        var bStartMs = readFsTsMs_(bMap.startedAt);
+        if (!bStartMs) continue;
+        var bEndMs = readFsTsMs_(bMap.resumedAt);
+        var bIsLive = !bEndMs && fStNorm === 'DURAKLATILDI';
+        var bRawMins = Math.max(0, Math.round(readFsNum_(bMap.minutes)));
+        var bEffEndMs = bEndMs || (bIsLive ? endedShiftEndMs : (bRawMins > 0 ? (bStartMs + bRawMins * 60000) : bStartMs));
+        if (bEffEndMs < flowLookbackMs || bStartMs > flowLookaheadMs) continue;
+
+        var bReason = readFsStr(bMap, ['reason']) || 'Mola';
+        var bIsMeal = normTr(bReason).indexOf('YEMEK') !== -1;
+        var bPausedByKey = normTr(readFsStr(bMap, ['pausedBy']));
+        var bMins = bEndMs
+          ? (bRawMins > 0 ? bRawMins : Math.max(1, Math.round((bEndMs - bStartMs) / 60000)))
+          : (bIsLive ? Math.max(1, Math.round((bEffEndMs - bStartMs) / 60000)) : bRawMins);
+
+        var bTargets = {};
+        if (bPausedByKey) bTargets[bPausedByKey] = true;
+        if (bIsLive) {
+          if (fAssignedKey) bTargets[fAssignedKey] = true;
+          var fhKeysList = Object.keys(fHelperKeys);
+          for (var fhk = 0; fhk < fhKeysList.length; fhk++) bTargets[fhKeysList[fhk]] = true;
+        }
+        for (var ps = 0; ps < parsedSegs.length; ps++) {
+          var pSeg = parsedSegs[ps];
+          if (pSeg.endMs && Math.abs(pSeg.endMs - bStartMs) <= 20000) {
+            bTargets[pSeg.opKey] = true;
+          } else if (bEndMs && pSeg.startMs && Math.abs(pSeg.startMs - bEndMs) <= 20000) {
+            bTargets[pSeg.opKey] = true;
+          }
+        }
+
+        var bTargetKeys = Object.keys(bTargets);
+        for (var btk = 0; btk < bTargetKeys.length; btk++) {
+          var tOpKey = bTargetKeys[btk];
+          var bRefMs = bEndMs || bStartMs;
+          if (hasMatchingBreakSig_(tOpKey, fMacNorm, bIsMeal, bRefMs)) continue;
+          pushOpenBreakSig_(tOpKey, { machineNorm: fMacNorm, isMeal: bIsMeal, refMs: bRefMs });
+          pushOpFlowEvent_(tOpKey, {
+            id: 'open-break::' + ffIdx + '::' + fbi + '::' + tOpKey,
+            source: 'open-break',
+            kind: bIsMeal ? 'break-meal' : 'break-tea',
+            machine: fMac,
+            action: bIsMeal ? 'YEMEK MOLASI' : 'ÇAY MOLASI',
+            minutes: bMins,
+            startMs: bStartMs,
+            endMs: bEffEndMs,
+            isLive: bIsLive
+          });
+        }
+      }
+    }
+
+    // Currently active live MUDAHALEDE work (DURAKLATILDI = 0 dk work, handled by breakLogs above)
+    if (fStNorm === 'MUDAHALEDE') {
+      var livePrimaryStartMs = readFsTsMs_(fFields.activeStartedAt) || readFsTsMs_(fFields.startedAt) || readFsTsMs_(fFields.createdAt);
+      if (fAssignedKey && livePrimaryStartMs && livePrimaryStartMs >= flowLookbackMs && livePrimaryStartMs < endedShiftEndMs) {
+        var lpMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(livePrimaryStartMs, endedShiftStartMs)) / 60000));
+        pushOpFlowEvent_(fAssignedKey, {
+          id: 'live-primary::' + ffIdx,
+          source: 'live',
+          kind: 'work-primary',
+          machine: fMac,
+          action: 'CANLI MÜDAHALEDE',
+          minutes: lpMins,
+          startMs: livePrimaryStartMs,
+          endMs: endedShiftEndMs,
+          isLive: true
+        });
+      }
+      var hjFields = fFields.helperJoinedAt && fFields.helperJoinedAt.mapValue && fFields.helperJoinedAt.mapValue.fields;
+      for (var lh = 0; lh < fHelperNames.length; lh++) {
+        var lhName = fHelperNames[lh];
+        var lhKey = normTr(lhName);
+        if (!lhKey) continue;
+        var lhStartMs = 0;
+        if (hjFields) {
+          var hjKeys = Object.keys(hjFields);
+          for (var hjk = 0; hjk < hjKeys.length; hjk++) {
+            if (normTr(hjKeys[hjk]) === lhKey) {
+              lhStartMs = readFsTsMs_(hjFields[hjKeys[hjk]]);
+              break;
+            }
+          }
+        }
+        if (!lhStartMs) lhStartMs = livePrimaryStartMs;
+        if (lhStartMs && lhStartMs >= flowLookbackMs && lhStartMs < endedShiftEndMs) {
+          var lhMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(lhStartMs, endedShiftStartMs)) / 60000));
+          pushOpFlowEvent_(lhKey, {
+            id: 'live-helper::' + ffIdx + '::' + lh,
+            source: 'live',
+            kind: 'work-helper',
+            machine: fMac,
+            action: 'CANLI YARDIMCI',
+            minutes: lhMins,
+            startMs: lhStartMs,
+            endMs: endedShiftEndMs,
+            isLive: true
+          });
+        }
+      }
+    }
+  }
+
   for (var li = 0; li < logDocs.length; li++) {
     var lf = logDocs[li].fields || {};
-    if (normTr(readFsStr(lf, ['role'])) === 'MOLA') continue;
+    var lRoleNorm = normTr(readFsStr(lf, ['role']));
     var logMs = readFsTsMs_(lf.createdAt);
     if (!logMs) continue;
     var lOp = readFsStr(lf, ['operator']);
     var lKey = normTr(lOp);
     if (!lKey) continue;
+    var rawMins = Math.max(0, Math.round(readFsNum_(lf.minutes)));
+    var act = readFsStr(lf, ['action']);
+    var mac = readFsStr(lf, ['machine']);
+    var macNorm = normTr(mac);
+
+    // Role 'Mola': excluded from work minutes, but included in chronological VARDİYA AKIŞ LOGU
+    if (lRoleNorm === 'MOLA') {
+      if (rawMins > 0 && logMs >= flowLookbackMs && logMs <= flowLookaheadMs) {
+        var mIsMeal = normTr(act).indexOf('YEMEK') !== -1;
+        if (!hasMatchingBreakSig_(lKey, macNorm, mIsMeal, logMs)) {
+          pushOpenBreakSig_(lKey, { machineNorm: macNorm, isMeal: mIsMeal, refMs: logMs });
+          pushOpFlowEvent_(lKey, {
+            id: 'perf-break::' + li,
+            source: 'perf-break',
+            kind: mIsMeal ? 'break-meal' : 'break-tea',
+            machine: mac,
+            action: mIsMeal ? 'YEMEK MOLASI' : 'ÇAY MOLASI',
+            minutes: rawMins,
+            startMs: logMs - rawMins * 60000,
+            endMs: logMs,
+            isLive: false
+          });
+        }
+      }
+      continue;
+    }
+
     if (!opSummary[lKey]) {
       opSummary[lKey] = { id: '', name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
     }
-    var rawMins = Math.max(0, Math.round(readFsNum_(lf.minutes)));
 
     // Auto multi-shift overtime detection (e.g. daytime operator called in for night breakdown)
     if (logMs >= multiShiftLookbackStartMs && logMs < endedShiftStartMs && rawMins > 0) {
@@ -1096,11 +1570,26 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     }
 
     var segStartMs = logMs - rawMins * 60000;
+    var lIsHelper = lRoleNorm === 'YARDIMCI';
+    if (rawMins > 0 && logMs >= flowLookbackMs && segStartMs <= flowLookaheadMs) {
+      if (!hasMatchingWorkSig_(lKey, macNorm, lIsHelper, logMs)) {
+        pushOpFlowEvent_(lKey, {
+          id: 'perf-work::' + li,
+          source: 'perf-work',
+          kind: lIsHelper ? 'work-helper' : 'work-primary',
+          machine: mac,
+          action: act,
+          minutes: rawMins,
+          startMs: segStartMs,
+          endMs: logMs,
+          isLive: false
+        });
+      }
+    }
+
     var mins = rawMins > 0 ? overlapShiftMins_(segStartMs, logMs, endedShiftStartMs, endedShiftEndMs) : 0;
     var endedInWindow = logMs >= endedShiftStartMs && logMs < endedShiftEndMs;
     if (!endedInWindow && mins <= 0) continue;
-    var act = readFsStr(lf, ['action']);
-    var mac = readFsStr(lf, ['machine']);
     opSummary[lKey].minutes += mins;
     if (endedInWindow) {
       if (isClosureActionTr_(act)) {
@@ -1189,6 +1678,13 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       rowType = 'Kontrol Gerekli (Açık Unutuldu)';
     }
 
+    var flowLogText = buildOperatorShiftFlowLogTr_(
+      opFlowEvents[opKey] || [],
+      endedShiftStartMs,
+      endedShiftEndMs,
+      tz
+    );
+
     sheetRows.push([
       endedDateTr,
       endedShiftLabel,
@@ -1199,7 +1695,8 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       closedMachinesStr,
       movStr,
       rowType,
-      nowTrFull
+      nowTrFull,
+      flowLogText
     ]);
   }
 

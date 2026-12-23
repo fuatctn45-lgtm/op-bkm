@@ -283,19 +283,31 @@ export function AdminShiftWorkloadPanel({
     }
   };
 
+  const buildFlowExportContext = (refNow: Date) => ({
+    faults,
+    performanceLogs,
+    archivedFaults,
+    dayOffset: selectedDayOffset,
+    helperMinLogMinutes: logSettings?.helperMinLogMinutes ?? 0,
+    primaryMinLogMinutes: logSettings?.primaryMinLogMinutes ?? 0,
+    now: refNow,
+  });
+
   const handleManualExport = async () => {
     if (exportingManual) return;
     const rowsToSend = report.rows.filter((r) => r.hasAnyActivity);
     if (rowsToSend.length === 0) return;
     setExportingManual(true);
     try {
+      const exportedAt = new Date();
       const recordType = report.isCurrentShift ? 'Manuel Ara Kayıt' : 'Admin Doğrulama';
       const sheetRows = formatShiftWorkloadSheetRows({
         rows: rowsToSend,
         shift: report.shift,
         recordType,
         includeLiveMinutes: report.isCurrentShift,
-        exportedAt: new Date(),
+        exportedAt,
+        ...buildFlowExportContext(exportedAt),
       });
       await onExportWorkloadRows({
         sheetName: config.sheetName,
@@ -314,13 +326,15 @@ export function AdminShiftWorkloadPanel({
     if (exportingShiftEnd || !report.isCurrentShift || report.activeUnhandledJobs.length > 0) return;
     setExportingShiftEnd(true);
     try {
+      const exportedAt = new Date();
       const rowsToSend = report.readyToExportRows.filter((r) => !r.isMarkedOvertime);
       const sheetRows = formatShiftWorkloadSheetRows({
         rows: rowsToSend,
         shift: report.shift,
         recordType: 'Vardiya Sonu',
         includeLiveMinutes: false,
-        exportedAt: new Date(),
+        exportedAt,
+        ...buildFlowExportContext(exportedAt),
       });
       const ok = await onExportWorkloadRows({
         sheetName: config.sheetName,
@@ -341,12 +355,14 @@ export function AdminShiftWorkloadPanel({
   const handleExportSingleOvertime = async (row: OperatorShiftSummaryRow) => {
     setBusyOpId(row.operator.id);
     try {
+      const exportedAt = new Date();
       const sheetRows = formatShiftWorkloadSheetRows({
         rows: [row],
         shift: report.shift,
         recordType: 'Mesai',
         includeLiveMinutes: Boolean(row.activeJob),
-        exportedAt: new Date(),
+        exportedAt,
+        ...buildFlowExportContext(exportedAt),
       });
       await onExportWorkloadRows({
         sheetName: config.sheetName,

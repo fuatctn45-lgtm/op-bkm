@@ -1,7 +1,9 @@
 import { formatTrDate, formatTrDateTime } from './googleSheets';
 import { sameOperatorName } from './maintenanceService';
+import { buildOperatorShiftGantt, type GanttBarItem } from './operatorBreakdown';
 import { resolveOperatorScheduledStatus } from './shiftSchedule';
 import type {
+  ArchivedFaultRecord,
   FaultRecord,
   MaintenanceOperator,
   OvertimeOperatorEntry,
@@ -52,6 +54,7 @@ export const SHIFT_WORKLOAD_HEADERS = [
   'DİĞER HAREKETLER',
   'KAYIT TÜRÜ',
   'GÖNDERİM ZAMANI',
+  'VARDİYA AKIŞ LOGU',
 ] as const;
 
 export type OvertimeDetectionSource =
@@ -608,15 +611,143 @@ export function buildShiftWorkloadReport(input: {
   };
 }
 
+export interface ShiftFlowLogContext {
+  faults: FaultRecord[];
+  performanceLogs: PerformanceLogRecord[];
+  archivedFaults?: ArchivedFaultRecord[];
+  dayOffset?: 0 | -1;
+  helperMinLogMinutes?: number;
+  primaryMinLogMinutes?: number;
+  now?: Date;
+}
+
+function formatFlowHHmm(date: Date): string {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function formatFlowActionLabel(action: string, isHelper: boolean, isLive: boolean): string {
+  if (isLive) return 'Müdahalede';
+  const up = (action || '').toLocaleUpperCase('tr-TR');
+  if (up.includes('ACİL') || up.includes('ACIL')) return 'Acil Geçiş';
+  if (
+    up.includes('KAPAT') ||
+    up.includes('TAMAMLA') ||
+    up.includes('ARIZAYI GİDERDİ') ||
+    up.includes('ARIZAYI GIDERDI')
+  ) {
+    return 'Arızayı Kapattı';
+  }
+  if (up.includes('PARÇA') || up.includes('PARCA')) return 'Parça Bekliyor';
+  if (up.includes('DIŞ SERVİS') || up.includes('DIS SERVIS')) return 'Dış Servis';
+  if (up.includes('VARDİYA') || up.includes('VARDIYA')) return 'Vardiya Devri';
+  if (up.includes('DEVRET') || up.includes('ARIZA DEVR')) return 'Arıza Devri';
+  if (up.includes('YEMEK')) return 'Yemek Molası';
+  if (up.includes('ÇAY') || up.includes('CAY') || up.includes('MOLA')) return 'Çay Molası';
+  if (isHelper || up.includes('YARDIMCI')) return 'Yardım Bitti';
+  return 'Müdahalede';
+}
+
+function formatGanttBarFlowLine(bar: GanttBarItem): string {
+  const startTxt = formatFlowHHmm(bar.clippedStart);
+  const endTxt =
+    bar.event.isLive && !bar.clippedFromEnd ? 'Devam' : formatFlowHHmm(bar.clippedEnd);
+  const mins = Math.max(0, Math.round(bar.clippedMinutes));
+
+  if (bar.event.kind === 'break-tea') {
+    return `${startTxt} - ${endTxt} | ÇAY MOLASI (${mins} dk)`;
+  }
+  if (bar.event.kind === 'break-meal') {
+    return `${startTxt} - ${endTxt} | YEMEK MOLASI (${mins} dk)`;
+  }
+
+  const machine = (bar.event.machine || 'Makine').trim() || 'Makine';
+  const isHelper = bar.event.kind === 'work-helper';
+  const actionLabel = formatFlowActionLabel(bar.event.action, isHelper, bar.event.isLive);
+
+  if (isHelper) {
+    return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) [Yardımcı] - ${actionLabel}`;
+  }
+  return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) - ${actionLabel}`;
+}
+
+export function buildOperatorShiftFlowLogText(input: {
+  operatorName: string;
+  shift: PlantShiftInfo;
+  includeLiveMinutes: boolean;
+  flowContext?: ShiftFlowLogContext;
+  exportedAt: Date;
+}): string {
+  const ctx = input.flowContext;
+  if (!ctx) return '-';
+
+  const refNow = ctx.now ?? input.exportedAt;
+  const todayMidnightMs = new Date(
+    refNow.getFullYear(),
+    refNow.getMonth(),
+    refNow.getDate(),
+  ).getTime();
+  const shiftMidnightMs = new Date(
+    input.shift.start.getFullYear(),
+    input.shift.start.getMonth(),
+    input.shift.start.getDate(),
+  ).getTime();
+  const resolvedDayOffset: 0 | -1 =
+    ctx.dayOffset ?? (shiftMidnightMs < todayMidnightMs ? -1 : 0);
+
+  const gantt = buildOperatorShiftGantt({
+    operatorName: input.operatorName,
+    faults: ctx.faults,
+    performanceLogs: ctx.performanceLogs,
+    archivedFaults: ctx.archivedFaults ?? [],
+    dayOffset: resolvedDayOffset,
+    shiftId: input.shift.id,
+    helperMinLogMinutes: ctx.helperMinLogMinutes ?? 0,
+    primaryMinLogMinutes: ctx.primaryMinLogMinutes ?? 0,
+    now: refNow,
+  });
+
+  const lines: string[] = [];
+  for (const bar of gantt.bars) {
+    const isWork = bar.event.kind === 'work-primary' || bar.event.kind === 'work-helper';
+    if (!input.includeLiveMinutes && bar.event.isLive && isWork) {
+      continue;
+    }
+    lines.push(formatGanttBarFlowLine(bar));
+  }
+
+  return lines.length > 0 ? lines.join('\n') : '-';
+}
+
 export function formatShiftWorkloadSheetRows(input: {
   rows: OperatorShiftSummaryRow[];
   shift: PlantShiftInfo;
   recordType: 'Vardiya Sonu' | 'Manuel Ara Kayıt' | 'Admin Doğrulama' | 'Mesai';
   includeLiveMinutes: boolean;
   exportedAt?: Date;
+  flowContext?: ShiftFlowLogContext;
+  faults?: FaultRecord[];
+  performanceLogs?: PerformanceLogRecord[];
+  archivedFaults?: ArchivedFaultRecord[];
+  dayOffset?: 0 | -1;
+  helperMinLogMinutes?: number;
+  primaryMinLogMinutes?: number;
+  now?: Date;
 }): string[][] {
   const exportedAt = input.exportedAt ?? new Date();
   const exportedAtStr = formatTrDateTime(exportedAt);
+  const resolvedFlowContext: ShiftFlowLogContext | undefined =
+    input.flowContext ??
+    (input.faults && input.performanceLogs
+      ? {
+          faults: input.faults,
+          performanceLogs: input.performanceLogs,
+          archivedFaults: input.archivedFaults,
+          dayOffset: input.dayOffset,
+          helperMinLogMinutes: input.helperMinLogMinutes,
+          primaryMinLogMinutes: input.primaryMinLogMinutes,
+          now: input.now,
+        }
+      : undefined);
 
   return input.rows.map((r) => {
     const mins = input.includeLiveMinutes ? r.totalMinutes : r.completedMinutes;
@@ -640,6 +771,14 @@ export function formatShiftWorkloadSheetRows(input: {
       rowType = 'Kontrol Gerekli (Açık Unutuldu)';
     }
 
+    const flowLogCell = buildOperatorShiftFlowLogText({
+      operatorName: r.operator.name,
+      shift: input.shift,
+      includeLiveMinutes: input.includeLiveMinutes,
+      flowContext: resolvedFlowContext,
+      exportedAt,
+    });
+
     return [
       input.shift.dateStr,
       input.shift.label,
@@ -651,6 +790,7 @@ export function formatShiftWorkloadSheetRows(input: {
       movementsCell,
       rowType,
       exportedAtStr,
+      flowLogCell,
     ];
   });
 }
