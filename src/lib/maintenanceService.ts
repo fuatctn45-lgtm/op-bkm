@@ -1130,49 +1130,105 @@ export function subscribePlannedMaintenance(
   );
 }
 
+function normalizeTeamMessageDoc(
+  id: string,
+  data: Record<string, unknown>,
+): TeamMessage | null {
+  const text = String(data.text || data.mesaj || data.metin || '').trim();
+  if (!text) return null;
+
+  const senderName = String(
+    data.senderName || data.gonderen || data.isim || data.sender || 'Sahadan Bildirim',
+  ).trim();
+  const senderDiscipline = String(
+    data.senderDiscipline || (data.timestamp && !data.createdAt ? 'Saha Bildirimi' : ''),
+  ).trim();
+  const senderUid = String(data.senderUid || 'saha-bildirim');
+  const createdAt =
+    toDateOrNull(data.createdAt) ??
+    toDateOrNull(data.timestamp) ??
+    toDateOrNull(data['olusturulma tarihi']);
+
+  return {
+    id,
+    senderName,
+    senderDiscipline,
+    senderUid,
+    text,
+    machine:
+      typeof data.machine === 'string'
+        ? data.machine
+        : typeof data.makine === 'string'
+          ? data.makine
+          : null,
+    faultId: typeof data.faultId === 'string' ? data.faultId : null,
+    createdAt,
+  };
+}
+
 export function subscribeMessages(
   onData: (messages: TeamMessage[]) => void,
   onError?: (err: Error) => void,
   maxCount = 60,
 ) {
   const path = 'mesajlar';
-  const q = query(
+  const primaryLimit = Math.min(Math.max(1, maxCount), 300);
+  const externalLimit = Math.min(Math.max(1, Math.min(maxCount, 25)), 100);
+
+  const qPrimary = query(
     collection(db, path),
     where('createdAt', '>=', Timestamp.fromMillis(0)),
     orderBy('createdAt', 'desc'),
-    limit(Math.min(Math.max(1, maxCount), 300)),
+    limit(primaryLimit),
   );
-  const isFirst = { current: true };
-  return onSnapshot(
-    q,
+  const qExternal = query(
+    collection(db, path),
+    where('timestamp', '>=', Timestamp.fromMillis(0)),
+    orderBy('timestamp', 'desc'),
+    limit(externalLimit),
+  );
+
+  const isFirstPrimary = { current: true };
+  const isFirstExternal = { current: true };
+  const primaryMap = new Map<string, TeamMessage>();
+  const externalMap = new Map<string, TeamMessage>();
+  let primarySettled = false;
+  let externalSettled = false;
+  let disposed = false;
+
+  const emitMerged = () => {
+    if (disposed || !primarySettled || !externalSettled) return;
+    const merged = new Map<string, TeamMessage>();
+    for (const [id, msg] of externalMap) {
+      merged.set(id, msg);
+    }
+    for (const [id, msg] of primaryMap) {
+      merged.set(id, msg);
+    }
+    const fallbackMs = Date.now();
+    const list = Array.from(merged.values()).sort(
+      (a, b) =>
+        (a.createdAt?.getTime() ?? fallbackMs) - (b.createdAt?.getTime() ?? fallbackMs),
+    );
+    onData(list);
+  };
+
+  const unsubPrimary = onSnapshot(
+    qPrimary,
     (snapshot) => {
-      trackSnapshotReads(snapshot, 'mesajlar', isFirst);
-      const seenIds = new Set<string>();
-      const list: TeamMessage[] = [];
+      trackSnapshotReads(snapshot, 'mesajlar', isFirstPrimary);
+      primaryMap.clear();
       for (const d of snapshot.docs) {
-        if (seenIds.has(d.id)) continue;
-        seenIds.add(d.id);
-        const data = d.data() as Record<string, unknown>;
-        list.push({
-          id: d.id,
-          senderName: String(data.senderName ?? ''),
-          senderDiscipline: String(data.senderDiscipline ?? ''),
-          senderUid: String(data.senderUid ?? ''),
-          text: String(data.text ?? ''),
-          machine: typeof data.machine === 'string' ? data.machine : null,
-          faultId: typeof data.faultId === 'string' ? data.faultId : null,
-          createdAt: toDateOrNull(data.createdAt),
-        });
+        const normalized = normalizeTeamMessageDoc(d.id, d.data() as Record<string, unknown>);
+        if (normalized) primaryMap.set(d.id, normalized);
       }
-      const fallbackMs = Date.now();
-      list.sort(
-        (a, b) =>
-          (a.createdAt?.getTime() ?? fallbackMs) - (b.createdAt?.getTime() ?? fallbackMs),
-      );
-      onData(list);
+      primarySettled = true;
+      emitMerged();
     },
     (error) => {
       recordFirestoreErrorIfQuota(error);
+      primarySettled = true;
+      emitMerged();
       if (onError) {
         onError(error);
       } else {
@@ -1180,6 +1236,34 @@ export function subscribeMessages(
       }
     },
   );
+
+  const unsubExternal = onSnapshot(
+    qExternal,
+    (snapshot) => {
+      trackSnapshotReads(snapshot, 'mesajlar', isFirstExternal);
+      externalMap.clear();
+      for (const d of snapshot.docs) {
+        const normalized = normalizeTeamMessageDoc(d.id, d.data() as Record<string, unknown>);
+        if (normalized) externalMap.set(d.id, normalized);
+      }
+      externalSettled = true;
+      emitMerged();
+    },
+    (error) => {
+      recordFirestoreErrorIfQuota(error);
+      externalSettled = true;
+      emitMerged();
+      if (onError) {
+        onError(error);
+      }
+    },
+  );
+
+  return () => {
+    disposed = true;
+    unsubPrimary();
+    unsubExternal();
+  };
 }
 
 /**
@@ -4115,27 +4199,33 @@ export async function deleteTeamMessageByAdmin(messageId: string): Promise<void>
 
 export async function deleteAllTeamMessagesByAdmin(): Promise<number> {
   const path = 'mesajlar';
-  let totalDeleted = 0;
+  const deletedIds = new Set<string>();
+  const timestampFields = ['createdAt', 'timestamp'] as const;
   try {
-    // Delete in batches of 300 until collection is empty
-    for (let round = 0; round < 20; round += 1) {
-      const snap = await getDocs(
-        query(
-          collection(db, path),
-          where('createdAt', '>=', Timestamp.fromMillis(0)),
-          orderBy('createdAt', 'desc'),
-          limit(300),
-        ),
-      );
-      recordFirestoreReads(Math.max(1, snap.size), 'mesajlar', false);
-      if (snap.empty) break;
-      for (const d of snap.docs) {
-        await deleteDoc(doc(db, path, d.id));
-        totalDeleted += 1;
+    // Delete in batches of 300 for both internal (createdAt) and external field (timestamp) messages
+    for (const field of timestampFields) {
+      for (let round = 0; round < 20; round += 1) {
+        const snap = await getDocs(
+          query(
+            collection(db, path),
+            where(field, '>=', Timestamp.fromMillis(0)),
+            orderBy(field, 'desc'),
+            limit(300),
+          ),
+        );
+        recordFirestoreReads(Math.max(1, snap.size), 'mesajlar', false);
+        if (snap.empty) break;
+        let deletedInBatch = 0;
+        for (const d of snap.docs) {
+          if (deletedIds.has(d.id)) continue;
+          await deleteDoc(doc(db, path, d.id));
+          deletedIds.add(d.id);
+          deletedInBatch += 1;
+        }
+        if (snap.size < 300 || deletedInBatch === 0) break;
       }
-      if (snap.size < 300) break;
     }
-    return totalDeleted;
+    return deletedIds.size;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

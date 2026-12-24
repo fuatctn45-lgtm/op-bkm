@@ -1,4 +1,4 @@
-import { MessageSquare, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { BellRing, MessageSquare, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatTrTime } from '../../lib/googleSheets';
 import { formatShortOperatorName, sameOperatorName } from '../../lib/maintenanceService';
@@ -189,7 +189,6 @@ export function TeamChatView({
             </div>
           ) : (
             messages.map((msg) => {
-              const isMine = sameOperatorName(msg.senderName, currentOperator.name);
               const normSender = msg.senderName.trim().replace(/[İı]/g, 'i').toLowerCase();
               const isSystemMsg =
                 normSender === 'sistem' || msg.senderUid === 'system-auto-shift';
@@ -197,6 +196,10 @@ export function TeamChatView({
               const isAdminMsg =
                 !isSystemMsg && (normDisc === 'admin' || normDisc === 'yönetici' || normDisc === 'yonetici');
               const isGoldAuthority = isAdminMsg || isSystemMsg;
+              const isFieldAlert =
+                !isGoldAuthority &&
+                (msg.senderDiscipline === 'Saha Bildirimi' || msg.senderUid === 'saha-bildirim');
+              const isMine = !isFieldAlert && sameOperatorName(msg.senderName, currentOperator.name);
 
               return (
                 <div
@@ -207,9 +210,11 @@ export function TeamChatView({
                     className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 ${
                       isGoldAuthority
                         ? 'border border-amber-400/35 border-l-4 border-l-amber-400 bg-[#241B0A] text-white shadow-[0_2px_14px_rgba(245,158,11,0.12)]'
-                        : isMine
-                          ? 'border border-[#22D3EE]/35 bg-[#0F242A] text-white'
-                          : 'border border-white/10 bg-[#1B1F24] text-zinc-100'
+                        : isFieldAlert
+                          ? 'border border-orange-400/45 border-l-4 border-l-orange-500 bg-[#26160B] text-white shadow-[0_2px_14px_rgba(249,115,22,0.14)]'
+                          : isMine
+                            ? 'border border-[#22D3EE]/35 bg-[#0F242A] text-white'
+                            : 'border border-white/10 bg-[#1B1F24] text-zinc-100'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2.5 text-[11px]">
@@ -218,16 +223,22 @@ export function TeamChatView({
                           className={`truncate ${
                             isGoldAuthority
                               ? 'font-bold text-amber-200'
-                              : isMine
-                                ? 'font-semibold text-[#22D3EE]'
-                                : 'font-semibold text-zinc-300'
+                              : isFieldAlert
+                                ? 'font-bold text-orange-200'
+                                : isMine
+                                  ? 'font-semibold text-[#22D3EE]'
+                                  : 'font-semibold text-zinc-300'
                           }`}
                         >
                           {isGoldAuthority
                             ? isSystemMsg
                               ? 'SİSTEM'
                               : formatShortOperatorName(msg.senderName)
-                            : `${formatShortOperatorName(msg.senderName)} · ${msg.senderDiscipline}`}
+                            : isFieldAlert
+                              ? msg.senderName
+                              : msg.senderDiscipline
+                                ? `${formatShortOperatorName(msg.senderName)} · ${msg.senderDiscipline}`
+                                : formatShortOperatorName(msg.senderName)}
                         </span>
                         {isGoldAuthority && (
                           <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/45 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-amber-300">
@@ -235,11 +246,21 @@ export function TeamChatView({
                             <span>{isSystemMsg ? 'SİSTEM' : 'ADMIN'}</span>
                           </span>
                         )}
+                        {isFieldAlert && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-orange-400/50 bg-orange-500/20 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-orange-300">
+                            <BellRing className="h-3 w-3" aria-hidden="true" />
+                            <span>SAHA BİLDİRİMİ</span>
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span
                           className={`font-mono tabular-nums ${
-                            isGoldAuthority ? 'text-amber-200/75' : 'text-zinc-400'
+                            isGoldAuthority
+                              ? 'text-amber-200/75'
+                              : isFieldAlert
+                                ? 'text-orange-200/75'
+                                : 'text-zinc-400'
                           }`}
                         >
                           {msg.createdAt ? formatChatTimestamp(msg.createdAt) : ''}
@@ -267,7 +288,7 @@ export function TeamChatView({
 
                     <p
                       className={`mt-1 whitespace-pre-wrap text-sm leading-relaxed break-words ${
-                        isGoldAuthority ? 'font-medium text-white' : 'text-zinc-100'
+                        isGoldAuthority || isFieldAlert ? 'font-medium text-white' : 'text-zinc-100'
                       }`}
                     >
                       {msg.text}

@@ -239,10 +239,10 @@ service cloud.firestore {
       allow delete: if isValidId(orderId);
     }
 
-    // Operator-to-operator live chat messages (ordered by createdAt, single-field index only)
+    // Operator-to-operator live chat & external field notifications (single-field index only)
     match /mesajlar/{msgId} {
       allow get: if isValidId(msgId);
-      allow list: if resource.data.createdAt is timestamp && request.query.limit <= 300;
+      allow list: if (resource.data.createdAt is timestamp || resource.data.timestamp is timestamp) && request.query.limit <= 300;
       allow create: if isValidId(msgId) && isValidMessage(incoming());
       allow update: if false;
       allow delete: if isValidId(msgId);
