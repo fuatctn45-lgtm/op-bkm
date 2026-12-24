@@ -22,6 +22,7 @@ export interface BreakLogEntry {
   resumedAt?: string | null;
   minutes?: number;
   pausedBy: string;
+  operator?: string;
   helperExitedAt?: Record<string, string>;
 }
 
@@ -89,6 +90,7 @@ export interface FaultRecord {
   breakLogs: BreakLogEntry[];
   breakPausedAt: Date | null;
   breakReason: string | null;
+  pausedOperators?: Record<string, { reason: BreakPauseReason; startedAt: string }>;
   operatorDurationSummary: Record<string, number>;
   responseMinutes: number | null;
   totalDowntimeMinutes: number;

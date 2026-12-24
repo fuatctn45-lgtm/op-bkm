@@ -229,6 +229,47 @@ export function isFaultBreakPaused(fault: FaultRecord | null | undefined): boole
   return Boolean(fault && fault.status === 'Duraklatıldı');
 }
 
+export function getOperatorBreakInfo(
+  fault: FaultRecord | null | undefined,
+  operatorName: string | null | undefined,
+): { reason: BreakPauseReason; startedAt: string } | null {
+  if (!fault || !operatorName) return null;
+  const pausedMap = fault.pausedOperators ?? {};
+  const pausedKeys = Object.keys(pausedMap);
+  for (const key of pausedKeys) {
+    if (sameOperatorName(key, operatorName)) {
+      return pausedMap[key];
+    }
+  }
+  // Backward compatibility for legacy fault-wide 'Duraklatıldı' records with empty pausedOperators
+  if (fault.status === 'Duraklatıldı' && pausedKeys.length === 0) {
+    const isOnFault =
+      sameOperatorName(fault.assignedTo, operatorName) ||
+      fault.helpers.some((h) => sameOperatorName(h, operatorName));
+    if (isOnFault) {
+      const rawReason = fault.breakReason || 'Çay Molası';
+      const reason: BreakPauseReason = rawReason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'Yemek Molası'
+        : 'Çay Molası';
+      const openBreak = fault.breakLogs.find((b) => !b.resumedAt);
+      const startedAt =
+        fault.breakPausedAt?.toISOString() ??
+        openBreak?.startedAt ??
+        fault.startedAt?.toISOString() ??
+        new Date().toISOString();
+      return { reason, startedAt };
+    }
+  }
+  return null;
+}
+
+export function isOperatorBreakPausedOnFault(
+  fault: FaultRecord | null | undefined,
+  operatorName: string | null | undefined,
+): boolean {
+  return getOperatorBreakInfo(fault, operatorName) !== null;
+}
+
 export function isOverdueFaultOpenedToday(fault: FaultRecord): boolean {
   if (isFaultFromToday(fault.createdAt)) return false;
   if (fault.status === 'Müdahalede' || fault.status === 'Duraklatıldı') return true;
@@ -784,6 +825,9 @@ function normalizeBreakLogs(raw: unknown): BreakLogEntry[] {
       if (typeof item.minutes === 'number' && !Number.isNaN(item.minutes)) {
         entry.minutes = item.minutes;
       }
+      if (typeof item.operator === 'string' && item.operator.trim()) {
+        entry.operator = item.operator.trim();
+      }
       if (
         typeof item.helperExitedAt === 'object' &&
         item.helperExitedAt !== null &&
@@ -858,8 +902,40 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
   const createdAt = toDateOrNull(data.createdAt);
   const startedAt = toDateOrNull(data.startedAt);
   const status = String(data.status ?? 'Açık');
+  const assignedTo =
+    typeof data.assignedTo === 'string' && data.assignedTo.trim() ? data.assignedTo : null;
+
+  const rawPausedOperators =
+    typeof data.pausedOperators === 'object' &&
+    data.pausedOperators !== null &&
+    !Array.isArray(data.pausedOperators)
+      ? (data.pausedOperators as Record<string, unknown>)
+      : {};
+  const pausedOperators: Record<string, { reason: BreakPauseReason; startedAt: string }> = {};
+  for (const [k, v] of Object.entries(rawPausedOperators)) {
+    if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
+      const entry = v as Record<string, unknown>;
+      const rawReason =
+        typeof entry.reason === 'string' && entry.reason.trim()
+          ? entry.reason.trim()
+          : 'Çay Molası';
+      const reason: BreakPauseReason = rawReason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'Yemek Molası'
+        : 'Çay Molası';
+      const dt = toDateOrNull(entry.startedAt);
+      if (dt) {
+        pausedOperators[k] = { reason, startedAt: dt.toISOString() };
+      }
+    }
+  }
+
+  const isPrimaryPaused = Boolean(
+    assignedTo && Object.keys(pausedOperators).some((k) => sameOperatorName(k, assignedTo)),
+  );
   const activeStartedAt =
-    status === 'Duraklatıldı' ? null : toDateOrNull(data.activeStartedAt) ?? startedAt;
+    status === 'Duraklatıldı' || isPrimaryPaused
+      ? null
+      : toDateOrNull(data.activeStartedAt) ?? startedAt;
   const breakPausedAt = status === 'Duraklatıldı' ? toDateOrNull(data.breakPausedAt) : null;
   const breakReason =
     status === 'Duraklatıldı' && typeof data.breakReason === 'string' && data.breakReason.trim()
@@ -896,7 +972,7 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
     createdAt,
     startedAt,
     activeStartedAt,
-    assignedTo: typeof data.assignedTo === 'string' && data.assignedTo.trim() ? data.assignedTo : null,
+    assignedTo,
     preAssignedTo:
       typeof data.preAssignedTo === 'string' && data.preAssignedTo.trim()
         ? data.preAssignedTo
@@ -916,6 +992,7 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
     breakLogs,
     breakPausedAt,
     breakReason,
+    pausedOperators,
     operatorDurationSummary:
       typeof data.operatorDurationSummary === 'object' && data.operatorDurationSummary !== null
         ? (data.operatorDurationSummary as Record<string, number>)
@@ -1861,7 +1938,7 @@ export async function startOrJoinFaultWithQr(
   if (liveFaults) {
     const otherActive = findOperatorActiveFault(liveFaults, operator, fault.id);
     if (otherActive) {
-      if (otherActive.status === 'Duraklatıldı') {
+      if (isOperatorBreakPausedOnFault(otherActive, operator.name)) {
         throw new Error(
           `Tek Aktif İş Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka işe bakamazsınız; önce duraklatılan arızaya QR okutup devam edin.`,
         );
@@ -1935,7 +2012,7 @@ export async function startOrJoinFaultWithQr(
                 matchedLiveFault.helpers.some((h) => sameOperatorName(h, operator.name));
               if (!isStillActive || !isStillOnFault) {
                 await clearStaleLock();
-              } else if (matchedLiveFault.status === 'Duraklatıldı') {
+              } else if (isOperatorBreakPausedOnFault(matchedLiveFault, operator.name)) {
                 throw new Error(
                   `Tek Aktif İş Kilidi: "${matchedLiveFault.machine}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
                 );
@@ -1962,7 +2039,7 @@ export async function startOrJoinFaultWithQr(
                   lockedFault.helpers.some((h) => sameOperatorName(h, operator.name));
                 if (lockedFault.status === 'Kapandı' || !isStillActive || !isStillOnFault) {
                   await clearStaleLock();
-                } else if (lockedFault.status === 'Duraklatıldı') {
+                } else if (isOperatorBreakPausedOnFault(lockedFault, operator.name)) {
                   throw new Error(
                     `Tek Aktif İş Kilidi: "${lockedFault.machine || fallbackMachine}" arızanız molada duraklatılmış durumda. Duraklatma süresince başka bir arızaya bakamazsınız.`,
                   );
@@ -2009,9 +2086,16 @@ export async function startOrJoinFaultWithQr(
         throw new Error('Bu arıza zaten kapatılmış.');
       }
 
+      if (isOperatorBreakPausedOnFault(liveFault, operator.name)) {
+        const opBreak = getOperatorBreakInfo(liveFault, operator.name);
+        throw new Error(
+          `Bu arızada şu an "${opBreak?.reason || liveFault.breakReason || 'Mola'}" nedeniyle moladasınız. Devam etmek için "Moladan Dön / Devam Et" ile QR okutun.`,
+        );
+      }
+
       if (liveFault.status === 'Duraklatıldı') {
         throw new Error(
-          `Bu arıza şu an "${liveFault.breakReason || 'Mola'}" nedeniyle duraklatıldı (${formatShortOperatorName(liveFault.assignedTo) || 'Ana Bakımcı'}). Ana bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
+          `Bu arıza şu an "${liveFault.breakReason || 'Mola'}" nedeniyle duraklatıldı (${formatShortOperatorName(liveFault.assignedTo) || 'Ana Bakımcı'}). Moladaki bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
         );
       }
 
@@ -2266,10 +2350,28 @@ export async function leaveFaultAsHelper(
         0,
       );
 
-      // During break pause ('Duraklatıldı'), pre-break work was already saved when the break started.
-      // Remove this helper cleanly without adding break time, mark their exact break exit timestamp
-      // on the open break log, and flush their pre-break work + personal break duration to performansLoglari.
-      if (liveFault.status === 'Duraklatıldı') {
+      const nextPausedOperators: Record<string, { reason: BreakPauseReason; startedAt: string }> = {};
+      for (const [k, v] of Object.entries(liveFault.pausedOperators ?? {})) {
+        if (!sameOperatorName(k, operator.name)) {
+          nextPausedOperators[k] = v;
+        }
+      }
+      const remainingParticipants = [liveFault.assignedTo, ...nextHelpers].filter(
+        (n): n is string => Boolean(n && n.trim()),
+      );
+      const remainingAllPaused =
+        remainingParticipants.length > 0 &&
+        remainingParticipants.every((p) =>
+          Object.keys(nextPausedOperators).some((k) => sameOperatorName(k, p)),
+        );
+      const firstRemainingPaused = Object.values(nextPausedOperators)[0] ?? null;
+
+      const helperBreakInfo = getOperatorBreakInfo(liveFault, operator.name);
+
+      // If THIS helper is personally on break (individual pausedOperators or legacy fault-wide Duraklatıldı):
+      // pre-break work was already saved when their break started. Remove this helper cleanly,
+      // close ONLY their own break (or mark helperExitedAt on legacy break), and flush pre-break work + personal break log.
+      if (helperBreakInfo) {
         const totalBreakExitMins = Math.round(pendingHelperMs / 60000);
         const meetsThreshold =
           totalBreakExitMins > 0 &&
@@ -2296,10 +2398,29 @@ export async function leaveFaultAsHelper(
           : [];
 
         const helperBreakLogsToRecord: { reason: string; minutes: number }[] = [];
-        let hasOpenBreak = false;
+        let breakLogsChanged = false;
         const nextBreakLogs = liveFault.breakLogs.map((b) => {
-          if (!b.resumedAt) {
-            hasOpenBreak = true;
+          if (b.resumedAt) return b;
+          // Per-operator break belonging strictly to this helper -> close it
+          if (b.operator && sameOperatorName(b.operator, operator.name)) {
+            breakLogsChanged = true;
+            const breakStart = toDateOrNull(b.startedAt);
+            const breakMins = diffMinutes(breakStart, now);
+            if (breakMins > 0) {
+              helperBreakLogsToRecord.push({
+                reason: b.reason,
+                minutes: breakMins,
+              });
+            }
+            return {
+              ...b,
+              resumedAt: nowIso,
+              minutes: breakMins,
+            };
+          }
+          // Legacy shared open break (no b.operator) -> mark helperExitedAt without disturbing primary
+          if (!b.operator) {
+            breakLogsChanged = true;
             const breakStart = toDateOrNull(b.startedAt);
             const breakMins = diffMinutes(breakStart, now);
             if (breakMins > 0) {
@@ -2319,10 +2440,34 @@ export async function leaveFaultAsHelper(
           return b;
         });
 
+        if (helperBreakLogsToRecord.length === 0) {
+          const fallbackMins = diffMinutes(toDateOrNull(helperBreakInfo.startedAt), now);
+          if (fallbackMins > 0) {
+            helperBreakLogsToRecord.push({
+              reason: helperBreakInfo.reason,
+              minutes: fallbackMins,
+            });
+          }
+        }
+
+        const nextStatus =
+          remainingAllPaused ||
+          (liveFault.status === 'Duraklatıldı' && Object.keys(liveFault.pausedOperators ?? {}).length === 0)
+            ? 'Duraklatıldı'
+            : 'Müdahalede';
+
         tx.update(faultRef, {
           helpers: nextHelpers,
           helperJoinedAt: nextHelperJoinedAt,
-          ...(hasOpenBreak ? { breakLogs: nextBreakLogs } : {}),
+          pausedOperators: nextPausedOperators,
+          ...(nextStatus === 'Duraklatıldı' && firstRemainingPaused
+            ? {
+                status: 'Duraklatıldı',
+                breakPausedAt: liveFault.breakPausedAt?.toISOString() ?? firstRemainingPaused.startedAt,
+                breakReason: liveFault.breakReason ?? firstRemainingPaused.reason,
+              }
+            : {}),
+          ...(breakLogsChanged ? { breakLogs: nextBreakLogs } : {}),
           ...(meetsThreshold ? { interventions: settledInterventions } : {}),
           updatedAt: serverTimestamp(),
         });
@@ -2343,9 +2488,11 @@ export async function leaveFaultAsHelper(
           },
           updatedFault: {
             ...liveFault,
+            status: nextStatus,
             helpers: nextHelpers,
             helperJoinedAt: nextHelperJoinedAt,
-            breakLogs: hasOpenBreak ? nextBreakLogs : liveFault.breakLogs,
+            pausedOperators: nextPausedOperators,
+            breakLogs: breakLogsChanged ? nextBreakLogs : liveFault.breakLogs,
             interventions: settledInterventions,
           },
         };
@@ -2354,6 +2501,7 @@ export async function leaveFaultAsHelper(
       const joinedAt =
         resolveHelperJoinedAt(liveFault.helperJoinedAt, operator.name) ??
         liveFault.activeStartedAt ??
+        liveFault.startedAt ??
         now;
       const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
       const mins = Math.round(elapsedMs / 60000);
@@ -2399,9 +2547,19 @@ export async function leaveFaultAsHelper(
           )
         : [];
 
+      const nextStatusAfterActiveExit = remainingAllPaused ? 'Duraklatıldı' : liveFault.status;
+
       tx.update(faultRef, {
         helpers: nextHelpers,
         helperJoinedAt: nextHelperJoinedAt,
+        pausedOperators: nextPausedOperators,
+        ...(remainingAllPaused && firstRemainingPaused
+          ? {
+              status: 'Duraklatıldı',
+              breakPausedAt: firstRemainingPaused.startedAt,
+              breakReason: firstRemainingPaused.reason,
+            }
+          : {}),
         interventions: nextInterventions,
         operatorDurationSummary: nextSummary,
         updatedAt: serverTimestamp(),
@@ -2422,8 +2580,10 @@ export async function leaveFaultAsHelper(
         },
         updatedFault: {
           ...liveFault,
+          status: nextStatusAfterActiveExit,
           helpers: nextHelpers,
           helperJoinedAt: nextHelperJoinedAt,
+          pausedOperators: nextPausedOperators,
           interventions: nextInterventions,
           operatorDurationSummary: nextSummary,
         },
@@ -2502,244 +2662,447 @@ export async function leaveFaultAsHelper(
 }
 
 /**
- * Tea / Meal break pause triggered by the primary technician.
- * - Stops both the primary technician's timer AND all active helper timers at the exact same instant.
- * - Saves elapsed segments up to the break into `interventions` (pendingPerformanceLog: true) so zero work time is lost and break time is never counted.
- * - Keeps primary & helpers locked (`activeFaultId = fault.id`) so nobody can switch to another job while paused.
+ * Independent per-operator Tea / Meal break pause.
+ * - Both the primary technician AND any active helper can pause their own timer independently.
+ * - Saves ONLY this operator's elapsed segment up to the break into `interventions` (pendingPerformanceLog: true).
+ * - Other active teammates keep running untouched! Fault status becomes 'Duraklatıldı' ONLY when all
+ *   active participants (assignedTo + helpers) are paused; otherwise it stays 'Müdahalede'.
  */
 export async function pauseFaultForBreak(
   fault: FaultRecord,
   operator: MaintenanceOperator,
-  allOperators: MaintenanceOperator[],
+  _allOperators: MaintenanceOperator[],
   reason: BreakPauseReason,
-): Promise<{ pausedHelpersCount: number }> {
-  const liveFault = await fetchLiveFaultOrFallback(fault);
-  if (!liveFault) {
-    throw new Error('Bu arıza az önce kapatıldı veya silindi.');
+): Promise<{ pausedHelpersCount: number; allPaused: boolean }> {
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
   }
-  if (liveFault.status !== 'Müdahalede') {
-    throw new Error('Yalnızca aktif müdahaledeki arızalar mola için duraklatılabilir.');
-  }
-  if (!sameOperatorName(liveFault.assignedTo, operator.name)) {
-    throw new Error('Arızayı mola için yalnızca ana bakımcı duraklatabilir.');
-  }
-
   const now = new Date();
   const nowIso = now.toISOString();
-  const primaryStart = liveFault.activeStartedAt ?? liveFault.startedAt ?? now;
-  const primaryElapsedMs = Math.max(0, now.getTime() - primaryStart.getTime());
-  const primaryMins = Math.round(primaryElapsedMs / 60000);
+  const path = `arizalar/${fault.id}`;
+  const faultRef = doc(db, 'arizalar', fault.id);
 
-  const newEntries: InterventionEntry[] = [];
-  if (primaryElapsedMs > 0) {
-    newEntries.push({
-      operator: operator.name,
-      role: 'Ana Operatör',
-      action: reason === 'Yemek Molası' ? 'YEMEK MOLASI DURAKLATILDI' : 'ÇAY MOLASI DURAKLATILDI',
-      minutes: primaryMins,
-      startedAt: primaryStart.toISOString(),
-      endedAt: nowIso,
-      pendingPerformanceLog: true,
-    });
-  }
+  let txResult: { role: 'primary' | 'helper'; allPaused: boolean; machine: string };
 
-  let pausedHelpersCount = 0;
-  for (const helperName of liveFault.helpers) {
-    pausedHelpersCount += 1;
-    const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
-    const helperElapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
-    if (helperElapsedMs <= 0) continue;
-    newEntries.push({
-      operator: helperName,
-      role: 'Yardımcı',
-      action: 'YARDIMCI OLDU',
-      minutes: Math.round(helperElapsedMs / 60000),
-      startedAt: joinedAt.toISOString(),
-      endedAt: nowIso,
-      pendingPerformanceLog: true,
-    });
-  }
-
-  const nextInterventions = [...liveFault.interventions, ...newEntries];
-  const nextSummary = computeOperatorSummary(nextInterventions);
-  const nextBreakLogs: BreakLogEntry[] = [
-    ...liveFault.breakLogs,
-    {
-      reason,
-      startedAt: nowIso,
-      resumedAt: null,
-      pausedBy: operator.name,
-    },
-  ];
-
-  const path = `arizalar/${liveFault.id}`;
   try {
-    await updateDoc(doc(db, 'arizalar', liveFault.id), {
-      status: 'Duraklatıldı',
-      activeStartedAt: null,
-      helperJoinedAt: {},
-      breakPausedAt: nowIso,
-      breakReason: reason,
-      breakLogs: nextBreakLogs,
-      interventions: nextInterventions,
-      operatorDurationSummary: nextSummary,
-      updatedAt: serverTimestamp(),
+    txResult = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(faultRef);
+      if (!snap.exists()) {
+        throw new Error('Bu arıza az önce kapatıldı veya silindi.');
+      }
+      const liveFault = normalizeFaultDoc(snap.id, snap.data() as Record<string, unknown>);
+      if (liveFault.status !== 'Müdahalede' && liveFault.status !== 'Duraklatıldı') {
+        throw new Error('Yalnızca aktif müdahaledeki arızalar mola için duraklatılabilir.');
+      }
+
+      const isPrimary = sameOperatorName(liveFault.assignedTo, operator.name);
+      const isHelper = !isPrimary && liveFault.helpers.some((h) => sameOperatorName(h, operator.name));
+      if (!isPrimary && !isHelper) {
+        throw new Error('Bu arızada aktif görevli olmadığınız için mola başlatamazsınız.');
+      }
+      if (isOperatorBreakPausedOnFault(liveFault, operator.name)) {
+        throw new Error('Şu an zaten molada görünüyorsunuz.');
+      }
+
+      const segStart = isPrimary
+        ? liveFault.activeStartedAt ?? liveFault.startedAt ?? now
+        : resolveHelperJoinedAt(liveFault.helperJoinedAt, operator.name) ??
+          liveFault.activeStartedAt ??
+          liveFault.startedAt ??
+          now;
+      const elapsedMs = Math.max(0, now.getTime() - segStart.getTime());
+      const elapsedMins = Math.round(elapsedMs / 60000);
+
+      const newEntries: InterventionEntry[] = [];
+      if (elapsedMs > 0) {
+        newEntries.push({
+          operator: operator.name,
+          role: isPrimary ? 'Ana Operatör' : 'Yardımcı',
+          action: reason === 'Yemek Molası' ? 'YEMEK MOLASI DURAKLATILDI' : 'ÇAY MOLASI DURAKLATILDI',
+          minutes: elapsedMins,
+          startedAt: segStart.toISOString(),
+          endedAt: nowIso,
+          pendingPerformanceLog: true,
+        });
+      }
+
+      const nextPausedOperators: Record<string, { reason: BreakPauseReason; startedAt: string }> = {};
+      for (const [k, v] of Object.entries(liveFault.pausedOperators ?? {})) {
+        if (!sameOperatorName(k, operator.name)) {
+          nextPausedOperators[k] = v;
+        }
+      }
+      nextPausedOperators[operator.name] = { reason, startedAt: nowIso };
+
+      const nextHelperJoinedAt: Record<string, string> = {};
+      for (const [k, v] of Object.entries(liveFault.helperJoinedAt)) {
+        if (isHelper && sameOperatorName(k, operator.name)) continue;
+        nextHelperJoinedAt[k] = v;
+      }
+
+      const allParticipants = [liveFault.assignedTo, ...liveFault.helpers].filter(
+        (n): n is string => Boolean(n && n.trim()),
+      );
+      const allPaused =
+        allParticipants.length > 0 &&
+        allParticipants.every((p) =>
+          Object.keys(nextPausedOperators).some((k) => sameOperatorName(k, p)),
+        );
+
+      const nextInterventions = [...liveFault.interventions, ...newEntries];
+      const nextSummary = computeOperatorSummary(nextInterventions);
+      const nextBreakLogs: BreakLogEntry[] = [
+        ...liveFault.breakLogs,
+        {
+          reason,
+          startedAt: nowIso,
+          resumedAt: null,
+          pausedBy: operator.name,
+          operator: operator.name,
+        },
+      ];
+
+      const updatePayload: Record<string, unknown> = {
+        status: allPaused ? 'Duraklatıldı' : 'Müdahalede',
+        breakPausedAt: allPaused ? nowIso : null,
+        breakReason: allPaused ? reason : null,
+        pausedOperators: nextPausedOperators,
+        breakLogs: nextBreakLogs,
+        interventions: nextInterventions,
+        operatorDurationSummary: nextSummary,
+        updatedAt: serverTimestamp(),
+      };
+      if (isPrimary) {
+        updatePayload.activeStartedAt = null;
+      } else {
+        updatePayload.helperJoinedAt = nextHelperJoinedAt;
+      }
+
+      tx.update(faultRef, updatePayload);
+      return {
+        role: isPrimary ? ('primary' as const) : ('helper' as const),
+        allPaused,
+        machine: liveFault.machine,
+      };
     });
   } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
+    if (
+      error instanceof Error &&
+      (error.message.includes('mola') ||
+        error.message.includes('kapatıldı') ||
+        error.message.includes('aktif'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
   }
 
-  // Ensure primary and all active helpers remain strictly locked to this fault during break
+  // Keep ONLY this pausing operator locked to this fault during their personal break
   await setOperatorLock(
     operator.id,
     {
-      activeFaultId: liveFault.id,
-      activeFaultMachine: liveFault.machine,
-      activeRole: 'primary',
+      activeFaultId: fault.id,
+      activeFaultMachine: txResult.machine,
+      activeRole: txResult.role,
       activeJobKind: 'fault',
     },
     operator,
   );
-  for (const helperName of liveFault.helpers) {
-    const helperOps = allOperators.filter((op) => sameOperatorName(op.name, helperName));
-    for (const helperOp of helperOps) {
-      await setOperatorLock(
-        helperOp.id,
-        {
-          activeFaultId: liveFault.id,
-          activeFaultMachine: liveFault.machine,
-          activeRole: 'helper',
-          activeJobKind: 'fault',
-        },
-        helperOp,
-      );
-    }
-  }
 
-  return { pausedHelpersCount };
+  return { pausedHelpersCount: 0, allPaused: txResult.allPaused };
 }
 
 /**
- * Resumes a break-paused fault after QR verification by the primary technician.
- * - Restarts the primary technician's timer AND all paused helper timers simultaneously.
- * - Closes the open break log so break minutes are excluded from active work time.
+ * Independent per-operator break resume after QR verification.
+ * - Both primary and helper can return from their own break independently via QR.
+ * - Removes ONLY this operator from `pausedOperators`, closes ONLY their open break log,
+ *   and writes a personal `role: 'Mola'` performance log for ONLY this operator.
+ * - Other teammates currently on break remain undisturbed in `pausedOperators`.
  */
 export async function resumeFaultFromBreak(
   fault: FaultRecord,
   operator: MaintenanceOperator,
   allOperators: MaintenanceOperator[],
 ): Promise<{ resumedHelpersCount: number }> {
-  const liveFault = await fetchLiveFaultOrFallback(fault);
-  if (!liveFault) {
-    throw new Error('Bu arıza az önce kapatıldı veya silindi.');
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
   }
-  if (liveFault.status !== 'Duraklatıldı') {
-    throw new Error('Bu arıza şu an duraklatılmış durumda değil.');
-  }
-  if (!sameOperatorName(liveFault.assignedTo, operator.name)) {
-    throw new Error('Duraklatılan arızayı yalnızca ana bakımcı QR okutarak devam ettirebilir.');
-  }
-
   const now = new Date();
   const nowIso = now.toISOString();
+  const path = `arizalar/${fault.id}`;
+  const faultRef = doc(db, 'arizalar', fault.id);
 
-  const closedBreakEntries: {
-    reason: string;
-    startedAt: string;
-    minutes: number;
-    helperExitedAt?: Record<string, string>;
-  }[] = [];
-  const nextBreakLogs = liveFault.breakLogs.map((b) => {
-    if (!b.resumedAt) {
-      const startDate = toDateOrNull(b.startedAt);
-      const mins = diffMinutes(startDate, now);
-      closedBreakEntries.push({
-        reason: b.reason,
-        startedAt: b.startedAt,
-        minutes: mins,
-        helperExitedAt: b.helperExitedAt,
-      });
-      return {
-        ...b,
-        resumedAt: nowIso,
-        minutes: mins,
-      };
-    }
-    return b;
-  });
+  let txResult: {
+    role: 'primary' | 'helper';
+    machine: string;
+    costCenter: string;
+    jobType: string;
+    shift: string;
+    breakLogsToPersist: { operator: string; reason: string; minutes: number }[];
+    legacyResumedHelpers: string[];
+  };
 
-  const nextHelperJoinedAt: Record<string, string> = {};
-  for (const helperName of liveFault.helpers) {
-    nextHelperJoinedAt[helperName] = nowIso;
-  }
-
-  const path = `arizalar/${liveFault.id}`;
   try {
-    await updateDoc(doc(db, 'arizalar', liveFault.id), {
-      status: 'Müdahalede',
-      activeStartedAt: serverTimestamp(),
-      helperJoinedAt: nextHelperJoinedAt,
-      breakPausedAt: null,
-      breakReason: null,
-      breakLogs: nextBreakLogs,
-      updatedAt: serverTimestamp(),
+    txResult = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(faultRef);
+      if (!snap.exists()) {
+        throw new Error('Bu arıza az önce kapatıldı veya silindi.');
+      }
+      const liveFault = normalizeFaultDoc(snap.id, snap.data() as Record<string, unknown>);
+      if (liveFault.status !== 'Müdahalede' && liveFault.status !== 'Duraklatıldı') {
+        throw new Error('Bu arıza şu an aktif veya duraklatılmış durumda değil.');
+      }
+
+      const isPrimary = sameOperatorName(liveFault.assignedTo, operator.name);
+      const isHelper = !isPrimary && liveFault.helpers.some((h) => sameOperatorName(h, operator.name));
+      if (!isPrimary && !isHelper) {
+        throw new Error('Bu arızada aktif görevli olmadığınız için moladan dönüş yapamazsınız.');
+      }
+
+      const myBreakInfo = getOperatorBreakInfo(liveFault, operator.name);
+      if (!myBreakInfo) {
+        throw new Error('Şu an molada görünmüyorsunuz.');
+      }
+
+      const existingPausedKeys = Object.keys(liveFault.pausedOperators ?? {});
+      const isLegacyFaultWidePause =
+        liveFault.status === 'Duraklatıldı' && existingPausedKeys.length === 0;
+
+      const breakLogsToPersist: { operator: string; reason: string; minutes: number }[] = [];
+      let legacyResumedHelpers: string[] = [];
+
+      if (isLegacyFaultWidePause && isPrimary) {
+        // Legacy fault-wide pause resumed by primary: close legacy open break(s) and restart remaining team
+        const nextBreakLogs = liveFault.breakLogs.map((b) => {
+          if (!b.resumedAt) {
+            const startDate = toDateOrNull(b.startedAt);
+            const mins = diffMinutes(startDate, now);
+            if (mins > 0) {
+              const recipients = b.operator
+                ? [b.operator]
+                : [operator.name, ...liveFault.helpers];
+              for (const rec of recipients) {
+                if (!b.operator && hasHelperExitedBreak(b.helperExitedAt, rec)) continue;
+                breakLogsToPersist.push({ operator: rec, reason: b.reason, minutes: mins });
+              }
+            }
+            return {
+              ...b,
+              resumedAt: nowIso,
+              minutes: mins,
+            };
+          }
+          return b;
+        });
+
+        const nextHelperJoinedAt: Record<string, string> = {};
+        for (const helperName of liveFault.helpers) {
+          nextHelperJoinedAt[helperName] = nowIso;
+        }
+        legacyResumedHelpers = [...liveFault.helpers];
+
+        tx.update(faultRef, {
+          status: 'Müdahalede',
+          activeStartedAt: serverTimestamp(),
+          helperJoinedAt: nextHelperJoinedAt,
+          breakPausedAt: null,
+          breakReason: null,
+          pausedOperators: {},
+          breakLogs: nextBreakLogs,
+          updatedAt: serverTimestamp(),
+        });
+
+        return {
+          role: 'primary' as const,
+          machine: liveFault.machine,
+          costCenter: liveFault.costCenter,
+          jobType: liveFault.jobType,
+          shift: liveFault.shift,
+          breakLogsToPersist,
+          legacyResumedHelpers,
+        };
+      }
+
+      // Per-operator independent resume (or helper returning early from a legacy fault-wide pause)
+      const nextPausedOperators: Record<string, { reason: BreakPauseReason; startedAt: string }> = {};
+      if (isLegacyFaultWidePause) {
+        // Keep all other legacy-paused participants paused in pausedOperators while this helper resumes
+        const others = [liveFault.assignedTo, ...liveFault.helpers].filter(
+          (n): n is string => Boolean(n && n.trim() && !sameOperatorName(n, operator.name)),
+        );
+        for (const other of others) {
+          nextPausedOperators[other] = {
+            reason: myBreakInfo.reason,
+            startedAt: myBreakInfo.startedAt,
+          };
+        }
+      } else {
+        for (const [k, v] of Object.entries(liveFault.pausedOperators ?? {})) {
+          if (!sameOperatorName(k, operator.name)) {
+            nextPausedOperators[k] = v;
+          }
+        }
+      }
+
+      let matchedOwnOpenBreak = false;
+      const nextBreakLogs = liveFault.breakLogs.map((b) => {
+        if (b.resumedAt) return b;
+        if (b.operator && sameOperatorName(b.operator, operator.name)) {
+          matchedOwnOpenBreak = true;
+          const startDate = toDateOrNull(b.startedAt);
+          const mins = diffMinutes(startDate, now);
+          if (mins > 0) {
+            breakLogsToPersist.push({ operator: operator.name, reason: b.reason, minutes: mins });
+          }
+          return {
+            ...b,
+            resumedAt: nowIso,
+            minutes: mins,
+          };
+        }
+        if (!b.operator) {
+          if (isPrimary && sameOperatorName(b.pausedBy, operator.name) && Object.keys(nextPausedOperators).length === 0) {
+            matchedOwnOpenBreak = true;
+            const startDate = toDateOrNull(b.startedAt);
+            const mins = diffMinutes(startDate, now);
+            if (mins > 0) {
+              breakLogsToPersist.push({ operator: operator.name, reason: b.reason, minutes: mins });
+            }
+            return {
+              ...b,
+              resumedAt: nowIso,
+              minutes: mins,
+            };
+          }
+          // Legacy shared open break while someone else is still paused: mark only this returning operator's exit
+          matchedOwnOpenBreak = true;
+          const startDate = toDateOrNull(b.startedAt);
+          const mins = diffMinutes(startDate, now);
+          if (mins > 0) {
+            breakLogsToPersist.push({ operator: operator.name, reason: b.reason, minutes: mins });
+          }
+          return {
+            ...b,
+            helperExitedAt: {
+              ...(b.helperExitedAt || {}),
+              [operator.name]: nowIso,
+            },
+          };
+        }
+        return b;
+      });
+
+      if (!matchedOwnOpenBreak) {
+        const mins = diffMinutes(toDateOrNull(myBreakInfo.startedAt), now);
+        if (mins > 0) {
+          breakLogsToPersist.push({
+            operator: operator.name,
+            reason: myBreakInfo.reason,
+            minutes: mins,
+          });
+        }
+      }
+
+      const updatePayload: Record<string, unknown> = {
+        status: 'Müdahalede',
+        breakPausedAt: null,
+        breakReason: null,
+        pausedOperators: nextPausedOperators,
+        breakLogs: nextBreakLogs,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (isPrimary) {
+        updatePayload.activeStartedAt = serverTimestamp();
+      } else {
+        const nextHelperJoinedAt: Record<string, string> = {};
+        for (const [k, v] of Object.entries(liveFault.helperJoinedAt)) {
+          if (!sameOperatorName(k, operator.name)) {
+            nextHelperJoinedAt[k] = v;
+          }
+        }
+        nextHelperJoinedAt[operator.name] = nowIso;
+        updatePayload.helperJoinedAt = nextHelperJoinedAt;
+      }
+
+      tx.update(faultRef, updatePayload);
+
+      return {
+        role: isPrimary ? ('primary' as const) : ('helper' as const),
+        machine: liveFault.machine,
+        costCenter: liveFault.costCenter,
+        jobType: liveFault.jobType,
+        shift: liveFault.shift,
+        breakLogsToPersist,
+        legacyResumedHelpers,
+      };
     });
   } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
+    if (
+      error instanceof Error &&
+      (error.message.includes('mola') ||
+        error.message.includes('kapatıldı') ||
+        error.message.includes('aktif'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
   }
 
-  // Persist completed Tea/Meal break durations to performansLoglari (role: 'Mola')
-  // so Admin retains full break history even after the fault is later closed & deleted.
-  // Helpers who already exited during this break (no longer in liveFault.helpers or listed in helperExitedAt) are skipped.
-  if (closedBreakEntries.length > 0) {
-    const breakRecipients = [operator.name, ...liveFault.helpers];
-    for (const cb of closedBreakEntries) {
-      if (cb.minutes <= 0) continue;
-      const actionLabel = cb.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+  // Persist completed Tea/Meal break duration(s) to performansLoglari (role: 'Mola')
+  if (txResult.breakLogsToPersist.length > 0) {
+    for (const entry of txResult.breakLogsToPersist) {
+      if (entry.minutes <= 0) continue;
+      const actionLabel = entry.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
         ? 'YEMEK MOLASI'
         : 'ÇAY MOLASI';
-      for (const recipient of breakRecipients) {
-        if (hasHelperExitedBreak(cb.helperExitedAt, recipient)) continue;
-        try {
-          await addDoc(collection(db, 'performansLoglari'), {
-            operator: recipient,
-            role: 'Mola',
-            minutes: cb.minutes,
-            machine: liveFault.machine,
-            costCenter: liveFault.costCenter,
-            jobType: liveFault.jobType,
-            action: actionLabel,
-            shift: liveFault.shift,
-            faultId: liveFault.id,
-            jobCount: 0,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Non-fatal: break already recorded inside fault.breakLogs
-        }
+      try {
+        await addDoc(collection(db, 'performansLoglari'), {
+          operator: entry.operator,
+          role: 'Mola',
+          minutes: entry.minutes,
+          machine: txResult.machine,
+          costCenter: txResult.costCenter,
+          jobType: txResult.jobType,
+          action: actionLabel,
+          shift: txResult.shift,
+          faultId: fault.id,
+          jobCount: 0,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal: break already recorded inside fault.breakLogs
       }
     }
   }
 
-  // Reconfirm active locks for primary and all helpers
+  // Reconfirm active lock for this returning operator (and any legacy-resumed helpers)
   await setOperatorLock(
     operator.id,
     {
-      activeFaultId: liveFault.id,
-      activeFaultMachine: liveFault.machine,
-      activeRole: 'primary',
+      activeFaultId: fault.id,
+      activeFaultMachine: txResult.machine,
+      activeRole: txResult.role,
       activeJobKind: 'fault',
     },
     operator,
   );
-  for (const helperName of liveFault.helpers) {
+  for (const helperName of txResult.legacyResumedHelpers) {
     const helperOps = allOperators.filter((op) => sameOperatorName(op.name, helperName));
     for (const helperOp of helperOps) {
       await setOperatorLock(
         helperOp.id,
         {
-          activeFaultId: liveFault.id,
-          activeFaultMachine: liveFault.machine,
+          activeFaultId: fault.id,
+          activeFaultMachine: txResult.machine,
           activeRole: 'helper',
           activeJobKind: 'fault',
         },
@@ -2748,11 +3111,11 @@ export async function resumeFaultFromBreak(
     }
   }
 
-  if (closedBreakEntries.length > 0) {
+  if (txResult.breakLogsToPersist.length > 0) {
     invalidateLogsCache();
   }
 
-  return { resumedHelpersCount: liveFault.helpers.length };
+  return { resumedHelpersCount: txResult.legacyResumedHelpers.length };
 }
 
 export type PauseVariationKey = 'urgent' | 'part' | 'external' | 'shift' | 'handover';
@@ -2798,7 +3161,7 @@ export async function applyFaultPauseVariation(
   const now = new Date();
   const nowIso = now.toISOString();
   const meta = VARIATION_META[variation];
-  const isBreakPaused = liveFault.status === 'Duraklatıldı';
+  const isBreakPaused = isOperatorBreakPausedOnFault(liveFault, operator.name);
   const primaryStart = liveFault.activeStartedAt ?? liveFault.startedAt ?? now;
   const currentPrimaryMs = isBreakPaused
     ? 0
@@ -2828,8 +3191,9 @@ export async function applyFaultPauseVariation(
     return entry;
   });
 
-  // Close any open Tea/Meal break log entry so break duration is persisted cleanly and never lost
+  // Close any open Tea/Meal break log entry so each paused operator gets ONLY their own break duration
   const closedBreakEntries: {
+    operator?: string;
     reason: string;
     startedAt: string;
     minutes: number;
@@ -2840,6 +3204,7 @@ export async function applyFaultPauseVariation(
       const startDate = toDateOrNull(b.startedAt);
       const mins = diffMinutes(startDate, now);
       closedBreakEntries.push({
+        operator: b.operator,
         reason: b.reason,
         startedAt: b.startedAt,
         minutes: mins,
@@ -2899,27 +3264,23 @@ export async function applyFaultPauseVariation(
     ];
   }
 
-  // Collect EVERY active helper + any helper with pending break/exit segments on this fault,
-  // and immediately flush qualifying helper durations to performansLoglari alongside the primary operator.
-  // While paused on break (Duraklatıldı), pre-break helper time is already stored as pendingPerformanceLog: true;
-  // do not generate activeHelperEntries so break time is never double-counted or added to work duration.
+  // Collect EVERY actively working helper (skip helpers personally on break whose pre-break work is already pending)
   const activeHelperEntries: InterventionEntry[] = [];
-  if (!isBreakPaused) {
-    for (const helperName of liveFault.helpers) {
-      const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
-      const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
-      if (elapsedMs <= 0) continue;
-      const helperMins = Math.round(elapsedMs / 60000);
-      activeHelperEntries.push({
-        operator: helperName,
-        role: 'Yardımcı',
-        action: 'YARDIMCI OLDU',
-        minutes: helperMins,
-        startedAt: joinedAt.toISOString(),
-        endedAt: nowIso,
-        pendingPerformanceLog: true,
-      });
-    }
+  for (const helperName of liveFault.helpers) {
+    if (isOperatorBreakPausedOnFault(liveFault, helperName)) continue;
+    const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
+    const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+    if (elapsedMs <= 0) continue;
+    const helperMins = Math.round(elapsedMs / 60000);
+    activeHelperEntries.push({
+      operator: helperName,
+      role: 'Yardımcı',
+      action: 'YARDIMCI OLDU',
+      minutes: helperMins,
+      startedAt: joinedAt.toISOString(),
+      endedAt: nowIso,
+      pendingPerformanceLog: true,
+    });
   }
 
   const helperBuckets = new Map<
@@ -3005,6 +3366,7 @@ export async function applyFaultPauseVariation(
       activeStartedAt: null,
       breakPausedAt: null,
       breakReason: null,
+      pausedOperators: {},
       breakLogs: nextBreakLogs,
       helpers: [],
       helperJoinedAt: {},
@@ -3073,41 +3435,63 @@ export async function applyFaultPauseVariation(
   }
 
   // Persist any open break that was just closed during pause variation (role: 'Mola')
+  const loggedBreakOpKeys = new Set<string>();
+  const breakWrites: { operator: string; reason: string; minutes: number }[] = [];
   if (closedBreakEntries.length > 0) {
-    const recipientSeen = new Set<string>();
-    const breakRecipients: string[] = [];
+    const legacyRecipients: string[] = [];
+    const legacySeen = new Set<string>();
     for (const candidate of [operator.name, ...liveFault.helpers]) {
       const key = normalizeOperatorName(candidate);
-      if (key && !recipientSeen.has(key)) {
-        recipientSeen.add(key);
-        breakRecipients.push(candidate);
+      if (key && !legacySeen.has(key)) {
+        legacySeen.add(key);
+        legacyRecipients.push(candidate);
       }
     }
     for (const cb of closedBreakEntries) {
       if (cb.minutes <= 0) continue;
-      const actionLabel = cb.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
-        ? 'YEMEK MOLASI'
-        : 'ÇAY MOLASI';
-      for (const recipient of breakRecipients) {
-        if (hasHelperExitedBreak(cb.helperExitedAt, recipient)) continue;
-        try {
-          await addDoc(collection(db, 'performansLoglari'), {
-            operator: recipient,
-            role: 'Mola',
-            minutes: cb.minutes,
-            machine: liveFault.machine,
-            costCenter: liveFault.costCenter,
-            jobType: liveFault.jobType,
-            action: actionLabel,
-            shift: liveFault.shift,
-            faultId: liveFault.id,
-            jobCount: 0,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Non-fatal: break already recorded inside fault.breakLogs
+      if (cb.operator) {
+        const key = normalizeOperatorName(cb.operator);
+        if (key) loggedBreakOpKeys.add(key);
+        breakWrites.push({ operator: cb.operator, reason: cb.reason, minutes: cb.minutes });
+      } else {
+        for (const recipient of legacyRecipients) {
+          if (hasHelperExitedBreak(cb.helperExitedAt, recipient)) continue;
+          const key = normalizeOperatorName(recipient);
+          if (key) loggedBreakOpKeys.add(key);
+          breakWrites.push({ operator: recipient, reason: cb.reason, minutes: cb.minutes });
         }
       }
+    }
+  }
+  for (const [pausedName, info] of Object.entries(liveFault.pausedOperators ?? {})) {
+    const key = normalizeOperatorName(pausedName);
+    if (!key || loggedBreakOpKeys.has(key)) continue;
+    const mins = diffMinutes(toDateOrNull(info.startedAt), now);
+    if (mins > 0) {
+      loggedBreakOpKeys.add(key);
+      breakWrites.push({ operator: pausedName, reason: info.reason, minutes: mins });
+    }
+  }
+  for (const bw of breakWrites) {
+    const actionLabel = bw.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+      ? 'YEMEK MOLASI'
+      : 'ÇAY MOLASI';
+    try {
+      await addDoc(collection(db, 'performansLoglari'), {
+        operator: bw.operator,
+        role: 'Mola',
+        minutes: bw.minutes,
+        machine: liveFault.machine,
+        costCenter: liveFault.costCenter,
+        jobType: liveFault.jobType,
+        action: actionLabel,
+        shift: liveFault.shift,
+        faultId: liveFault.id,
+        jobCount: 0,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal: break already recorded inside fault.breakLogs
     }
   }
 
@@ -3159,12 +3543,11 @@ export function buildClosingEntriesPreview(
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
 ) {
   const now = new Date();
+  const isPrimaryPaused = isOperatorBreakPausedOnFault(fault, primaryOperatorName);
   const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
-  const currentPrimaryMs = fault.activeStartedAt
-    ? Math.max(0, now.getTime() - primaryStart.getTime())
-    : fault.status === 'Duraklatıldı'
-      ? 0
-      : Math.max(0, now.getTime() - primaryStart.getTime());
+  const currentPrimaryMs = isPrimaryPaused
+    ? 0
+    : Math.max(0, now.getTime() - primaryStart.getTime());
   const primaryMins = Math.round(currentPrimaryMs / 60000);
 
   // Sum any held pending primary break-pause segments for this closing operator so performansLoglari gets exact combined/day-split minutes
@@ -3193,7 +3576,7 @@ export function buildClosingEntriesPreview(
     ? Math.max(1, rawPrimaryCombinedPerfMinutes)
     : rawPrimaryCombinedPerfMinutes;
   const primaryPerformanceEndedAt =
-    fault.status === 'Duraklatıldı' && pendingPrimaryMs > 0 && lastPendingPrimaryEndedAt
+    isPrimaryPaused && pendingPrimaryMs > 0 && lastPendingPrimaryEndedAt
       ? lastPendingPrimaryEndedAt
       : now.toISOString();
 
@@ -3219,7 +3602,7 @@ export function buildClosingEntriesPreview(
   // Day-split primary segments (pre-break + active) so midnight-spanning work credits each day accurately
   const primarySegmentsForPerf: InterventionEntry[] = [
     ...pendingPrimarySegments,
-    ...(fault.status !== 'Duraklatıldı' && currentPrimaryMs > 0 ? [primaryClosingEntry] : []),
+    ...(!isPrimaryPaused && currentPrimaryMs > 0 ? [primaryClosingEntry] : []),
   ];
   let primaryPerformanceEntries: InterventionEntry[] = buildDaySplitPerformanceEntries(
     primarySegmentsForPerf,
@@ -3235,9 +3618,10 @@ export function buildClosingEntriesPreview(
     primaryPerformanceEntries = [primaryPerformanceEntry];
   }
 
-  // Capture currently active helper sessions at fault close
+  // Capture currently active helper sessions at fault close (skip helpers currently on break)
   const activeHelperSegments: InterventionEntry[] = [];
   for (const helperName of fault.helpers) {
+    if (isOperatorBreakPausedOnFault(fault, helperName)) continue;
     const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName);
     if (!joinedAt && fault.status === 'Duraklatıldı') continue;
     const effectiveStart = joinedAt ?? primaryStart;
@@ -3503,44 +3887,74 @@ export async function closeFaultArchiveToSheetsAndDelete(
     });
   }
 
-  // Persist any still-open break (resumedAt empty) atomically in the same batch
+  // Persist any still-open break (per-operator or legacy) atomically in the same batch
+  const loggedCloseBreakOpKeys = new Set<string>();
+  const closeBreakWrites: { operator: string; reason: string; minutes: number }[] = [];
   const openBreaksAtClose = liveFault.breakLogs.filter((b) => !b.resumedAt);
   if (openBreaksAtClose.length > 0) {
     const recipientSeen = new Set<string>();
-    const breakRecipients: string[] = [];
+    const legacyRecipients: string[] = [];
     for (const candidate of [operator.name, ...liveFault.helpers]) {
       const key = normalizeOperatorName(candidate);
       if (key && !recipientSeen.has(key)) {
         recipientSeen.add(key);
-        breakRecipients.push(candidate);
+        legacyRecipients.push(candidate);
       }
     }
     for (const openBreak of openBreaksAtClose) {
       const breakMins = diffMinutes(toDateOrNull(openBreak.startedAt), now);
       if (breakMins <= 0) continue;
-      const actionLabel = openBreak.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
-        ? 'YEMEK MOLASI'
-        : 'ÇAY MOLASI';
-      for (const recipient of breakRecipients) {
-        if (hasHelperExitedBreak(openBreak.helperExitedAt, recipient)) continue;
-        const breakRef = doc(collection(db, 'performansLoglari'));
-        batch.set(breakRef, {
-          operator: recipient,
-          role: 'Mola',
+      if (openBreak.operator) {
+        const key = normalizeOperatorName(openBreak.operator);
+        if (key) loggedCloseBreakOpKeys.add(key);
+        closeBreakWrites.push({
+          operator: openBreak.operator,
+          reason: openBreak.reason,
           minutes: breakMins,
-          machine: liveFault.machine,
-          costCenter: liveFault.costCenter,
-          jobType: liveFault.jobType,
-          action: actionLabel,
-          shift: liveFault.shift,
-          faultId: liveFault.id,
-          jobCount: 0,
-          sheetSynced: false,
-          createdAt: serverTimestamp(),
         });
-        batchWrites += 1;
+      } else {
+        for (const recipient of legacyRecipients) {
+          if (hasHelperExitedBreak(openBreak.helperExitedAt, recipient)) continue;
+          const key = normalizeOperatorName(recipient);
+          if (key) loggedCloseBreakOpKeys.add(key);
+          closeBreakWrites.push({
+            operator: recipient,
+            reason: openBreak.reason,
+            minutes: breakMins,
+          });
+        }
       }
     }
+  }
+  for (const [pausedOpName, info] of Object.entries(liveFault.pausedOperators ?? {})) {
+    const key = normalizeOperatorName(pausedOpName);
+    if (!key || loggedCloseBreakOpKeys.has(key)) continue;
+    const mins = diffMinutes(toDateOrNull(info.startedAt), now);
+    if (mins > 0) {
+      loggedCloseBreakOpKeys.add(key);
+      closeBreakWrites.push({ operator: pausedOpName, reason: info.reason, minutes: mins });
+    }
+  }
+  for (const cbw of closeBreakWrites) {
+    const actionLabel = cbw.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+      ? 'YEMEK MOLASI'
+      : 'ÇAY MOLASI';
+    const breakRef = doc(collection(db, 'performansLoglari'));
+    batch.set(breakRef, {
+      operator: cbw.operator,
+      role: 'Mola',
+      minutes: cbw.minutes,
+      machine: liveFault.machine,
+      costCenter: liveFault.costCenter,
+      jobType: liveFault.jobType,
+      action: actionLabel,
+      shift: liveFault.shift,
+      faultId: liveFault.id,
+      jobCount: 0,
+      sheetSynced: false,
+      createdAt: serverTimestamp(),
+    });
+    batchWrites += 1;
   }
 
   // 2c. Unlock primary operator AND all active helper operators (only known existing operator docs)

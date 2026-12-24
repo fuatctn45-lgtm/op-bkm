@@ -65,9 +65,11 @@ import {
   findOperatorActiveFault,
   forceUnlockOperator,
   formatShortOperatorName,
+  getOperatorBreakInfo,
   invalidateLogsCache,
   isFaultBreakPaused,
   isJobTypeVisibleForDiscipline,
+  isOperatorBreakPausedOnFault,
   isOperatorQrBypassActive,
   leaveFaultAsHelper,
   manualRefreshAllData,
@@ -1066,15 +1068,12 @@ export default function App() {
     welcomeCheckedForOpRef.current = currentOperator.id;
 
     const assignedWaiting = faults.filter((f) => {
-      if (f.status === 'Kapandı' || f.status === 'Müdahalede') return false;
-      if (sameOperatorName(f.preAssignedTo, currentOperator.name)) return true;
-      if (
-        f.status === 'Duraklatıldı' &&
-        (sameOperatorName(f.assignedTo, currentOperator.name) ||
-          f.helpers.some((h) => sameOperatorName(h, currentOperator.name)))
-      ) {
+      if (f.status === 'Kapandı') return false;
+      if (isOperatorBreakPausedOnFault(f, currentOperator.name)) {
         return true;
       }
+      if (f.status === 'Müdahalede') return false;
+      if (sameOperatorName(f.preAssignedTo, currentOperator.name)) return true;
       return false;
     });
 
@@ -1213,10 +1212,9 @@ export default function App() {
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     const otherActive = findOperatorActiveFault(faults, currentOperator, liveTarget.id);
     if (otherActive) {
-      const msg =
-        otherActive.status === 'Duraklatıldı'
-          ? `Duraklatma Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Başka işe bakamazsınız.`
-          : `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`;
+      const msg = isOperatorBreakPausedOnFault(otherActive, currentOperator.name)
+        ? `Duraklatma Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Başka işe bakamazsınız.`
+        : `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`;
       showToast('error', msg);
       if (options?.rethrowOnError) {
         throw new Error(msg);
@@ -1269,7 +1267,7 @@ export default function App() {
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     startInFlightRef.current = true;
     try {
-      const { pausedHelpersCount } = await pauseFaultForBreak(
+      const { allPaused } = await pauseFaultForBreak(
         liveTarget,
         currentOperator,
         operators,
@@ -1281,9 +1279,9 @@ export default function App() {
       setActiveTab('active');
       showToast(
         'success',
-        pausedHelpersCount > 0
-          ? `DURAKLATILDI (${reason}): Sizin ve ${pausedHelpersCount} yardımcı operatörün süreleri durduruldu.`
-          : `DURAKLATILDI (${reason}): Süreniz durduruldu. Dönüşte QR okutarak devam edin.`,
+        allPaused
+          ? `DURAKLATILDI (${reason}): Süreniz durduruldu. Dönüşte QR okutarak devam edin.`
+          : `DURAKLATILDI (${reason}): Yalnızca sizin süreniz durduruldu, diğer ekip arkadaşları kesintisiz devam ediyor.`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Arıza duraklatılamadı.';
@@ -1304,21 +1302,12 @@ export default function App() {
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     startInFlightRef.current = true;
     try {
-      const { resumedHelpersCount } = await resumeFaultFromBreak(
-        liveTarget,
-        currentOperator,
-        operators,
-      );
+      await resumeFaultFromBreak(liveTarget, currentOperator, operators);
       setQrScanIntent(null);
       setSecondQrUnlockedFaultId(null);
       setSelectedActiveFaultId(liveTarget.id);
       setActiveTab('active');
-      showToast(
-        'success',
-        resumedHelpersCount > 0
-          ? `${liveTarget.machine} bakımına devam edildi. Sizin ve ${resumedHelpersCount} yardımcı operatörün süreleri yeniden başladı.`
-          : `${liveTarget.machine} bakımına kaldığınız yerden devam edildi.`,
-      );
+      showToast('success', `${liveTarget.machine} bakımına kaldığınız yerden devam edildi.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Bakıma devam edilemedi.';
       showToast('error', msg);
@@ -1333,22 +1322,22 @@ export default function App() {
   const handleRequestFaultStart = (fault: FaultRecord) => {
     if (!currentOperator || startInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    if (isOperatorBreakPausedOnFault(liveTarget, currentOperator.name)) {
+      handleRequestBreakResume(liveTarget);
+      return;
+    }
     if (isFaultBreakPaused(liveTarget)) {
-      if (sameOperatorName(liveTarget.assignedTo, currentOperator.name)) {
-        handleRequestBreakResume(liveTarget);
-      } else {
-        showToast(
-          'error',
-          `Bu arıza şu an "${liveTarget.breakReason || 'Mola'}" nedeniyle duraklatıldı. Ana bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
-        );
-      }
+      showToast(
+        'error',
+        `Bu arıza şu an "${liveTarget.breakReason || 'Mola'}" nedeniyle duraklatıldı. Moladaki bakımcı QR okutup devam ettirene kadar işlem yapılamaz.`,
+      );
       return;
     }
     const otherActive = findOperatorActiveFault(faults, currentOperator, liveTarget.id);
     if (otherActive) {
       showToast(
         'error',
-        otherActive.status === 'Duraklatıldı'
+        isOperatorBreakPausedOnFault(otherActive, currentOperator.name)
           ? `Duraklatma Kilidi: "${otherActive.machine}" arızanız molada duraklatılmış durumda. Başka işe bakamazsınız.`
           : `Tek Aktif İş Kilidi: Şu an "${otherActive.machine}" arızasında aktif müdahaledesiniz. Yeni arızaya geçmeden önce mevcut işi kapatın veya duraklatın.`,
       );
@@ -1390,7 +1379,7 @@ export default function App() {
       !sameOperatorName(liveTarget.assignedTo, currentOperator.name) &&
       liveTarget.helpers.some((h) => sameOperatorName(h, currentOperator.name));
 
-    if (isFaultBreakPaused(liveTarget) && !isHelperOnFault) {
+    if (isOperatorBreakPausedOnFault(liveTarget, currentOperator.name) && !isHelperOnFault) {
       setActiveTab('active');
       return;
     }
@@ -1914,7 +1903,8 @@ export default function App() {
       {(incomingFaultBanner ||
         shiftWarningRemainingSec > 0 ||
         (isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin') ||
-        (activeFaultForCurrentOp && isFaultBreakPaused(activeFaultForCurrentOp))) && (
+        (activeFaultForCurrentOp &&
+          isOperatorBreakPausedOnFault(activeFaultForCurrentOp, currentOperator.name))) && (
         <div className="sticky top-[calc(3.25rem+env(safe-area-inset-top,0px))] sm:top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-30 flex w-full flex-col print:hidden">
           {/* Live Top Incoming New Fault Alert Banner */}
           {incomingFaultBanner && (() => {
@@ -2048,10 +2038,11 @@ export default function App() {
             );
           })()}
 
-          {/* Persistent Global "DURAKLATILDI" Banner whenever current operator's active fault is on Tea/Meal break */}
-          {activeFaultForCurrentOp && isFaultBreakPaused(activeFaultForCurrentOp) && (() => {
+          {/* Persistent Global "DURAKLATILDI" Banner whenever current operator is personally on Tea/Meal break */}
+          {activeFaultForCurrentOp &&
+            isOperatorBreakPausedOnFault(activeFaultForCurrentOp, currentOperator.name) && (() => {
             const pausedFault = activeFaultForCurrentOp;
-            const isPrimaryOnPaused = sameOperatorName(pausedFault.assignedTo, currentOperator.name);
+            const myBreakInfo = getOperatorBreakInfo(pausedFault, currentOperator.name);
             return (
               <div className="w-full border-b border-amber-400/70 bg-amber-400 text-[#070A0D] shadow-lg">
                 <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-2.5 sm:px-4 py-1.5 md:px-6">
@@ -2065,29 +2056,21 @@ export default function App() {
                       <div className="flex flex-wrap items-center gap-x-1.5 text-xs font-black tracking-wide">
                         <span>DURAKLATILDI</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-bold">{pausedFault.breakReason || 'Mola'}</span>
+                        <span className="font-bold">
+                          {myBreakInfo?.reason || pausedFault.breakReason || 'Mola'}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span className="truncate font-bold">{pausedFault.machine}</span>
                       </div>
                     </div>
                   </button>
-                  {isPrimaryOnPaused ? (
-                    <button
-                      type="button"
-                      onClick={() => handleRequestBreakResume(pausedFault)}
-                      className="shrink-0 rounded-lg bg-[#070A0D] px-2.5 py-1 text-[11px] font-extrabold text-amber-300 hover:bg-zinc-900"
-                    >
-                      {canBypassQr ? 'Devam Et' : 'QR · Devam Et'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('active')}
-                      className="shrink-0 rounded-lg bg-[#070A0D]/15 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D] hover:bg-[#070A0D]/25"
-                    >
-                      Detay
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRequestBreakResume(pausedFault)}
+                    className="shrink-0 rounded-lg bg-[#070A0D] px-2.5 py-1 text-[11px] font-extrabold text-amber-300 hover:bg-zinc-900"
+                  >
+                    {canBypassQr ? 'Devam Et' : 'QR · Devam Et'}
+                  </button>
                 </div>
               </div>
             );
@@ -2650,13 +2633,11 @@ export default function App() {
                 : undefined;
 
         const verifiedDescription = isPauseBreak
-          ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri durdurulacak ve ekranda DURAKLATILDI yazacaktır.'
+          ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda yalnızca sizin çalışma süreniz durdurulacak, diğer ekip arkadaşlarınız kesintisiz devam edecektir.'
           : isResumeBreak
-            ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda sizin ve yardımcı operatörlerin süreleri aynı anda kaldığı yerden yeniden başlayacaktır.'
+            ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda yalnızca sizin çalışma süreniz kaldığı yerden yeniden başlayacaktır.'
             : isHelperExit
-              ? isFaultBreakPaused(target)
-                ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenecek ve kilidiniz açılacaktır.'
-                : 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenecek ve kilidiniz açılacaktır.'
+              ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenecek ve kilidiniz açılacaktır.'
               : isJoiningHelper
                 ? 'Makine QR kodu doğrulandı. Aşağıdaki butona bastığınızda bu arızaya yardımcı bakımcı olarak katılacaksınız; desteğiniz bittiğinde çıkış için 2. kez QR okutacaksınız.'
                 : undefined;

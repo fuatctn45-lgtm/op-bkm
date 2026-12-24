@@ -1802,6 +1802,23 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       }
     }
 
+    var pausedOpsByKey = {};
+    var pausedOpFields = fFields.pausedOperators && fFields.pausedOperators.mapValue && fFields.pausedOperators.mapValue.fields;
+    if (pausedOpFields && typeof pausedOpFields === 'object') {
+      var poKeys = Object.keys(pausedOpFields);
+      for (var poi = 0; poi < poKeys.length; poi++) {
+        var poRawKey = poKeys[poi];
+        var poNormKey = normTr(poRawKey);
+        var poMap = pausedOpFields[poRawKey] && pausedOpFields[poRawKey].mapValue && pausedOpFields[poRawKey].mapValue.fields;
+        if (poNormKey && poMap) {
+          pausedOpsByKey[poNormKey] = {
+            reason: readFsStr(poMap, ['reason']) || 'Çay Molası',
+            startMs: readFsTsMs_(poMap.startedAt)
+          };
+        }
+      }
+    }
+
     var parsedSegs = [];
     var fIntVals = fFields.interventions && fFields.interventions.arrayValue && fFields.interventions.arrayValue.values;
     if (Array.isArray(fIntVals)) {
@@ -1848,7 +1865,8 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
         var bStartMs = readFsTsMs_(bMap.startedAt);
         if (!bStartMs) continue;
         var bEndMs = readFsTsMs_(bMap.resumedAt);
-        var bIsLive = !bEndMs && fStNorm === 'DURAKLATILDI';
+        var bOpKey = normTr(readFsStr(bMap, ['operator']));
+        var bIsLive = !bEndMs && (bOpKey ? Boolean(pausedOpsByKey[bOpKey] || fStNorm === 'DURAKLATILDI') : (fStNorm === 'DURAKLATILDI'));
         var bRawMins = Math.max(0, Math.round(readFsNum_(bMap.minutes)));
         var bEffEndMs = bEndMs || (bIsLive ? endedShiftEndMs : (bRawMins > 0 ? (bStartMs + bRawMins * 60000) : bStartMs));
         if (bEffEndMs < flowLookbackMs || bStartMs > flowLookaheadMs) continue;
@@ -1861,32 +1879,36 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           : (bIsLive ? Math.max(1, Math.round((bEffEndMs - bStartMs) / 60000)) : bRawMins);
 
         var bTargets = {};
-        if (bPausedByKey) bTargets[bPausedByKey] = true;
-        if (bIsLive) {
-          if (fAssignedKey) bTargets[fAssignedKey] = true;
-          var fhKeysList = Object.keys(fHelperKeys);
-          for (var fhk = 0; fhk < fhKeysList.length; fhk++) bTargets[fhKeysList[fhk]] = true;
-        }
         var bHelperExitedMsByKey = {};
-        var bHelperExitFields = bMap.helperExitedAt && bMap.helperExitedAt.mapValue && bMap.helperExitedAt.mapValue.fields;
-        if (bHelperExitFields && typeof bHelperExitFields === 'object') {
-          var bHexKeys = Object.keys(bHelperExitFields);
-          for (var bhe = 0; bhe < bHexKeys.length; bhe++) {
-            var bHexRaw = bHexKeys[bhe];
-            var bHexNorm = normTr(bHexRaw);
-            var bHexMs = readFsTsMs_(bHelperExitFields[bHexRaw]);
-            if (bHexNorm && bHexMs) {
-              bHelperExitedMsByKey[bHexNorm] = bHexMs;
-              bTargets[bHexNorm] = true;
+        if (bOpKey) {
+          bTargets[bOpKey] = true;
+        } else {
+          if (bPausedByKey) bTargets[bPausedByKey] = true;
+          if (bIsLive) {
+            if (fAssignedKey) bTargets[fAssignedKey] = true;
+            var fhKeysList = Object.keys(fHelperKeys);
+            for (var fhk = 0; fhk < fhKeysList.length; fhk++) bTargets[fhKeysList[fhk]] = true;
+          }
+          var bHelperExitFields = bMap.helperExitedAt && bMap.helperExitedAt.mapValue && bMap.helperExitedAt.mapValue.fields;
+          if (bHelperExitFields && typeof bHelperExitFields === 'object') {
+            var bHexKeys = Object.keys(bHelperExitFields);
+            for (var bhe = 0; bhe < bHexKeys.length; bhe++) {
+              var bHexRaw = bHexKeys[bhe];
+              var bHexNorm = normTr(bHexRaw);
+              var bHexMs = readFsTsMs_(bHelperExitFields[bHexRaw]);
+              if (bHexNorm && bHexMs) {
+                bHelperExitedMsByKey[bHexNorm] = bHexMs;
+                bTargets[bHexNorm] = true;
+              }
             }
           }
-        }
-        for (var ps = 0; ps < parsedSegs.length; ps++) {
-          var pSeg = parsedSegs[ps];
-          if (pSeg.endMs && Math.abs(pSeg.endMs - bStartMs) <= 20000) {
-            bTargets[pSeg.opKey] = true;
-          } else if (bEndMs && pSeg.startMs && Math.abs(pSeg.startMs - bEndMs) <= 20000) {
-            bTargets[pSeg.opKey] = true;
+          for (var ps = 0; ps < parsedSegs.length; ps++) {
+            var pSeg = parsedSegs[ps];
+            if (pSeg.endMs && Math.abs(pSeg.endMs - bStartMs) <= 20000) {
+              bTargets[pSeg.opKey] = true;
+            } else if (bEndMs && pSeg.startMs && Math.abs(pSeg.startMs - bEndMs) <= 20000) {
+              bTargets[pSeg.opKey] = true;
+            }
           }
         }
 
@@ -1923,11 +1945,11 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       }
     }
 
-    // Currently active live MUDAHALEDE work (DURAKLATILDI = 0 dk work, handled by breakLogs above)
+    // Currently active live MUDAHALEDE work (paused operator = 0 dk work, handled by breakLogs above)
     // Skip jobs started within 15 min before shift end (early start for incoming shift)
     if (fStNorm === 'MUDAHALEDE') {
       var livePrimaryStartMs = readFsTsMs_(fFields.activeStartedAt) || readFsTsMs_(fFields.startedAt) || readFsTsMs_(fFields.createdAt);
-      if (fAssignedKey && livePrimaryStartMs && livePrimaryStartMs >= flowLookbackMs && livePrimaryStartMs < earlyGraceEndCutoffMs) {
+      if (fAssignedKey && !pausedOpsByKey[fAssignedKey] && livePrimaryStartMs && livePrimaryStartMs >= flowLookbackMs && livePrimaryStartMs < earlyGraceEndCutoffMs) {
         var lpWinStart = (livePrimaryStartMs >= earlyGraceStartMs && livePrimaryStartMs < endedShiftStartMs)
           ? livePrimaryStartMs
           : endedShiftStartMs;
@@ -1948,7 +1970,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       for (var lh = 0; lh < fHelperNames.length; lh++) {
         var lhName = fHelperNames[lh];
         var lhKey = normTr(lhName);
-        if (!lhKey) continue;
+        if (!lhKey || pausedOpsByKey[lhKey]) continue;
         var lhStartMs = 0;
         if (hjFields) {
           var hjKeys = Object.keys(hjFields);

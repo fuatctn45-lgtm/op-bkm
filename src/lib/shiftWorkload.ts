@@ -1,5 +1,9 @@
 import { formatTrDate, formatTrDateTime } from './googleSheets';
-import { sameOperatorName } from './maintenanceService';
+import {
+  getOperatorBreakInfo,
+  isOperatorBreakPausedOnFault,
+  sameOperatorName,
+} from './maintenanceService';
 import { buildOperatorShiftGantt, type GanttBarItem } from './operatorBreakdown';
 import { resolveOperatorScheduledStatus } from './shiftSchedule';
 import type {
@@ -286,7 +290,7 @@ function computeLiveFaultMinutes(
   // When paused for tea/meal break, pauseFaultForBreak already persisted all pre-break work
   // into fault.interventions (pendingPerformanceLog: true) and cleared activeStartedAt.
   // Break time itself is never work time, so live work minutes must be 0.
-  if (fault.status === 'Duraklatıldı') {
+  if (fault.status === 'Duraklatıldı' || isOperatorBreakPausedOnFault(fault, operatorName)) {
     return 0;
   }
 
@@ -364,13 +368,14 @@ export function buildShiftWorkloadReport(input: {
       const op = input.operators.find((o) => sameOperatorName(o.name, fault.assignedTo || ''));
       if (op) {
         const ot = overtimeByOpId.get(op.id) ?? null;
+        const opBreak = getOperatorBreakInfo(fault, op.name);
         activeJobByOpId.set(op.id, {
           operator: op,
           fault,
           role: 'Ana Operatör',
-          status: fault.status,
-          isOnBreak: fault.status === 'Duraklatıldı',
-          breakReason: fault.breakReason,
+          status: opBreak ? 'Duraklatıldı' : fault.status,
+          isOnBreak: Boolean(opBreak),
+          breakReason: opBreak?.reason ?? null,
           liveMinutes: computeLiveFaultMinutes(
             fault,
             op.name,
@@ -389,13 +394,14 @@ export function buildShiftWorkloadReport(input: {
       const op = input.operators.find((o) => sameOperatorName(o.name, helperName));
       if (op && !activeJobByOpId.has(op.id)) {
         const ot = overtimeByOpId.get(op.id) ?? null;
+        const opBreak = getOperatorBreakInfo(fault, op.name);
         activeJobByOpId.set(op.id, {
           operator: op,
           fault,
           role: 'Yardımcı',
-          status: fault.status,
-          isOnBreak: fault.status === 'Duraklatıldı',
-          breakReason: fault.breakReason,
+          status: opBreak ? 'Duraklatıldı' : fault.status,
+          isOnBreak: Boolean(opBreak),
+          breakReason: opBreak?.reason ?? null,
           liveMinutes: computeLiveFaultMinutes(
             fault,
             op.name,

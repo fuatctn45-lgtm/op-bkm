@@ -24,7 +24,7 @@ import {
   diffMinutes,
   formatShortOperatorName,
   getOperatorAccumulatedWorkMinutes,
-  isFaultBreakPaused,
+  getOperatorBreakInfo,
   resolveHelperJoinedAt,
   sameOperatorName,
   type PauseVariationKey,
@@ -138,14 +138,17 @@ export function ActiveJobView({
   const [showBreakPicker, setShowBreakPicker] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const isBreakPaused = isFaultBreakPaused(activeFault);
+  const myBreakInfo = activeFault
+    ? getOperatorBreakInfo(activeFault, currentOperator.name)
+    : null;
+  const isBreakPaused = Boolean(myBreakInfo);
 
   useEffect(() => {
     setNowMs(Date.now());
     const intervalMs = isBreakPaused ? 1000 : 15000;
     const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [isBreakPaused, activeFault?.id, activeFault?.status]);
+  }, [isBreakPaused, activeFault?.id, activeFault?.status, myBreakInfo?.startedAt]);
 
   if (!activeFault) {
     return (
@@ -184,7 +187,31 @@ export function ActiveJobView({
   const priorWorkedMins = getOperatorAccumulatedWorkMinutes(activeFault, currentOperator.name);
   const currentSessionMins = isBreakPaused ? 0 : diffMinutes(startRef, new Date(nowMs));
   const totalWorkedMins = priorWorkedMins + currentSessionMins;
-  const breakClockText = formatElapsedClock(activeFault.breakPausedAt, nowMs);
+  const myBreakStartDate = myBreakInfo
+    ? new Date(myBreakInfo.startedAt)
+    : activeFault.breakPausedAt;
+  const myBreakReason = myBreakInfo?.reason || activeFault.breakReason || 'MOLA';
+  const breakClockText = formatElapsedClock(myBreakStartDate, nowMs);
+
+  const renderOpBreakTag = (opName: string | null) => {
+    if (!opName) return null;
+    const info = getOperatorBreakInfo(activeFault, opName);
+    if (info) {
+      const label = info.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'Yemekte'
+        : 'Çayda';
+      return (
+        <span className="ml-1 inline-flex items-center rounded bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+          {label}
+        </span>
+      );
+    }
+    return (
+      <span className="ml-1 inline-flex items-center rounded bg-emerald-400/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+        Çalışıyor
+      </span>
+    );
+  };
 
   const handleConfirmVariation = async () => {
     if (!pendingVariation) return;
@@ -291,28 +318,34 @@ export function ActiveJobView({
           </div>
         )}
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 pt-3 text-xs text-zinc-300">
-          <span>
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-white/10 pt-3 text-xs text-zinc-300">
+          <span className="inline-flex flex-wrap items-center">
             Ana Op.:{' '}
-            <strong className="text-white">
+            <strong className="ml-1 text-white">
               {formatShortOperatorName(activeFault.assignedTo) || '-'}
             </strong>
+            {renderOpBreakTag(activeFault.assignedTo)}
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex flex-wrap items-center gap-1">
             <Users className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-            <span>
-              Yardımcılar:{' '}
-              <strong className="text-white">
-                {activeFault.helpers.length > 0
-                  ? activeFault.helpers.map(formatShortOperatorName).join(', ')
-                  : 'Yok'}
-              </strong>
-            </span>
+            <span>Yardımcılar:</span>
+            {activeFault.helpers.length > 0 ? (
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                {activeFault.helpers.map((h) => (
+                  <span key={h} className="inline-flex items-center">
+                    <strong className="text-white">{formatShortOperatorName(h)}</strong>
+                    {renderOpBreakTag(h)}
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <strong className="text-white">Yok</strong>
+            )}
           </span>
         </div>
       </section>
 
-      {/* CASE 1: BREAK PAUSED STATE ("DURAKLATILDI") */}
+      {/* CASE 1: PERSONAL BREAK PAUSED STATE ("DURAKLATILDI") */}
       {isBreakPaused ? (
         <section className="rounded-2xl border-2 border-amber-400/70 bg-gradient-to-b from-amber-950/60 to-[#14110B] p-5 text-center space-y-4 shadow-[0_0_32px_rgba(251,191,36,0.16)]">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/50 bg-amber-400/15 text-amber-300">
@@ -321,15 +354,13 @@ export function ActiveJobView({
 
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1 font-mono text-xs font-black uppercase tracking-[0.14em] text-[#070A0D]">
-              <span>{activeFault.breakReason || 'MOLA'}</span>
+              <span>{myBreakReason}</span>
             </div>
             <h3 className="text-2xl sm:text-3xl font-black tracking-wide text-amber-300">
               DURAKLATILDI
             </h3>
             <p className="text-xs leading-relaxed text-amber-100/85">
-              {isPrimary
-                ? 'Çay / yemek molası nedeniyle çalışma süreniz ve tüm yardımcı operatörlerin süreleri durduruldu. Dönüşte makine QR kodunu okutarak kaldığınız yerden devam edin.'
-                : `Ana bakımcı (${formatShortOperatorName(activeFault.assignedTo) || 'Ana Bakımcı'}) arızayı molada duraklattı. Mola öncesi süreniz kaydedildi; isterseniz bekleyebilir ya da aşağıdan yardımcılıktan çıkabilirsiniz.`}
+              Çay / yemek molası nedeniyle yalnızca sizin çalışma süreniz durduruldu; arızada çalışan diğer ekip arkadaşları kesintisiz devam eder. Dönüşte makine QR kodunu okutarak kaldığınız yerden devam edin.
             </p>
           </div>
 
@@ -337,7 +368,7 @@ export function ActiveJobView({
           <div className="grid grid-cols-2 gap-2.5 text-left">
             <div className="rounded-xl border border-amber-400/30 bg-black/35 px-3 py-2.5">
               <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300/85">
-                Mola Süresi
+                Mola Süreniz
               </div>
               <div className="mt-0.5 font-mono text-lg font-black tabular-nums text-amber-300">
                 {breakClockText}
@@ -357,53 +388,42 @@ export function ActiveJobView({
           <div className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-black/35 px-3 py-2.5 text-left text-[11px] text-amber-100/85">
             <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
             <div>
-              {isPrimary ? (
-                <>
-                  <strong className="text-amber-200">Duraklatma Kilidi Aktif:</strong> Mola süresince başka bir arızaya müdahale edilemez.
-                  {activeFault.helpers.length > 0 && (
-                    <span>
-                      {' '}
-                      Yardımcı operatörler ({activeFault.helpers.map(formatShortOperatorName).join(', ')}) da sizinle birlikte duraklatıldı.
-                    </span>
-                  )}
-                </>
-              ) : (
-                <>
-                  <strong className="text-amber-200">Yardımcı Durumu:</strong> Bu arıza mola boyunca duraklatıldı. Başka bir işe geçmek veya arızadan ayrılmak için yardımcılıktan çıkış yapabilirsiniz; mola öncesi süreniz korunur.
-                </>
+              <strong className="text-amber-200">Bireysel Mola Kilidi Aktif:</strong> Mola süresince başka bir arızaya müdahale edilemez; yalnızca sizin süreniz durduruldu.
+              {isHelper && (
+                <span>
+                  {' '}
+                  İsterseniz aşağıdan moladan dönüp devam edebilir veya yardımcılıktan çıkış yapabilirsiniz; mola öncesi süreniz korunur.
+                </span>
               )}
             </div>
           </div>
 
-          {isPrimary ? (
-            <button
-              type="button"
-              onClick={() => onRequestBreakResume(activeFault)}
-              className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 text-base font-extrabold text-[#070A0D] transition-colors hover:bg-emerald-300 active:scale-[0.99]"
-            >
-              {canBypassQr ? (
-                <>
-                  <Play className="h-5 w-5" aria-hidden="true" />
-                  <span>Moladan Dön · Bakıma Devam Et (QR’sız)</span>
-                </>
-              ) : (
-                <>
-                  <QrCode className="h-5 w-5" aria-hidden="true" />
-                  <span>QR Okut & Bakıma Devam Et</span>
-                </>
-              )}
-            </button>
-          ) : (
-            <div className="space-y-2.5">
-              <div className="rounded-xl border border-white/10 bg-black/30 px-4 py-2.5 text-xs font-medium text-zinc-300">
-                Beklerseniz ana bakımcı QR okuttuğunda süreniz otomatik devam eder.
-              </div>
+          <button
+            type="button"
+            onClick={() => onRequestBreakResume(activeFault)}
+            className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 px-4 text-base font-extrabold text-[#070A0D] transition-colors hover:bg-emerald-300 active:scale-[0.99]"
+          >
+            {canBypassQr ? (
+              <>
+                <Play className="h-5 w-5" aria-hidden="true" />
+                <span>Moladan Dön · Bakıma Devam Et (QR’sız)</span>
+              </>
+            ) : (
+              <>
+                <QrCode className="h-5 w-5" aria-hidden="true" />
+                <span>Mola Bitti · QR ile Devam Et</span>
+              </>
+            )}
+          </button>
+
+          {isHelper && (
+            <div className="pt-0.5">
               {canBypassQr || isSecondQrUnlocked ? (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleHelperExit()}
-                  className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-extrabold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 active:scale-[0.99] disabled:opacity-50"
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/50 bg-[#22D3EE]/15 px-4 text-sm font-extrabold text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-[0.99] disabled:opacity-50"
                 >
                   <LogOut className="h-4 w-4" aria-hidden="true" />
                   <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık'}</span>
@@ -412,7 +432,7 @@ export function ActiveJobView({
                 <button
                   type="button"
                   onClick={() => onRequestSecondQr(activeFault)}
-                  className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-extrabold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 active:scale-[0.99]"
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/50 bg-[#22D3EE]/15 px-4 text-sm font-extrabold text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-[0.99]"
                 >
                   <QrCode className="h-5 w-5" aria-hidden="true" />
                   <span>2. QR Okut · Yardımcılıktan Çık</span>
@@ -446,7 +466,7 @@ export function ActiveJobView({
             </h3>
             <p className="mt-1.5 text-xs leading-relaxed text-emerald-100/80">
               {isHelper
-                ? 'Desteğiniz bittiğinde makine üzerindeki QR kodunu tekrar okutarak yardımcılıktan çıkış yapabilirsiniz.'
+                ? 'Desteğiniz bittiğinde 2. QR okutarak yardımcılıktan çıkış yapabilir; çay veya yemek molası için aşağıdaki mola butonunu kullanabilirsiniz.'
                 : 'Arızayı kapatmak, devretmek, parça/dış servis beklemeye almak için 2. QR okutun; çay veya yemek molası için aşağıdaki mola butonunu kullanın.'}
             </p>
           </div>
@@ -461,16 +481,14 @@ export function ActiveJobView({
             </span>
           </button>
 
-          {isPrimary && (
-            <button
-              type="button"
-              onClick={() => setShowBreakPicker(true)}
-              className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-500/20 px-4 text-sm font-extrabold text-amber-200 transition-colors hover:bg-amber-500/30 active:scale-[0.99]"
-            >
-              <Coffee className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-              <span>Çay / Yemek Molası · Duraklat (QR)</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowBreakPicker(true)}
+            className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-500/20 px-4 text-sm font-extrabold text-amber-200 transition-colors hover:bg-amber-500/30 active:scale-[0.99]"
+          >
+            <Coffee className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>Çay / Yemek Molası · Duraklat (QR)</span>
+          </button>
 
           <button
             type="button"
@@ -481,19 +499,30 @@ export function ActiveJobView({
           </button>
         </section>
       ) : !isPrimary ? (
-        <section className="rounded-xl border border-white/10 bg-[#14171A] p-5">
-          <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
-          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-            Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilirsiniz. Çıkış yaptığınızda çalışma süreniz performans kayıtlarına anlık olarak işlenir ve yalnızca sizin kilidiniz açılır. (Ana operatör arızayı kapatırsa siz de otomatik kapatılırsınız.)
-          </p>
+        <section className="rounded-xl border border-white/10 bg-[#14171A] p-5 space-y-3">
+          <div>
+            <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+              Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilir veya çay/yemek molasına çıkabilirsiniz. Molaya çıktığınızda yalnızca sizin süreniz durur, ekip arkadaşlarınız kesintisiz devam eder.
+            </p>
+          </div>
           <button
             type="button"
             disabled={busy}
             onClick={() => void handleHelperExit()}
-            className="mt-4 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-50"
+            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-50"
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
             <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık & Süremi Kaydet'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowBreakPicker(true)}
+            className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-500/20 px-4 text-sm font-extrabold text-amber-200 transition-colors hover:bg-amber-500/30 active:scale-[0.99] disabled:opacity-50"
+          >
+            <Coffee className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>Çay / Yemek Molası · Duraklat</span>
           </button>
         </section>
       ) : (
@@ -598,11 +627,11 @@ export function ActiveJobView({
             <div className="flex items-center gap-2 text-amber-300">
               <PauseCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
               <h3 id="break-picker-title" className="text-lg font-extrabold text-white">
-                Molada Arızayı Duraklat
+                Molaya Çık · Süremi Duraklat
               </h3>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
-              Mola türünü seçin. Sizin{activeFault.helpers.length > 0 ? ` ve ${activeFault.helpers.length} yardımcı operatörün (${activeFault.helpers.map(formatShortOperatorName).join(', ')})` : ''} çalışma süresi aynı anda durdurulacak, ekranda <strong className="text-amber-300">DURAKLATILDI</strong> yazacak ve mola boyunca başka işe bakılamayacaktır.
+              Mola türünü seçin. Yalnızca sizin çalışma süreniz durdurulacak; arızadaki diğer ekip arkadaşları kesintisiz çalışmaya devam edecektir. Ekranda <strong className="text-amber-300">DURAKLATILDI</strong> yazacak ve mola boyunca başka işe bakılamayacaktır.
             </p>
             {!canBypassQr && (
               <p className="mt-1.5 text-[11px] font-semibold text-amber-300/90">

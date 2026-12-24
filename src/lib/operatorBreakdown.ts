@@ -1,5 +1,6 @@
 import {
   diffMinutes,
+  isOperatorBreakPausedOnFault,
   normalizeOperatorName,
   resolveHelperJoinedAt,
   sameOperatorName,
@@ -128,7 +129,13 @@ function isBreakAttributedToOperator(
   pausedBy: string,
   operatorName: string,
   helperExitedAt?: Record<string, string>,
+  breakOperator?: string,
 ): boolean {
+  // Per-operator independent break: attribute ONLY to that exact operator
+  if (breakOperator && breakOperator.trim()) {
+    return sameOperatorName(breakOperator, operatorName);
+  }
+
   if (sameOperatorName(pausedBy, operatorName)) return true;
   if (resolveHelperBreakExitedAt(helperExitedAt, operatorName)) return true;
 
@@ -261,17 +268,26 @@ export function buildOperatorBreakSummaryMap(params: {
     for (const h of fault.helpers) addCandidate(h);
     for (const seg of fault.interventions) addCandidate(seg.operator);
     for (const b of fault.breakLogs) {
+      addCandidate(b.operator);
       addCandidate(b.pausedBy);
       if (b.helperExitedAt) {
         for (const k of Object.keys(b.helperExitedAt)) addCandidate(k);
       }
+    }
+    if (fault.pausedOperators) {
+      for (const k of Object.keys(fault.pausedOperators)) addCandidate(k);
     }
 
     for (const b of fault.breakLogs) {
       const bStart = parseIsoOrNull(b.startedAt);
       if (!bStart) continue;
       const bEnd = parseIsoOrNull(b.resumedAt);
-      const isLive = !bEnd && fault.status === 'Duraklatıldı';
+      const isPerOpBreak = Boolean(b.operator && b.operator.trim());
+      const isLive = !bEnd
+        ? isPerOpBreak
+          ? isOperatorBreakPausedOnFault(fault, b.operator!)
+          : fault.status === 'Duraklatıldı'
+        : false;
       const upperBoundMs = bEnd ? bEnd.getTime() : now.getTime();
       const defaultMins =
         bEnd
@@ -293,6 +309,7 @@ export function buildOperatorBreakSummaryMap(params: {
             b.pausedBy,
             opName,
             b.helperExitedAt,
+            b.operator,
           )
         ) {
           const helperExit = resolveHelperBreakExitedAt(b.helperExitedAt, opName);
@@ -675,7 +692,11 @@ export function buildOperatorDailyBreakdown(params: {
     });
 
     // 1b. Currently active LIVE work session on this open fault (aligned with shiftWorkload.ts)
-    if (fault.status === 'Müdahalede' && dayFilter !== 'yesterday') {
+    if (
+      fault.status === 'Müdahalede' &&
+      dayFilter !== 'yesterday' &&
+      !isOperatorBreakPausedOnFault(fault, operatorName)
+    ) {
       const primarySince = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
       if (sameOperatorName(fault.assignedTo, operatorName) && primarySince) {
         const mins = diffMinutes(primarySince, now);
@@ -725,7 +746,12 @@ export function buildOperatorDailyBreakdown(params: {
       const bStart = parseIsoOrNull(b.startedAt);
       if (!bStart) return;
       const rawEnd = parseIsoOrNull(b.resumedAt);
-      const rawIsLive = !rawEnd && fault.status === 'Duraklatıldı';
+      const isPerOpBreak = Boolean(b.operator && b.operator.trim());
+      const rawIsLive = !rawEnd
+        ? isPerOpBreak
+          ? isOperatorBreakPausedOnFault(fault, b.operator!)
+          : fault.status === 'Duraklatıldı'
+        : false;
 
       if (
         !isBreakAttributedToOperator(
@@ -735,6 +761,7 @@ export function buildOperatorDailyBreakdown(params: {
           b.pausedBy,
           operatorName,
           b.helperExitedAt,
+          b.operator,
         )
       ) {
         return;

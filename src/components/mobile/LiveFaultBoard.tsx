@@ -23,10 +23,12 @@ import {
   findOperatorActiveFault,
   formatShortOperatorName,
   getJobTypeSortRank,
+  getOperatorBreakInfo,
   isFaultBreakPaused,
   isFaultFromToday,
   isFaultInTodayList,
   isJobTypeVisibleForDiscipline,
+  isOperatorBreakPausedOnFault,
   isOwnDisciplineJobType,
   sameOperatorName,
 } from '../../lib/maintenanceService';
@@ -195,6 +197,13 @@ export function LiveFaultBoard({
     }
   };
 
+  const getShortBreakTag = (f: FaultRecord, name: string | null): string => {
+    if (!name) return '';
+    const info = getOperatorBreakInfo(f, name);
+    if (!info) return '';
+    return info.reason.toLocaleUpperCase('tr-TR').includes('YEMEK') ? ' (Yemekte)' : ' (Çayda)';
+  };
+
   const renderFaultRow = (fault: FaultRecord) => {
     const isUnderIntervention = fault.status === 'Müdahalede';
     const isBreakPaused = isFaultBreakPaused(fault);
@@ -218,6 +227,10 @@ export function LiveFaultBoard({
     const isMyPrimary = sameOperatorName(fault.assignedTo, currentOperator.name);
     const isMyHelper = fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
     const isMyActiveJob = (isUnderIntervention || isBreakPaused) && (isMyPrimary || isMyHelper);
+    const myBreakInfo = isMyActiveJob
+      ? getOperatorBreakInfo(fault, currentOperator.name)
+      : null;
+    const isMeBreakPaused = Boolean(myBreakInfo);
     const otherLockedFault = !isMyActiveJob
       ? findOperatorActiveFault(faults, currentOperator, fault.id)
       : null;
@@ -231,7 +244,7 @@ export function LiveFaultBoard({
 
     const isOverdueInToday = filterMode === 'today' && !isFaultFromToday(fault.createdAt);
 
-    const cardSurfaceClass = isBreakPaused
+    const cardSurfaceClass = isMeBreakPaused || isBreakPaused
       ? 'border-2 bg-gradient-to-br from-[#231807] via-[#1A1308] to-[#130E06] paused-fault-neon'
       : isUnderIntervention
         ? 'border-2 bg-gradient-to-br from-[#08221A] via-[#091A16] to-[#071310] active-fault-neon'
@@ -239,7 +252,7 @@ export function LiveFaultBoard({
 
     const handleDirectAction = (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
-      if (isMyActiveJob && isBreakPaused && isMyPrimary) {
+      if (isMyActiveJob && isMeBreakPaused) {
         onRequestBreakResume(fault);
         return;
       }
@@ -284,13 +297,21 @@ export function LiveFaultBoard({
         {/* Line 2: Status label + duration */}
         <div className="flex flex-wrap items-center gap-1.5">
           {isUnderIntervention ? (
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-500/18 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
-              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+            <>
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/45 bg-emerald-500/18 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                </span>
+                <span>AKTİF ({formatTrDuration(durationMins)})</span>
               </span>
-              <span>AKTİF ({formatTrDuration(durationMins)})</span>
-            </span>
+              {isMeBreakPaused && myBreakInfo && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+                  <span>MOLADASINIZ ({myBreakInfo.reason})</span>
+                </span>
+              )}
+            </>
           ) : isBreakPaused ? (
             <>
               <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/45 bg-amber-500/18 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
@@ -403,6 +424,7 @@ export function LiveFaultBoard({
                   </span>
                   <span className="truncate font-bold text-white">
                     {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                    {getShortBreakTag(fault, fault.assignedTo)}
                   </span>
                 </div>
                 {fault.helpers.length > 0 && (
@@ -412,7 +434,9 @@ export function LiveFaultBoard({
                       Yardımcı Bakımcı:
                     </span>
                     <span className="truncate font-bold text-cyan-100">
-                      {fault.helpers.map(formatShortOperatorName).join(', ')}
+                      {fault.helpers
+                        .map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`)
+                        .join(', ')}
                     </span>
                   </div>
                 )}
@@ -441,7 +465,7 @@ export function LiveFaultBoard({
             type="button"
             onClick={handleDirectAction}
             className={`ml-auto inline-flex min-h-[30px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap shadow-sm transition-transform active:scale-[0.97] ${
-              isBreakPaused
+              isMeBreakPaused || isBreakPaused
                 ? 'bg-amber-400 text-[#070A0D] hover:bg-amber-300'
                 : isUnderIntervention
                   ? 'bg-emerald-400 text-[#070A0D] hover:bg-emerald-300'
@@ -450,7 +474,7 @@ export function LiveFaultBoard({
                     : theme.primaryButtonClass
             }`}
           >
-            {isMyActiveJob && isBreakPaused && isMyPrimary ? (
+            {isMyActiveJob && isMeBreakPaused ? (
               canBypassQr ? (
                 <>
                   <Play className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -850,6 +874,10 @@ export function LiveFaultBoard({
         const isMyHelper = fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
         const isMyActiveJob =
           (isUnderIntervention || isBreakPaused) && (isMyPrimary || isMyHelper);
+        const myBreakInfo = isMyActiveJob
+          ? getOperatorBreakInfo(fault, currentOperator.name)
+          : null;
+        const isMeBreakPaused = Boolean(myBreakInfo);
         const otherLockedFault = !isMyActiveJob
           ? findOperatorActiveFault(faults, currentOperator, fault.id)
           : null;
@@ -961,22 +989,29 @@ export function LiveFaultBoard({
                     <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs font-bold text-amber-300">
                       <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
-                        DURAKLATILDI · {fault.breakReason || 'Mola'} ·{' '}
+                        DURAKLATILDI · {myBreakInfo?.reason || fault.breakReason || 'Mola'} ·{' '}
                         {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                        {getShortBreakTag(fault, fault.assignedTo)}
                         {fault.helpers.length > 0
-                          ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+                          ? ` (+${fault.helpers.map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`).join(', ')})`
                           : ''}
                       </span>
                     </div>
                   ) : isUnderIntervention ? (
-                    <div className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-300">
+                    <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-emerald-300">
                       <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
                         {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                        {getShortBreakTag(fault, fault.assignedTo)}
                         {fault.helpers.length > 0
-                          ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})`
+                          ? ` (+${fault.helpers.map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`).join(', ')})`
                           : ''}
                       </span>
+                      {isMeBreakPaused && myBreakInfo && (
+                        <span className="rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black text-[#070A0D]">
+                          MOLADASINIZ · {myBreakInfo.reason}
+                        </span>
+                      )}
                     </div>
                   ) : (
                     fault.status !== 'Açık' && (
@@ -1075,50 +1110,27 @@ export function LiveFaultBoard({
 
                 {/* Primary Action Buttons */}
                 <div className="flex items-center gap-2 pt-1">
-                  {isMyActiveJob && isBreakPaused ? (
-                    isMyPrimary ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFaultId(null);
-                          onRequestBreakResume(fault);
-                        }}
-                        className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
-                      >
-                        {canBypassQr ? (
-                          <>
-                            <Play className="h-4 w-4" aria-hidden="true" />
-                            <span>DURAKLATILDI · Devam Et</span>
-                          </>
-                        ) : (
-                          <>
-                            <QrCode className="h-4 w-4" aria-hidden="true" />
-                            <span>QR Okut & Devam Et</span>
-                          </>
-                        )}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFaultId(null);
-                          onOpenActiveFault(fault);
-                        }}
-                        className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400/90 px-3 text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
-                      >
-                        {!canBypassQr && secondQrUnlockedFaultId !== fault.id ? (
-                          <>
-                            <QrCode className="h-4 w-4" aria-hidden="true" />
-                            <span>DURAKLATILDI · 2. QR ile Çık</span>
-                          </>
-                        ) : (
-                          <>
-                            <PauseCircle className="h-4 w-4" aria-hidden="true" />
-                            <span>DURAKLATILDI · Detay / Çıkış</span>
-                          </>
-                        )}
-                      </button>
-                    )
+                  {isMyActiveJob && isMeBreakPaused ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFaultId(null);
+                        onRequestBreakResume(fault);
+                      }}
+                      className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
+                    >
+                      {canBypassQr ? (
+                        <>
+                          <Play className="h-4 w-4" aria-hidden="true" />
+                          <span>DURAKLATILDI · Devam Et</span>
+                        </>
+                      ) : (
+                        <>
+                          <QrCode className="h-4 w-4" aria-hidden="true" />
+                          <span>QR Okut & Devam Et</span>
+                        </>
+                      )}
+                    </button>
                   ) : isMyActiveJob ? (
                     <button
                       type="button"
@@ -1170,7 +1182,8 @@ export function LiveFaultBoard({
                         <>
                           <Lock className="h-4 w-4" aria-hidden="true" />
                           <span>
-                            {otherLockedFault?.status === 'Duraklatıldı'
+                            {otherLockedFault &&
+                            isOperatorBreakPausedOnFault(otherLockedFault, currentOperator.name)
                               ? 'Duraklatılmış İşiniz Var'
                               : 'Başka İşte Kilitlisiniz'}
                           </span>
