@@ -27,6 +27,9 @@ export interface PlantShiftInfo {
   isWithinTwoMinWarningWindow: boolean;
 }
 
+export const EARLY_SHIFT_GRACE_MINUTES = 15;
+const EARLY_SHIFT_GRACE_MS = EARLY_SHIFT_GRACE_MINUTES * 60 * 1000;
+
 export const DEFAULT_SHIFT_WORKLOAD_SHEET_NAME = 'bakım op iş yükü';
 
 export const DEFAULT_SHIFT_WORKLOAD_CONFIG: ShiftWorkloadConfig = {
@@ -113,6 +116,18 @@ export function getShiftIdForDate(date: Date): PlantShiftId {
   if (h < 8) return 'v1';
   if (h < 16) return 'v2';
   return 'v3';
+}
+
+function getNextShiftId(id: PlantShiftId): PlantShiftId {
+  if (id === 'v1') return 'v2';
+  if (id === 'v2') return 'v3';
+  return 'v1';
+}
+
+function getPrevShiftId(id: PlantShiftId): PlantShiftId {
+  if (id === 'v1') return 'v3';
+  if (id === 'v2') return 'v1';
+  return 'v2';
 }
 
 export function getShiftMetaById(id: PlantShiftId): {
@@ -246,6 +261,20 @@ function overlapMinutes(
   return Math.max(0, Math.round((end - start) / 60000));
 }
 
+function getActiveFaultStartMs(
+  fault: FaultRecord,
+  operatorName: string,
+  role: 'Ana Operatör' | 'Yardımcı',
+): number | null {
+  if (role === 'Ana Operatör') {
+    return fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null;
+  }
+  const joinedIso = Object.entries(fault.helperJoinedAt).find(([k]) =>
+    sameOperatorName(k, operatorName),
+  )?.[1];
+  return parseIsoMs(joinedIso) ?? fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null;
+}
+
 function computeLiveFaultMinutes(
   fault: FaultRecord,
   operatorName: string,
@@ -261,15 +290,7 @@ function computeLiveFaultMinutes(
     return 0;
   }
 
-  let startMs: number | null = null;
-  if (role === 'Ana Operatör') {
-    startMs = fault.activeStartedAt?.getTime() ?? fault.startedAt?.getTime() ?? null;
-  } else {
-    const joinedIso = Object.entries(fault.helperJoinedAt).find(([k]) =>
-      sameOperatorName(k, operatorName),
-    )?.[1];
-    startMs = parseIsoMs(joinedIso) ?? fault.activeStartedAt?.getTime() ?? null;
-  }
+  const startMs = getActiveFaultStartMs(fault, operatorName, role);
 
   if (!startMs) return 0;
 
@@ -279,7 +300,14 @@ function computeLiveFaultMinutes(
     return 0;
   }
 
-  const clampedStart = Math.max(startMs, windowStartMs);
+  // If operator started up to 15 min early before this shift began (e.g. 07:55 for 08:00 shift),
+  // credit the early-start minutes to this new shift rather than clipping them to 08:00.
+  const effectiveWinStartMs =
+    startMs >= windowStartMs - EARLY_SHIFT_GRACE_MS && startMs < windowStartMs
+      ? startMs
+      : windowStartMs;
+
+  const clampedStart = Math.max(startMs, effectiveWinStartMs);
   const clampedEnd = Math.min(nowMs, windowEndMs);
   if (clampedEnd <= clampedStart) return 0;
   return Math.max(1, Math.round((clampedEnd - clampedStart) / 60000));
@@ -386,6 +414,12 @@ export function buildShiftWorkloadReport(input: {
   // Lookback window (18h prior to shift.start) to auto-detect multi-shift overtime
   // e.g. Engin worked 2. Vardiya (08:00-16:00) and was called from home at 02:30 (1. Vardiya) or stayed in 3. Vardiya
   const multiShiftLookbackStartMs = shiftStartMs - 18 * 60 * 60 * 1000;
+  const nextShiftId = getNextShiftId(shift.id);
+  const prevShiftId = getPrevShiftId(shift.id);
+  const nextShiftStartDate = new Date(shiftEndMs);
+  const prevShiftStartDate = new Date(shiftStartMs - 8 * 60 * 60 * 1000);
+  const shiftEarlyGraceStartMs = shiftStartMs - EARLY_SHIFT_GRACE_MS;
+  const shiftEarlyGraceEndCutoffMs = shiftEndMs - EARLY_SHIFT_GRACE_MS;
 
   const rows: OperatorShiftSummaryRow[] = input.operators.map((op) => {
     const overtimeEntry = overtimeByOpId.get(op.id) ?? null;
@@ -395,6 +429,63 @@ export function buildShiftWorkloadReport(input: {
       isCurrentShift && overtimeEntry && parseIsoMs(overtimeEntry.baseResetAt) !== null
         ? Math.min(defaultWindowStartMs, parseIsoMs(overtimeEntry.baseResetAt) as number)
         : defaultWindowStartMs;
+
+    const scheduledMatch = resolveOperatorScheduledStatus(
+      input.scheduleConfig,
+      op.id,
+      shift.start,
+      shift.id,
+    );
+    const nextScheduledMatch = resolveOperatorScheduledStatus(
+      input.scheduleConfig,
+      op.id,
+      nextShiftStartDate,
+      nextShiftId,
+    );
+    const prevScheduledMatch = resolveOperatorScheduledStatus(
+      input.scheduleConfig,
+      op.id,
+      prevShiftStartDate,
+      prevShiftId,
+    );
+
+    const isPlannedForThisShift =
+      scheduledMatch.status === 'planned_shift' || scheduledMatch.status === 'planned_overtime';
+    const isPlannedForNextShift =
+      nextScheduledMatch.status === 'planned_shift' ||
+      nextScheduledMatch.status === 'planned_overtime';
+    const isPlannedForPrevShift =
+      prevScheduledMatch.status === 'planned_shift' ||
+      prevScheduledMatch.status === 'planned_overtime';
+
+    // True when a segment started within 15 min of THIS shift's end (e.g. 07:55 for 00-08 shift)
+    // and either crosses into the next shift (or is still live) OR the operator is scheduled for the next shift.
+    const isEarlyStartBelongingToNextShift = (
+      segStartMs: number,
+      segEndMs: number,
+      isLive = false,
+    ): boolean => {
+      if (segStartMs < shiftEarlyGraceEndCutoffMs || segStartMs >= shiftEndMs) {
+        return false;
+      }
+      if (isLive && (nowMs >= shiftEndMs || (isPlannedForNextShift && !isPlannedForThisShift))) {
+        return true;
+      }
+      if (segEndMs >= shiftEndMs) return true;
+      if (isPlannedForNextShift && !isPlannedForThisShift) return true;
+      return false;
+    };
+
+    // True when a segment started within 15 min BEFORE this shift began (e.g. 07:55 for 08-16 shift)
+    // and either crosses into this shift OR finished early while operator is scheduled for this shift (not prev).
+    const isEarlyStartBelongingToThisShift = (segStartMs: number, segEndMs: number): boolean => {
+      if (segStartMs < shiftEarlyGraceStartMs || segStartMs >= shiftStartMs) {
+        return false;
+      }
+      if (segEndMs >= shiftStartMs) return true;
+      if (isPlannedForThisShift && !isPlannedForPrevShift) return true;
+      return false;
+    };
 
     let completedMinutes = 0;
     let closedJobsCount = 0;
@@ -412,20 +503,37 @@ export function buildShiftWorkloadReport(input: {
       if (!logDate || logMs <= 0) continue;
 
       const rawMins = Math.max(0, Math.round(log.minutes || 0));
+      const segStartMs = logMs - rawMins * 60000;
 
-      // Multi-shift overtime check: worked a DIFFERENT shift ID within previous 18 hours
+      // Multi-shift overtime check: worked a DIFFERENT shift ID within previous 18 hours.
+      // Ignore early-start grace records inside the last 15 min right before this shift started.
       if (logMs >= multiShiftLookbackStartMs && logMs < shiftStartMs) {
-        const prevShiftId = getShiftIdForDate(logDate);
-        if (prevShiftId !== shift.id && rawMins > 0) {
-          workedOtherShiftRecently = true;
+        const isInEarlyGraceOfThisShift = segStartMs >= shiftEarlyGraceStartMs;
+        if (!isInEarlyGraceOfThisShift) {
+          const prevLogShiftId = getShiftIdForDate(logDate);
+          if (prevLogShiftId !== shift.id && rawMins > 0) {
+            workedOtherShiftRecently = true;
+          }
         }
       }
 
+      // Do not credit an incoming next-shift operator's 15-min early start to the ending shift
+      if (isEarlyStartBelongingToNextShift(segStartMs, logMs, false)) {
+        continue;
+      }
+
+      const belongsEarlyToThisShift = isEarlyStartBelongingToThisShift(segStartMs, logMs);
+      const effectiveSegWinStartMs = belongsEarlyToThisShift
+        ? Math.min(opWindowStartMs, Math.max(segStartMs, shiftEarlyGraceStartMs))
+        : opWindowStartMs;
+
       // Compute overlap with target shift window so cross-shift work (e.g. 15:00-16:30)
-      // credits prior-shift minutes without losing them, while closure/movement counts stay in the ending shift.
-      const segStartMs = logMs - rawMins * 60000;
-      const mins = rawMins > 0 ? overlapMinutes(segStartMs, logMs, opWindowStartMs, shiftEndMs) : 0;
-      const endedInWindow = logMs >= opWindowStartMs && logMs < shiftEndMs;
+      // credits prior-shift minutes without losing them, while 15-min early starts stay intact in the new shift.
+      const mins =
+        rawMins > 0 ? overlapMinutes(segStartMs, logMs, effectiveSegWinStartMs, shiftEndMs) : 0;
+      const endedInWindow =
+        (logMs >= opWindowStartMs && logMs < shiftEndMs) ||
+        (belongsEarlyToThisShift && logMs < shiftStartMs);
       if (!endedInWindow && mins <= 0) continue;
 
       completedMinutes += mins;
@@ -450,17 +558,34 @@ export function buildShiftWorkloadReport(input: {
         if (endMs <= 0) continue;
 
         const rawMins = Math.max(0, Math.round(entry.minutes || 0));
+        const startMs = parseIsoMs(entry.startedAt) ?? endMs - rawMins * 60000;
 
         if (endMs >= multiShiftLookbackStartMs && endMs < shiftStartMs) {
-          const prevShiftId = getShiftIdForDate(new Date(endMs));
-          if (prevShiftId !== shift.id && rawMins > 0) {
-            workedOtherShiftRecently = true;
+          const isInEarlyGraceOfThisShift = startMs >= shiftEarlyGraceStartMs;
+          if (!isInEarlyGraceOfThisShift) {
+            const prevSegShiftId = getShiftIdForDate(new Date(endMs));
+            if (prevSegShiftId !== shift.id && rawMins > 0) {
+              workedOtherShiftRecently = true;
+            }
           }
         }
 
-        const startMs = parseIsoMs(entry.startedAt) ?? endMs - rawMins * 60000;
-        const mins = rawMins > 0 ? overlapMinutes(startMs, endMs, opWindowStartMs, shiftEndMs) : 0;
-        const endedInWindow = endMs >= opWindowStartMs && endMs < shiftEndMs;
+        if (isEarlyStartBelongingToNextShift(startMs, endMs, false)) {
+          continue;
+        }
+
+        const belongsEarlyToThisShift = isEarlyStartBelongingToThisShift(startMs, endMs);
+        const effectiveSegWinStartMs = belongsEarlyToThisShift
+          ? Math.min(opWindowStartMs, Math.max(startMs, shiftEarlyGraceStartMs))
+          : opWindowStartMs;
+
+        const mins =
+          rawMins > 0
+            ? overlapMinutes(startMs, endMs, effectiveSegWinStartMs, shiftEndMs)
+            : 0;
+        const endedInWindow =
+          (endMs >= opWindowStartMs && endMs < shiftEndMs) ||
+          (belongsEarlyToThisShift && endMs < shiftStartMs);
         if (!endedInWindow && mins <= 0) continue;
 
         completedMinutes += mins;
@@ -472,28 +597,35 @@ export function buildShiftWorkloadReport(input: {
     }
 
     const rawActiveJob = activeJobByOpId.get(op.id) ?? null;
-    const activeJob: ActiveOperatorJobInfo | null = rawActiveJob
-      ? {
-          ...rawActiveJob,
-          liveMinutes: computeLiveFaultMinutes(
-            rawActiveJob.fault,
-            op.name,
-            rawActiveJob.role,
-            nowMs,
-            opWindowStartMs,
-            shiftEndMs,
-          ),
-        }
-      : null;
+    const rawActiveStartMs = rawActiveJob
+      ? (getActiveFaultStartMs(rawActiveJob.fault, op.name, rawActiveJob.role) ?? 0)
+      : 0;
+    const isActiveEarlyForNextShift =
+      Boolean(rawActiveJob) &&
+      rawActiveStartMs > 0 &&
+      isEarlyStartBelongingToNextShift(rawActiveStartMs, nowMs, true);
+
+    const activeJob: ActiveOperatorJobInfo | null =
+      rawActiveJob && !isActiveEarlyForNextShift
+        ? {
+            ...rawActiveJob,
+            liveMinutes: computeLiveFaultMinutes(
+              rawActiveJob.fault,
+              op.name,
+              rawActiveJob.role,
+              nowMs,
+              opWindowStartMs,
+              shiftEndMs,
+            ),
+          }
+        : null;
 
     // Detect if this operator's currently-open job was started during a past shift and left unclosed
+    // Jobs started within the last 15 min of a shift (early shift start) are NEVER flagged as forgotten open.
     let forgottenOpenMachine: string | null = null;
     if (!isCurrentShift && !isFutureShift && activeJob) {
-      const startMs =
-        activeJob.fault.activeStartedAt?.getTime() ??
-        activeJob.fault.startedAt?.getTime() ??
-        0;
-      if (startMs >= shiftStartMs && startMs < shiftEndMs) {
+      const startMs = getActiveFaultStartMs(activeJob.fault, op.name, activeJob.role) ?? 0;
+      if (startMs >= shiftStartMs && startMs < shiftEarlyGraceEndCutoffMs) {
         forgottenOpenMachine = activeJob.fault.machine;
       }
     }
@@ -512,13 +644,6 @@ export function buildShiftWorkloadReport(input: {
       movementLabels.length > 0 ||
       Boolean(forgottenOpenMachine) ||
       (isCurrentShift && (Boolean(activeJob) || isMarkedOvertime));
-
-    const scheduledMatch = resolveOperatorScheduledStatus(
-      input.scheduleConfig,
-      op.id,
-      shift.start,
-      shift.id,
-    );
 
     // Resolve overtime classification for this shift
     const tagKey = makeShiftOperatorTagKey(shift.key, op.id);
@@ -580,7 +705,11 @@ export function buildShiftWorkloadReport(input: {
     ? rows
         .filter((r) => r.activeJob && !r.isMarkedOvertime)
         .map((r) => r.activeJob as ActiveOperatorJobInfo)
-    : Array.from(activeJobByOpId.values()).filter((job) => !job.isMarkedOvertime);
+    : Array.from(activeJobByOpId.values()).filter((job) => {
+        if (job.isMarkedOvertime) return false;
+        const startMs = getActiveFaultStartMs(job.fault, job.operator.name, job.role) ?? 0;
+        return startMs > 0 && startMs < shiftEarlyGraceEndCutoffMs;
+      });
 
   const overtimeRows = rows.filter((r) => r.isOvertimeForShift);
 
@@ -640,11 +769,15 @@ function formatFlowActionLabel(action: string, isHelper: boolean, isLive: boolea
   return 'Müdahalede';
 }
 
-function formatGanttBarFlowLine(bar: GanttBarItem): string {
-  const startTxt = formatFlowHHmm(bar.clippedStart);
+function formatGanttBarFlowLine(
+  bar: GanttBarItem,
+  overrideStart?: Date,
+  overrideMinutes?: number,
+): string {
+  const startTxt = formatFlowHHmm(overrideStart ?? bar.clippedStart);
   const endTxt =
     bar.event.isLive && !bar.clippedFromEnd ? 'Devam' : formatFlowHHmm(bar.clippedEnd);
-  const mins = Math.max(0, Math.round(bar.clippedMinutes));
+  const mins = Math.max(0, Math.round(overrideMinutes ?? bar.clippedMinutes));
 
   if (bar.event.kind === 'break-tea') {
     return `${startTxt} - ${endTxt} | ÇAY MOLASI (${mins} dk)`;
@@ -699,12 +832,45 @@ export function buildOperatorShiftFlowLogText(input: {
     now: refNow,
   });
 
+  const shiftStartMs = input.shift.start.getTime();
+  const shiftEndMs = input.shift.end.getTime();
   const lines: string[] = [];
   for (const bar of gantt.bars) {
     const isWork = bar.event.kind === 'work-primary' || bar.event.kind === 'work-helper';
     if (!input.includeLiveMinutes && bar.event.isLive && isWork) {
       continue;
     }
+
+    const evStartMs = bar.event.startedAt?.getTime() ?? null;
+    const evEndMs = bar.event.endedAt?.getTime() ?? (bar.event.isLive ? refNow.getTime() : null);
+
+    // Exclude cross-shift early starts (started within 15 min of this shift's end) from ending shift's flow log
+    if (
+      isWork &&
+      evStartMs !== null &&
+      evStartMs >= shiftEndMs - EARLY_SHIFT_GRACE_MS &&
+      evStartMs < shiftEndMs &&
+      (bar.event.isLive || (evEndMs !== null && evEndMs >= shiftEndMs))
+    ) {
+      continue;
+    }
+
+    // Include up to 15 min early start right before this shift began (e.g. 07:55-08:30 -> 35 dk)
+    if (
+      isWork &&
+      bar.clippedFromStart &&
+      evStartMs !== null &&
+      evStartMs >= shiftStartMs - EARLY_SHIFT_GRACE_MS &&
+      evStartMs < shiftStartMs
+    ) {
+      const fullEndMs = bar.clippedEnd.getTime();
+      const fullMins = bar.clippedFromEnd
+        ? Math.max(1, Math.round((fullEndMs - evStartMs) / 60000))
+        : Math.max(1, Math.round(bar.event.minutes || (fullEndMs - evStartMs) / 60000));
+      lines.push(formatGanttBarFlowLine(bar, new Date(evStartMs), fullMins));
+      continue;
+    }
+
     lines.push(formatGanttBarFlowLine(bar));
   }
 

@@ -1268,8 +1268,9 @@ function splitCombinedPerfWorkAroundBreaksTr_(rawEvents) {
   return out;
 }
 
-function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz) {
+function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, earlyGraceMs) {
   if (!Array.isArray(rawEvents) || rawEvents.length === 0) return '-';
+  var graceMs = (typeof earlyGraceMs === 'number' && earlyGraceMs >= 0) ? earlyGraceMs : (15 * 60 * 1000);
   var resolved = splitCombinedPerfWorkAroundBreaksTr_(rawEvents);
   var clipped = [];
 
@@ -1282,13 +1283,25 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz) {
     if (!sMs || !eMs) continue;
     if (eMs < sMs) eMs = sMs;
     var effEndMs = (ev.isLive && eMs === sMs) ? (sMs + 60000) : eMs;
-    if (effEndMs <= winStartMs || sMs >= winEndMs) continue;
+    var isWorkEv = ev.kind === 'work-primary' || ev.kind === 'work-helper';
 
-    var cStart = Math.max(sMs, winStartMs);
+    // Do not split early-start work (started within 15 min of shift end and crossing into next shift) into ending shift flow log
+    if (isWorkEv && graceMs > 0 && sMs >= (winEndMs - graceMs) && sMs < winEndMs && (effEndMs >= winEndMs || ev.isLive)) {
+      continue;
+    }
+
+    // Include up to 15 min early start right before this shift began (e.g. 07:55-08:30 -> full 35 dk in 2. Vardiya)
+    var evWinStartMs = (isWorkEv && graceMs > 0 && sMs >= (winStartMs - graceMs) && sMs < winStartMs && effEndMs >= winStartMs)
+      ? sMs
+      : winStartMs;
+
+    if (effEndMs <= evWinStartMs || sMs >= winEndMs) continue;
+
+    var cStart = Math.max(sMs, evWinStartMs);
     var cEnd = Math.min(effEndMs, winEndMs);
     if (cEnd <= cStart) continue;
 
-    var clippedFromStart = sMs < winStartMs;
+    var clippedFromStart = sMs < evWinStartMs;
     var clippedFromEnd = effEndMs > winEndMs;
     var cMins = (clippedFromStart || clippedFromEnd)
       ? Math.max(1, Math.round((cEnd - cStart) / 60000))
@@ -1431,8 +1444,11 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
 
   var sheetName = readFsStr(cfgFields, ['sheetName']) || SHIFT_WORKLOAD_DEFAULT_SHEET;
   // Ended shift window is exactly the 8 hours ending at current boundary (08:00 / 16:00 / 00:00)
-  var endedShiftEndMs = now.getTime() - minute * 60 * 1000;
+  var EARLY_SHIFT_GRACE_MS = 15 * 60 * 1000;
+  var endedShiftEndMs = now.getTime() - minute * 60 * 1000 - now.getSeconds() * 1000 - now.getMilliseconds();
   var endedShiftStartMs = endedShiftEndMs - 8 * 60 * 60 * 1000;
+  var earlyGraceStartMs = endedShiftStartMs - EARLY_SHIFT_GRACE_MS;
+  var earlyGraceEndCutoffMs = endedShiftEndMs - EARLY_SHIFT_GRACE_MS;
   var multiShiftLookbackStartMs = endedShiftStartMs - 18 * 60 * 60 * 1000;
 
   var overtimeByName = {};
@@ -1479,48 +1495,74 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
   var schedDoc = firestoreGetDoc_(projectId, accessToken, 'ayarlar/shiftScheduleConfig');
   trackAppsScriptQuota_(opDocs.length + faultDocs.length + logDocs.length + 2, '');
 
-  // Resolve planned shift / weekend overtime map for the ended shift from ayarlar/shiftScheduleConfig
-  var endedShiftDateObj = new Date(endedShiftStartMs + 60 * 60 * 1000);
-  var endedDateIso = Utilities.formatDate(endedShiftDateObj, tz, 'yyyy-MM-dd');
-  var endedDowNum = Number(Utilities.formatDate(endedShiftDateObj, tz, 'u')); // 1=Mon ... 7=Sun
-  var isEndedWeekend = endedDowNum === 6 || endedDowNum === 7;
-  var mondayDateObj = new Date(endedShiftDateObj.getTime() - (endedDowNum - 1) * 24 * 60 * 60 * 1000);
-  var endedWeekMondayIso = Utilities.formatDate(mondayDateObj, tz, 'yyyy-MM-dd');
+  // Resolve planned shift / weekend overtime map for ended, next, and previous shifts from ayarlar/shiftScheduleConfig
+  var nextShiftId = endedShiftId === 'v1' ? 'v2' : (endedShiftId === 'v2' ? 'v3' : 'v1');
+  var prevShiftId = endedShiftId === 'v1' ? 'v3' : (endedShiftId === 'v2' ? 'v1' : 'v2');
 
-  var plannedAssignByOpId = {};
-  var plannedOvertimeOpIds = {};
-  var hasWeekSchedule = false;
+  function loadShiftScheduleMaps_(refDateObj, targetShiftId) {
+    var dIso = Utilities.formatDate(refDateObj, tz, 'yyyy-MM-dd');
+    var dow = Number(Utilities.formatDate(refDateObj, tz, 'u')); // 1=Mon ... 7=Sun
+    var isWknd = dow === 6 || dow === 7;
+    var monObj = new Date(refDateObj.getTime() - (dow - 1) * 24 * 60 * 60 * 1000);
+    var monIso = Utilities.formatDate(monObj, tz, 'yyyy-MM-dd');
+    var assignMap = {};
+    var otMap = {};
+    var hasSched = false;
+    var wkFields = schedWeeksFields && schedWeeksFields[monIso] && schedWeeksFields[monIso].mapValue && schedWeeksFields[monIso].mapValue.fields;
+    if (wkFields) {
+      var aMapFields = wkFields.assignments && wkFields.assignments.mapValue && wkFields.assignments.mapValue.fields;
+      if (aMapFields) {
+        var aKeys = Object.keys(aMapFields);
+        for (var ai = 0; ai < aKeys.length; ai++) {
+          var sVal = String((aMapFields[aKeys[ai]] && aMapFields[aKeys[ai]].stringValue) || '').trim();
+          if (sVal) {
+            assignMap[aKeys[ai]] = sVal;
+            hasSched = true;
+          }
+        }
+      }
+      var otVals = wkFields.overtime && wkFields.overtime.arrayValue && wkFields.overtime.arrayValue.values;
+      if (Array.isArray(otVals)) {
+        for (var woi = 0; woi < otVals.length; woi++) {
+          var wOtFields = otVals[woi] && otVals[woi].mapValue && otVals[woi].mapValue.fields;
+          if (!wOtFields) continue;
+          var otDate = readFsStr(wOtFields, ['dateIso']);
+          var otShift = readFsStr(wOtFields, ['shift']);
+          var otOpId = readFsStr(wOtFields, ['operatorId']);
+          var shiftMatches = otShift === targetShiftId || (otShift === 'g0818' && targetShiftId === 'v2');
+          if (otOpId && otDate === dIso && shiftMatches) {
+            otMap[otOpId] = true;
+            hasSched = true;
+          }
+        }
+      }
+    }
+    return { assignMap: assignMap, otMap: otMap, isWeekend: isWknd, hasSchedule: hasSched };
+  }
+
   var schedWeeksFields = schedDoc && schedDoc.fields && schedDoc.fields.weeks && schedDoc.fields.weeks.mapValue && schedDoc.fields.weeks.mapValue.fields;
-  var endedWeekFields = schedWeeksFields && schedWeeksFields[endedWeekMondayIso] && schedWeeksFields[endedWeekMondayIso].mapValue && schedWeeksFields[endedWeekMondayIso].mapValue.fields;
-  if (endedWeekFields) {
-    var assignMapFields = endedWeekFields.assignments && endedWeekFields.assignments.mapValue && endedWeekFields.assignments.mapValue.fields;
-    if (assignMapFields) {
-      var aIds = Object.keys(assignMapFields);
-      for (var ai = 0; ai < aIds.length; ai++) {
-        var slotVal = String((assignMapFields[aIds[ai]] && assignMapFields[aIds[ai]].stringValue) || '').trim();
-        if (slotVal) {
-          plannedAssignByOpId[aIds[ai]] = slotVal;
-          hasWeekSchedule = true;
-        }
-      }
-    }
-    var weekOtVals = endedWeekFields.overtime && endedWeekFields.overtime.arrayValue && endedWeekFields.overtime.arrayValue.values;
-    if (Array.isArray(weekOtVals)) {
-      for (var woi = 0; woi < weekOtVals.length; woi++) {
-        var wOtFields = weekOtVals[woi] && weekOtVals[woi].mapValue && weekOtVals[woi].mapValue.fields;
-        if (!wOtFields) continue;
-        var otDate = readFsStr(wOtFields, ['dateIso']);
-        var otShift = readFsStr(wOtFields, ['shift']);
-        var otOpId = readFsStr(wOtFields, ['operatorId']);
-        if (otOpId && otDate === endedDateIso && otShift === endedShiftId) {
-          plannedOvertimeOpIds[otOpId] = true;
-          hasWeekSchedule = true;
-        }
-      }
-    }
+  var endedSched = loadShiftScheduleMaps_(new Date(endedShiftStartMs + 60 * 60 * 1000), endedShiftId);
+  var nextSched = loadShiftScheduleMaps_(new Date(endedShiftEndMs + 60 * 60 * 1000), nextShiftId);
+  var prevSched = loadShiftScheduleMaps_(new Date(endedShiftStartMs - 7 * 60 * 60 * 1000), prevShiftId);
+
+  var isEndedWeekend = endedSched.isWeekend;
+  var plannedAssignByOpId = endedSched.assignMap;
+  var plannedOvertimeOpIds = endedSched.otMap;
+  var hasWeekSchedule = endedSched.hasSchedule;
+
+  function isSlotCompatibleWithShift_(slotVal, targetShiftId) {
+    if (!slotVal) return false;
+    return slotVal === targetShiftId || (slotVal === 'g0818' && targetShiftId === 'v2');
+  }
+  function isOpPlannedForSched_(opId, schedObj, targetShiftId) {
+    if (!opId) return false;
+    if (schedObj.otMap[opId]) return true;
+    if (schedObj.isWeekend) return false;
+    return isSlotCompatibleWithShift_(schedObj.assignMap[opId], targetShiftId);
   }
 
   // Track operators who still hold an active/paused job at shift end (WITHOUT blocking the rest of the team!)
+  // Exclude jobs started within the last 15 min before shift end (early start for incoming shift) or after shift end.
   var unhandedList = [];
   var unhandedMachineByOpKey = {};
   for (var fi = 0; fi < faultDocs.length; fi++) {
@@ -1528,21 +1570,36 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     var fStatus = normTr(readFsStr(ff, ['status', 'durum']));
     if (fStatus !== 'MUDAHALEDE' && fStatus !== 'DURAKLATILDI') continue;
     var fMachine = readFsStr(ff, ['machine', 'makine']) || 'Makine';
+    var primaryStartMs = readFsTsMs_(ff.activeStartedAt) || readFsTsMs_(ff.startedAt) || readFsTsMs_(ff.createdAt);
     var assigned = readFsStr(ff, ['assignedTo']);
     if (assigned) {
       var aKey = normTr(assigned);
-      if (!overtimeByName[aKey]) {
+      var isPrimaryEarlyOrNew = primaryStartMs && primaryStartMs >= earlyGraceEndCutoffMs;
+      if (!overtimeByName[aKey] && !isPrimaryEarlyOrNew) {
         unhandedList.push(assigned + ' (' + fMachine + ')');
         unhandedMachineByOpKey[aKey] = fMachine;
       }
     }
+    var hjFieldsU = ff.helperJoinedAt && ff.helperJoinedAt.mapValue && ff.helperJoinedAt.mapValue.fields;
     var helperVals = ff.helpers && ff.helpers.arrayValue && ff.helpers.arrayValue.values;
     if (Array.isArray(helperVals)) {
       for (var hi = 0; hi < helperVals.length; hi++) {
         var hName = String((helperVals[hi] && helperVals[hi].stringValue) || '').trim();
         if (hName) {
           var hKey = normTr(hName);
-          if (!overtimeByName[hKey]) {
+          var hStartMs = 0;
+          if (hjFieldsU) {
+            var hjKeysU = Object.keys(hjFieldsU);
+            for (var hju = 0; hju < hjKeysU.length; hju++) {
+              if (normTr(hjKeysU[hju]) === hKey) {
+                hStartMs = readFsTsMs_(hjFieldsU[hjKeysU[hju]]);
+                break;
+              }
+            }
+          }
+          if (!hStartMs) hStartMs = primaryStartMs;
+          var isHelperEarlyOrNew = hStartMs && hStartMs >= earlyGraceEndCutoffMs;
+          if (!overtimeByName[hKey] && !isHelperEarlyOrNew) {
             unhandedList.push(hName + ' (' + fMachine + ')');
             unhandedMachineByOpKey[hKey] = fMachine;
           }
@@ -1764,10 +1821,14 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     }
 
     // Currently active live MUDAHALEDE work (DURAKLATILDI = 0 dk work, handled by breakLogs above)
+    // Skip jobs started within 15 min before shift end (early start for incoming shift)
     if (fStNorm === 'MUDAHALEDE') {
       var livePrimaryStartMs = readFsTsMs_(fFields.activeStartedAt) || readFsTsMs_(fFields.startedAt) || readFsTsMs_(fFields.createdAt);
-      if (fAssignedKey && livePrimaryStartMs && livePrimaryStartMs >= flowLookbackMs && livePrimaryStartMs < endedShiftEndMs) {
-        var lpMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(livePrimaryStartMs, endedShiftStartMs)) / 60000));
+      if (fAssignedKey && livePrimaryStartMs && livePrimaryStartMs >= flowLookbackMs && livePrimaryStartMs < earlyGraceEndCutoffMs) {
+        var lpWinStart = (livePrimaryStartMs >= earlyGraceStartMs && livePrimaryStartMs < endedShiftStartMs)
+          ? livePrimaryStartMs
+          : endedShiftStartMs;
+        var lpMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(livePrimaryStartMs, lpWinStart)) / 60000));
         pushOpFlowEvent_(fAssignedKey, {
           id: 'live-primary::' + ffIdx,
           source: 'live',
@@ -1796,8 +1857,11 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           }
         }
         if (!lhStartMs) lhStartMs = livePrimaryStartMs;
-        if (lhStartMs && lhStartMs >= flowLookbackMs && lhStartMs < endedShiftEndMs) {
-          var lhMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(lhStartMs, endedShiftStartMs)) / 60000));
+        if (lhStartMs && lhStartMs >= flowLookbackMs && lhStartMs < earlyGraceEndCutoffMs) {
+          var lhWinStart = (lhStartMs >= earlyGraceStartMs && lhStartMs < endedShiftStartMs)
+            ? lhStartMs
+            : endedShiftStartMs;
+          var lhMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(lhStartMs, lhWinStart)) / 60000));
           pushOpFlowEvent_(lhKey, {
             id: 'live-helper::' + ffIdx + '::' + lh,
             source: 'live',
@@ -1853,16 +1917,31 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       opSummary[lKey] = { id: '', name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
     }
 
-    // Auto multi-shift overtime detection (e.g. daytime operator called in for night breakdown)
+    var segStartMs = logMs - rawMins * 60000;
+    var lOpId = opSummary[lKey].id || '';
+    var lPlannedEnded = isOpPlannedForSched_(lOpId, endedSched, endedShiftId);
+    var lPlannedNext = isOpPlannedForSched_(lOpId, nextSched, nextShiftId);
+    var lPlannedPrev = isOpPlannedForSched_(lOpId, prevSched, prevShiftId);
+
+    // Auto multi-shift overtime detection (ignore 15-min early starts right before this shift began)
     if (logMs >= multiShiftLookbackStartMs && logMs < endedShiftStartMs && rawMins > 0) {
-      if (getTrShiftIdFromMs_(logMs) !== endedShiftId) {
+      if (segStartMs < earlyGraceStartMs && getTrShiftIdFromMs_(logMs) !== endedShiftId) {
         opSummary[lKey].workedOtherShiftRecently = true;
       }
     }
 
-    var segStartMs = logMs - rawMins * 60000;
+    var lEarlyForNext =
+      segStartMs >= earlyGraceEndCutoffMs &&
+      segStartMs < endedShiftEndMs &&
+      (logMs >= endedShiftEndMs || (lPlannedNext && !lPlannedEnded));
+
+    var lEarlyForEnded =
+      segStartMs >= earlyGraceStartMs &&
+      segStartMs < endedShiftStartMs &&
+      (logMs >= endedShiftStartMs || (lPlannedEnded && !lPlannedPrev));
+
     var lIsHelper = lRoleNorm === 'YARDIMCI';
-    if (rawMins > 0 && logMs >= flowLookbackMs && segStartMs <= flowLookaheadMs) {
+    if (!lEarlyForNext && rawMins > 0 && logMs >= flowLookbackMs && segStartMs <= flowLookaheadMs) {
       if (!hasMatchingWorkSig_(lKey, macNorm, lIsHelper, logMs)) {
         pushOpFlowEvent_(lKey, {
           id: 'perf-work::' + li,
@@ -1878,8 +1957,11 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       }
     }
 
-    var mins = rawMins > 0 ? overlapShiftMins_(segStartMs, logMs, endedShiftStartMs, endedShiftEndMs) : 0;
-    var endedInWindow = logMs >= endedShiftStartMs && logMs < endedShiftEndMs;
+    if (lEarlyForNext) continue;
+
+    var effLogWinStart = lEarlyForEnded ? Math.max(segStartMs, earlyGraceStartMs) : endedShiftStartMs;
+    var mins = rawMins > 0 ? overlapShiftMins_(segStartMs, logMs, effLogWinStart, endedShiftEndMs) : 0;
+    var endedInWindow = (logMs >= endedShiftStartMs && logMs < endedShiftEndMs) || (lEarlyForEnded && logMs < endedShiftStartMs);
     if (!endedInWindow && mins <= 0) continue;
     opSummary[lKey].minutes += mins;
     if (endedInWindow) {
@@ -1909,14 +1991,32 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
         opSummary[iKey] = { id: '', name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
       }
       var iRawMins = Math.max(0, Math.round(readFsNum_(im.minutes)));
+      var iStartMs = readFsTsMs_(im.startedAt) || (endMs - iRawMins * 60000);
+      var iOpId = opSummary[iKey].id || '';
+      var iPlannedEnded = isOpPlannedForSched_(iOpId, endedSched, endedShiftId);
+      var iPlannedNext = isOpPlannedForSched_(iOpId, nextSched, nextShiftId);
+      var iPlannedPrev = isOpPlannedForSched_(iOpId, prevSched, prevShiftId);
+
       if (endMs >= multiShiftLookbackStartMs && endMs < endedShiftStartMs && iRawMins > 0) {
-        if (getTrShiftIdFromMs_(endMs) !== endedShiftId) {
+        if (iStartMs < earlyGraceStartMs && getTrShiftIdFromMs_(endMs) !== endedShiftId) {
           opSummary[iKey].workedOtherShiftRecently = true;
         }
       }
-      var iStartMs = readFsTsMs_(im.startedAt) || (endMs - iRawMins * 60000);
-      var iMins = iRawMins > 0 ? overlapShiftMins_(iStartMs, endMs, endedShiftStartMs, endedShiftEndMs) : 0;
-      var iEndedInWindow = endMs >= endedShiftStartMs && endMs < endedShiftEndMs;
+
+      var iEarlyForNext =
+        iStartMs >= earlyGraceEndCutoffMs &&
+        iStartMs < endedShiftEndMs &&
+        (endMs >= endedShiftEndMs || (iPlannedNext && !iPlannedEnded));
+      if (iEarlyForNext) continue;
+
+      var iEarlyForEnded =
+        iStartMs >= earlyGraceStartMs &&
+        iStartMs < endedShiftStartMs &&
+        (endMs >= endedShiftStartMs || (iPlannedEnded && !iPlannedPrev));
+
+      var effPendWinStart = iEarlyForEnded ? Math.max(iStartMs, earlyGraceStartMs) : endedShiftStartMs;
+      var iMins = iRawMins > 0 ? overlapShiftMins_(iStartMs, endMs, effPendWinStart, endedShiftEndMs) : 0;
+      var iEndedInWindow = (endMs >= endedShiftStartMs && endMs < endedShiftEndMs) || (iEarlyForEnded && endMs < endedShiftStartMs);
       if (!iEndedInWindow && iMins <= 0) continue;
       opSummary[iKey].minutes += iMins;
       if (iEndedInWindow) {
@@ -1950,7 +2050,11 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     if (hasWeekSchedule && s.id && !isScheduledOvertime) {
       if (isEndedWeekend) {
         isOffPlannedShift = true;
-      } else if (plannedAssignByOpId[s.id] && plannedAssignByOpId[s.id] !== endedShiftId) {
+      } else if (
+        plannedAssignByOpId[s.id] &&
+        plannedAssignByOpId[s.id] !== endedShiftId &&
+        !(plannedAssignByOpId[s.id] === 'g0818' && endedShiftId === 'v2')
+      ) {
         isOffPlannedShift = true;
       }
     }
@@ -1973,7 +2077,8 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       opFlowEvents[opKey] || [],
       endedShiftStartMs,
       endedShiftEndMs,
-      tz
+      tz,
+      EARLY_SHIFT_GRACE_MS
     );
 
     sheetRows.push([
