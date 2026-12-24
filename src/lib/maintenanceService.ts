@@ -784,8 +784,31 @@ function normalizeBreakLogs(raw: unknown): BreakLogEntry[] {
       if (typeof item.minutes === 'number' && !Number.isNaN(item.minutes)) {
         entry.minutes = item.minutes;
       }
+      if (
+        typeof item.helperExitedAt === 'object' &&
+        item.helperExitedAt !== null &&
+        !Array.isArray(item.helperExitedAt)
+      ) {
+        const helperExitedAt: Record<string, string> = {};
+        for (const [k, v] of Object.entries(item.helperExitedAt as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim()) {
+            helperExitedAt[k] = v.trim();
+          }
+        }
+        if (Object.keys(helperExitedAt).length > 0) {
+          entry.helperExitedAt = helperExitedAt;
+        }
+      }
       return entry;
     });
+}
+
+function hasHelperExitedBreak(
+  helperExitedAt: Record<string, string> | undefined,
+  operatorName: string,
+): boolean {
+  if (!helperExitedAt) return false;
+  return Object.keys(helperExitedAt).some((k) => sameOperatorName(k, operatorName));
 }
 
 function getTotalBreakDurationMs(breakLogs: BreakLogEntry[], now: Date = new Date()): number {
@@ -2182,7 +2205,8 @@ export async function leaveFaultAsHelper(
     exitedDuringBreak?: boolean;
     updatedFault?: FaultRecord;
     perfEntriesToRecord: InterventionEntry[];
-    perfMeta?: { machine: string; costCenter: string; jobType: string; shift: string };
+    perfMeta?: { machine: string; costCenter: string; jobType: string; shift: string; faultId?: string };
+    helperBreakLogsToRecord?: { reason: string; minutes: number }[];
   };
 
   try {
@@ -2243,7 +2267,8 @@ export async function leaveFaultAsHelper(
       );
 
       // During break pause ('Duraklatıldı'), pre-break work was already saved when the break started.
-      // Remove this helper cleanly without adding break time, and flush their pre-break work immediately to performansLoglari.
+      // Remove this helper cleanly without adding break time, mark their exact break exit timestamp
+      // on the open break log, and flush their pre-break work + personal break duration to performansLoglari.
       if (liveFault.status === 'Duraklatıldı') {
         const totalBreakExitMins = Math.round(pendingHelperMs / 60000);
         const meetsThreshold =
@@ -2270,9 +2295,34 @@ export async function leaveFaultAsHelper(
             )
           : [];
 
+        const helperBreakLogsToRecord: { reason: string; minutes: number }[] = [];
+        let hasOpenBreak = false;
+        const nextBreakLogs = liveFault.breakLogs.map((b) => {
+          if (!b.resumedAt) {
+            hasOpenBreak = true;
+            const breakStart = toDateOrNull(b.startedAt);
+            const breakMins = diffMinutes(breakStart, now);
+            if (breakMins > 0) {
+              helperBreakLogsToRecord.push({
+                reason: b.reason,
+                minutes: breakMins,
+              });
+            }
+            return {
+              ...b,
+              helperExitedAt: {
+                ...(b.helperExitedAt || {}),
+                [operator.name]: nowIso,
+              },
+            };
+          }
+          return b;
+        });
+
         tx.update(faultRef, {
           helpers: nextHelpers,
           helperJoinedAt: nextHelperJoinedAt,
+          ...(hasOpenBreak ? { breakLogs: nextBreakLogs } : {}),
           ...(meetsThreshold ? { interventions: settledInterventions } : {}),
           updatedAt: serverTimestamp(),
         });
@@ -2283,6 +2333,7 @@ export async function leaveFaultAsHelper(
           alreadyClosed: false,
           exitedDuringBreak: true,
           perfEntriesToRecord,
+          helperBreakLogsToRecord,
           perfMeta: {
             machine: liveFault.machine,
             costCenter: liveFault.costCenter,
@@ -2294,6 +2345,7 @@ export async function leaveFaultAsHelper(
             ...liveFault,
             helpers: nextHelpers,
             helperJoinedAt: nextHelperJoinedAt,
+            breakLogs: hasOpenBreak ? nextBreakLogs : liveFault.breakLogs,
             interventions: settledInterventions,
           },
         };
@@ -2402,6 +2454,38 @@ export async function leaveFaultAsHelper(
         allOperators,
       },
     );
+  }
+
+  // When a helper leaves during a break, record ONLY their own elapsed break duration to performansLoglari
+  if (
+    txResult.exitedDuringBreak &&
+    txResult.helperBreakLogsToRecord &&
+    txResult.helperBreakLogsToRecord.length > 0 &&
+    txResult.perfMeta
+  ) {
+    for (const hb of txResult.helperBreakLogsToRecord) {
+      if (hb.minutes <= 0) continue;
+      const actionLabel = hb.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+        ? 'YEMEK MOLASI'
+        : 'ÇAY MOLASI';
+      try {
+        await addDoc(collection(db, 'performansLoglari'), {
+          operator: operator.name,
+          role: 'Mola',
+          minutes: hb.minutes,
+          machine: txResult.perfMeta.machine,
+          costCenter: txResult.perfMeta.costCenter,
+          jobType: txResult.perfMeta.jobType,
+          action: actionLabel,
+          shift: txResult.perfMeta.shift,
+          faultId: txResult.perfMeta.faultId ?? fault.id,
+          jobCount: 0,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal: helper exit timestamp is already recorded inside fault.breakLogs
+      }
+    }
   }
 
   // Always release the helper's lock (including any duplicate operator docs with same name)
@@ -2559,7 +2643,12 @@ export async function resumeFaultFromBreak(
   const now = new Date();
   const nowIso = now.toISOString();
 
-  const closedBreakEntries: { reason: string; startedAt: string; minutes: number }[] = [];
+  const closedBreakEntries: {
+    reason: string;
+    startedAt: string;
+    minutes: number;
+    helperExitedAt?: Record<string, string>;
+  }[] = [];
   const nextBreakLogs = liveFault.breakLogs.map((b) => {
     if (!b.resumedAt) {
       const startDate = toDateOrNull(b.startedAt);
@@ -2568,6 +2657,7 @@ export async function resumeFaultFromBreak(
         reason: b.reason,
         startedAt: b.startedAt,
         minutes: mins,
+        helperExitedAt: b.helperExitedAt,
       });
       return {
         ...b,
@@ -2600,6 +2690,7 @@ export async function resumeFaultFromBreak(
 
   // Persist completed Tea/Meal break durations to performansLoglari (role: 'Mola')
   // so Admin retains full break history even after the fault is later closed & deleted.
+  // Helpers who already exited during this break (no longer in liveFault.helpers or listed in helperExitedAt) are skipped.
   if (closedBreakEntries.length > 0) {
     const breakRecipients = [operator.name, ...liveFault.helpers];
     for (const cb of closedBreakEntries) {
@@ -2608,6 +2699,7 @@ export async function resumeFaultFromBreak(
         ? 'YEMEK MOLASI'
         : 'ÇAY MOLASI';
       for (const recipient of breakRecipients) {
+        if (hasHelperExitedBreak(cb.helperExitedAt, recipient)) continue;
         try {
           await addDoc(collection(db, 'performansLoglari'), {
             operator: recipient,
@@ -2737,7 +2829,12 @@ export async function applyFaultPauseVariation(
   });
 
   // Close any open Tea/Meal break log entry so break duration is persisted cleanly and never lost
-  const closedBreakEntries: { reason: string; startedAt: string; minutes: number }[] = [];
+  const closedBreakEntries: {
+    reason: string;
+    startedAt: string;
+    minutes: number;
+    helperExitedAt?: Record<string, string>;
+  }[] = [];
   const nextBreakLogs = liveFault.breakLogs.map((b) => {
     if (!b.resumedAt) {
       const startDate = toDateOrNull(b.startedAt);
@@ -2746,6 +2843,7 @@ export async function applyFaultPauseVariation(
         reason: b.reason,
         startedAt: b.startedAt,
         minutes: mins,
+        helperExitedAt: b.helperExitedAt,
       });
       return {
         ...b,
@@ -2991,6 +3089,7 @@ export async function applyFaultPauseVariation(
         ? 'YEMEK MOLASI'
         : 'ÇAY MOLASI';
       for (const recipient of breakRecipients) {
+        if (hasHelperExitedBreak(cb.helperExitedAt, recipient)) continue;
         try {
           await addDoc(collection(db, 'performansLoglari'), {
             operator: recipient,
@@ -3423,6 +3522,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
         ? 'YEMEK MOLASI'
         : 'ÇAY MOLASI';
       for (const recipient of breakRecipients) {
+        if (hasHelperExitedBreak(openBreak.helperExitedAt, recipient)) continue;
         const breakRef = doc(collection(db, 'performansLoglari'));
         batch.set(breakRef, {
           operator: recipient,

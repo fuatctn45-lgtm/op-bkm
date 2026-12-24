@@ -1268,10 +1268,87 @@ function splitCombinedPerfWorkAroundBreaksTr_(rawEvents) {
   return out;
 }
 
+function trimBreaksAgainstOperatorWorkTr_(events, refNowMs) {
+  if (!Array.isArray(events) || events.length === 0) return events;
+  var workWindows = [];
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i];
+    if (!ev || (ev.kind !== 'work-primary' && ev.kind !== 'work-helper')) continue;
+    var wStart = ev.startMs;
+    var wEnd = ev.endMs || (ev.isLive ? refNowMs : 0);
+    if (!wStart && wEnd) wStart = wEnd - Math.max(0, ev.minutes || 0) * 60000;
+    if (!wEnd && wStart) wEnd = wStart + Math.max(0, ev.minutes || 0) * 60000;
+    if (!wStart || !wEnd) continue;
+    if (wEnd < wStart) wEnd = wStart;
+    workWindows.push({ startMs: wStart, endMs: wEnd, isLive: Boolean(ev.isLive) });
+  }
+  if (workWindows.length === 0) return events;
+
+  var out = [];
+  for (var j = 0; j < events.length; j++) {
+    var item = events[j];
+    if (!item || (item.kind !== 'break-tea' && item.kind !== 'break-meal')) {
+      out.push(item);
+      continue;
+    }
+    var bStart = item.startMs;
+    var bEnd = item.endMs || (item.isLive ? refNowMs : 0);
+    if (!bStart && bEnd) bStart = bEnd - Math.max(0, item.minutes || 0) * 60000;
+    if (!bEnd && bStart) bEnd = bStart + Math.max(0, item.minutes || 0) * 60000;
+    if (!bStart || !bEnd) {
+      out.push(item);
+      continue;
+    }
+    if (bEnd < bStart) bEnd = bStart;
+
+    var trimmed = false;
+    var dropped = false;
+    for (var wIdx = 0; wIdx < workWindows.length; wIdx++) {
+      var w = workWindows[wIdx];
+      var bCheckEnd = (item.isLive && bEnd === bStart) ? (bStart + 60000) : bEnd;
+      var wCheckEnd = (w.isLive && w.endMs === w.startMs) ? (w.startMs + 60000) : w.endMs;
+      if (w.startMs < bCheckEnd && wCheckEnd > bStart) {
+        if (w.startMs > bStart) {
+          if (w.startMs < bEnd || item.isLive) {
+            bEnd = Math.min(bEnd, w.startMs);
+            trimmed = true;
+          }
+        } else {
+          if (w.isLive || (wCheckEnd - bStart) > 45000) {
+            dropped = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (dropped) continue;
+    if (trimmed) {
+      var newMins = Math.round((bEnd - bStart) / 60000);
+      if (newMins <= 0) continue;
+      out.push({
+        id: item.id,
+        source: item.source,
+        kind: item.kind,
+        machine: item.machine,
+        action: item.action,
+        minutes: newMins,
+        startMs: bStart,
+        endMs: bEnd,
+        isLive: false
+      });
+    } else {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, earlyGraceMs) {
   if (!Array.isArray(rawEvents) || rawEvents.length === 0) return '-';
   var graceMs = (typeof earlyGraceMs === 'number' && earlyGraceMs >= 0) ? earlyGraceMs : (15 * 60 * 1000);
-  var resolved = splitCombinedPerfWorkAroundBreaksTr_(rawEvents);
+  var splitResolved = splitCombinedPerfWorkAroundBreaksTr_(rawEvents);
+  var resolved = trimBreaksAgainstOperatorWorkTr_(splitResolved, winEndMs);
   var clipped = [];
 
   for (var i = 0; i < resolved.length; i++) {
@@ -1790,6 +1867,20 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           var fhKeysList = Object.keys(fHelperKeys);
           for (var fhk = 0; fhk < fhKeysList.length; fhk++) bTargets[fhKeysList[fhk]] = true;
         }
+        var bHelperExitedMsByKey = {};
+        var bHelperExitFields = bMap.helperExitedAt && bMap.helperExitedAt.mapValue && bMap.helperExitedAt.mapValue.fields;
+        if (bHelperExitFields && typeof bHelperExitFields === 'object') {
+          var bHexKeys = Object.keys(bHelperExitFields);
+          for (var bhe = 0; bhe < bHexKeys.length; bhe++) {
+            var bHexRaw = bHexKeys[bhe];
+            var bHexNorm = normTr(bHexRaw);
+            var bHexMs = readFsTsMs_(bHelperExitFields[bHexRaw]);
+            if (bHexNorm && bHexMs) {
+              bHelperExitedMsByKey[bHexNorm] = bHexMs;
+              bTargets[bHexNorm] = true;
+            }
+          }
+        }
         for (var ps = 0; ps < parsedSegs.length; ps++) {
           var pSeg = parsedSegs[ps];
           if (pSeg.endMs && Math.abs(pSeg.endMs - bStartMs) <= 20000) {
@@ -1802,7 +1893,19 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
         var bTargetKeys = Object.keys(bTargets);
         for (var btk = 0; btk < bTargetKeys.length; btk++) {
           var tOpKey = bTargetKeys[btk];
-          var bRefMs = bEndMs || bStartMs;
+          var tHelperExitMs = bHelperExitedMsByKey[tOpKey] || 0;
+          var tEndMs = bEndMs;
+          var tIsLive = bIsLive;
+          var tEffEndMs = bEffEndMs;
+          var tMins = bMins;
+          if (tHelperExitMs && tHelperExitMs < bEffEndMs) {
+            tEndMs = tHelperExitMs;
+            tIsLive = false;
+            tEffEndMs = tHelperExitMs;
+            tMins = Math.max(0, Math.round((tHelperExitMs - bStartMs) / 60000));
+            if (tMins <= 0) continue;
+          }
+          var bRefMs = tEndMs || bStartMs;
           if (hasMatchingBreakSig_(tOpKey, fMacNorm, bIsMeal, bRefMs)) continue;
           pushOpenBreakSig_(tOpKey, { machineNorm: fMacNorm, isMeal: bIsMeal, refMs: bRefMs });
           pushOpFlowEvent_(tOpKey, {
@@ -1811,10 +1914,10 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
             kind: bIsMeal ? 'break-meal' : 'break-tea',
             machine: fMac,
             action: bIsMeal ? 'YEMEK MOLASI' : 'ÇAY MOLASI',
-            minutes: bMins,
+            minutes: tMins,
             startMs: bStartMs,
-            endMs: bEffEndMs,
-            isLive: bIsLive
+            endMs: tEffEndMs,
+            isLive: tIsLive
           });
         }
       }

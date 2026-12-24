@@ -108,14 +108,29 @@ function matchesDayFilter(
   return isSameLocalDay(refDate, yesterday);
 }
 
+function resolveHelperBreakExitedAt(
+  helperExitedAt: Record<string, string> | undefined,
+  operatorName: string,
+): Date | null {
+  if (!helperExitedAt) return null;
+  for (const [k, v] of Object.entries(helperExitedAt)) {
+    if (sameOperatorName(k, operatorName)) {
+      return parseIsoOrNull(v);
+    }
+  }
+  return null;
+}
+
 function isBreakAttributedToOperator(
   fault: FaultRecord,
   breakStartMs: number,
   breakEndMs: number | null,
   pausedBy: string,
   operatorName: string,
+  helperExitedAt?: Record<string, string>,
 ): boolean {
   if (sameOperatorName(pausedBy, operatorName)) return true;
+  if (resolveHelperBreakExitedAt(helperExitedAt, operatorName)) return true;
 
   // Currently paused on this exact open break
   if (
@@ -245,14 +260,20 @@ export function buildOperatorBreakSummaryMap(params: {
     addCandidate(fault.assignedTo);
     for (const h of fault.helpers) addCandidate(h);
     for (const seg of fault.interventions) addCandidate(seg.operator);
-    for (const b of fault.breakLogs) addCandidate(b.pausedBy);
+    for (const b of fault.breakLogs) {
+      addCandidate(b.pausedBy);
+      if (b.helperExitedAt) {
+        for (const k of Object.keys(b.helperExitedAt)) addCandidate(k);
+      }
+    }
 
     for (const b of fault.breakLogs) {
       const bStart = parseIsoOrNull(b.startedAt);
       if (!bStart) continue;
       const bEnd = parseIsoOrNull(b.resumedAt);
       const isLive = !bEnd && fault.status === 'Duraklatıldı';
-      const mins =
+      const upperBoundMs = bEnd ? bEnd.getTime() : now.getTime();
+      const defaultMins =
         bEnd
           ? typeof b.minutes === 'number' && b.minutes > 0
             ? b.minutes
@@ -271,9 +292,35 @@ export function buildOperatorBreakSummaryMap(params: {
             bEnd ? bEnd.getTime() : null,
             b.pausedBy,
             opName,
+            b.helperExitedAt,
           )
         ) {
-          recordBreak(opName, fault.machine, b.reason, bStart, bEnd, mins, isLive, fault.shift);
+          const helperExit = resolveHelperBreakExitedAt(b.helperExitedAt, opName);
+          if (helperExit && helperExit.getTime() < upperBoundMs) {
+            const trimmedMins = diffMinutes(bStart, helperExit);
+            if (trimmedMins <= 0) continue;
+            recordBreak(
+              opName,
+              fault.machine,
+              b.reason,
+              bStart,
+              helperExit,
+              trimmedMins,
+              false,
+              fault.shift,
+            );
+          } else {
+            recordBreak(
+              opName,
+              fault.machine,
+              b.reason,
+              bStart,
+              bEnd,
+              defaultMins,
+              isLive,
+              fault.shift,
+            );
+          }
         }
       }
     }
@@ -462,6 +509,95 @@ function splitCombinedPerfWorkAroundBreaks(
   return out;
 }
 
+function getTimelineEventWindowMs(
+  ev: OperatorTimelineEvent,
+  nowMs: number,
+): { startMs: number; endMs: number } | null {
+  let startMs = ev.startedAt ? ev.startedAt.getTime() : null;
+  let endMs = ev.endedAt ? ev.endedAt.getTime() : ev.isLive ? nowMs : null;
+  if (startMs === null && endMs !== null) {
+    startMs = endMs - Math.max(0, ev.minutes) * 60_000;
+  } else if (endMs === null && startMs !== null) {
+    endMs = startMs + Math.max(0, ev.minutes) * 60_000;
+  }
+  if (startMs === null || endMs === null) return null;
+  if (endMs < startMs) endMs = startMs;
+  return { startMs, endMs };
+}
+
+/**
+ * Universal break-vs-work overlap trimmer for a single operator.
+ * Ensures a break from an old fault (e.g. a helper who left during a break and scanned QR
+ * onto another machine) never overlaps the operator's own work blocks.
+ */
+function trimBreaksAgainstOperatorWork(
+  events: OperatorTimelineEvent[],
+  nowMs: number,
+): OperatorTimelineEvent[] {
+  const workWindows: { startMs: number; endMs: number; isLive: boolean }[] = [];
+  for (const ev of events) {
+    if (ev.kind !== 'work-primary' && ev.kind !== 'work-helper') continue;
+    const win = getTimelineEventWindowMs(ev, nowMs);
+    if (!win) continue;
+    workWindows.push({ startMs: win.startMs, endMs: win.endMs, isLive: ev.isLive });
+  }
+  if (workWindows.length === 0) return events;
+
+  const out: OperatorTimelineEvent[] = [];
+  for (const ev of events) {
+    if (ev.kind !== 'break-tea' && ev.kind !== 'break-meal') {
+      out.push(ev);
+      continue;
+    }
+    const bWin = getTimelineEventWindowMs(ev, nowMs);
+    if (!bWin) {
+      out.push(ev);
+      continue;
+    }
+
+    const bStart = bWin.startMs;
+    let bEnd = bWin.endMs;
+    let trimmed = false;
+    let dropped = false;
+
+    for (const w of workWindows) {
+      const bCheckEnd = ev.isLive && bEnd === bStart ? bStart + 60_000 : bEnd;
+      const wCheckEnd = w.isLive && w.endMs === w.startMs ? w.startMs + 60_000 : w.endMs;
+      if (w.startMs < bCheckEnd && wCheckEnd > bStart) {
+        if (w.startMs > bStart) {
+          if (w.startMs < bEnd || ev.isLive) {
+            bEnd = Math.min(bEnd, w.startMs);
+            trimmed = true;
+          }
+        } else {
+          // Work started at or before break start: ignore tiny <=45s rounding seam from prior completed work
+          if (w.isLive || wCheckEnd - bStart > 45_000) {
+            dropped = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (dropped) continue;
+    if (trimmed) {
+      const newMins = Math.round((bEnd - bStart) / 60_000);
+      if (newMins <= 0) continue;
+      const newEndedAt = new Date(bEnd);
+      out.push({
+        ...ev,
+        endedAt: newEndedAt,
+        minutes: newMins,
+        isLive: false,
+        shift: resolveShiftFromWindow(ev.startedAt, newEndedAt, ev.shift),
+      });
+    } else {
+      out.push(ev);
+    }
+  }
+  return out;
+}
+
 export function buildOperatorDailyBreakdown(params: {
   operatorName: string;
   faults: FaultRecord[];
@@ -588,35 +724,47 @@ export function buildOperatorDailyBreakdown(params: {
     fault.breakLogs.forEach((b, idx) => {
       const bStart = parseIsoOrNull(b.startedAt);
       if (!bStart) return;
-      const bEnd = parseIsoOrNull(b.resumedAt);
-      const isLive = !bEnd && fault.status === 'Duraklatıldı';
+      const rawEnd = parseIsoOrNull(b.resumedAt);
+      const rawIsLive = !rawEnd && fault.status === 'Duraklatıldı';
 
       if (
         !isBreakAttributedToOperator(
           fault,
           bStart.getTime(),
-          bEnd ? bEnd.getTime() : null,
+          rawEnd ? rawEnd.getTime() : null,
           b.pausedBy,
           operatorName,
+          b.helperExitedAt,
         )
       ) {
         return;
       }
+
+      const helperExit = resolveHelperBreakExitedAt(b.helperExitedAt, operatorName);
+      const upperBoundMs = rawEnd ? rawEnd.getTime() : now.getTime();
+      const useHelperExit = Boolean(helperExit && helperExit.getTime() < upperBoundMs);
+      const bEnd = useHelperExit ? helperExit : rawEnd;
+      const isLive = useHelperExit ? false : rawIsLive;
 
       const refDate = bEnd ?? bStart;
       if (!matchesDayFilter(refDate, dayFilter, now)) return;
       const shift = resolveShiftFromWindow(bStart, bEnd ?? (isLive ? now : null), fault.shift);
       if (shiftFilter !== 'all' && shift !== shiftFilter) return;
 
-      const mins = bEnd
-        ? typeof b.minutes === 'number' && b.minutes > 0
-          ? b.minutes
-          : diffMinutes(bStart, bEnd)
-        : isLive
-          ? diffMinutes(bStart, now)
-          : typeof b.minutes === 'number'
-            ? b.minutes
-            : 0;
+      const mins =
+        useHelperExit && helperExit
+          ? diffMinutes(bStart, helperExit)
+          : bEnd
+            ? typeof b.minutes === 'number' && b.minutes > 0
+              ? b.minutes
+              : diffMinutes(bStart, bEnd)
+            : isLive
+              ? diffMinutes(bStart, now)
+              : typeof b.minutes === 'number'
+                ? b.minutes
+                : 0;
+
+      if (useHelperExit && mins <= 0) return;
 
       const isMeal = isMealBreakReason(b.reason);
       openBreakSignatures.push({
@@ -716,9 +864,11 @@ export function buildOperatorDailyBreakdown(params: {
     });
   }
 
-  // Split combined closed-fault perf logs around their intervening tea/meal breaks
+  // Split combined closed-fault perf logs around their intervening tea/meal breaks,
+  // then trim/drop any break overlapping this operator's own work blocks (e.g. helper exited during break)
   // Sort chronologically (earliest -> latest) so Admin reads the shift story top-to-bottom
-  const resolvedEvents = [...splitCombinedPerfWorkAroundBreaks(events)].sort(
+  const splitEvents = splitCombinedPerfWorkAroundBreaks(events);
+  const resolvedEvents = [...trimBreaksAgainstOperatorWork(splitEvents, now.getTime())].sort(
     (a, b) => a.sortMs - b.sortMs,
   );
 

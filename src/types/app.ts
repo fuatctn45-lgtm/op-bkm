@@ -22,6 +22,7 @@ export interface BreakLogEntry {
   resumedAt?: string | null;
   minutes?: number;
   pausedBy: string;
+  helperExitedAt?: Record<string, string>;
 }
 
 export interface InterventionEntry {
