@@ -911,9 +911,11 @@ export function AdminShiftWorkloadPanel({
                       }}
                       title="8 saatlik vardiya Gantt zaman çizelgesini aç"
                       className={`cursor-pointer transition-colors ${
-                        r.isOvertimeForShift
-                          ? 'bg-amber-500/[0.05] hover:bg-amber-500/[0.11]'
-                          : 'hover:bg-[#22D3EE]/[0.05]'
+                        r.hasHighGenelAlert
+                          ? 'bg-orange-500/[0.06] hover:bg-orange-500/[0.12]'
+                          : r.isOvertimeForShift
+                            ? 'bg-amber-500/[0.05] hover:bg-amber-500/[0.11]'
+                            : 'hover:bg-[#22D3EE]/[0.05]'
                       }`}
                     >
                       <td className="px-3 py-2.5">
@@ -929,6 +931,14 @@ export function AdminShiftWorkloadPanel({
                             <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/40">
                               <Clock className="h-2.5 w-2.5" aria-hidden="true" />
                               MESAİ
+                            </span>
+                          )}
+                          {r.hasHighGenelAlert && (
+                            <span
+                              title={`GENEL işlerde toplam ${r.genelMinutes} dk (${r.genelJobCount} kez · %${r.genelSharePct})`}
+                              className="inline-flex items-center gap-1 rounded border border-orange-400/55 bg-gradient-to-r from-rose-500/25 to-orange-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-200"
+                            >
+                              ⚠️ SÜREKLİ GENEL ({r.genelJobCount} kez · %{r.genelSharePct})
                             </span>
                           )}
                         </div>

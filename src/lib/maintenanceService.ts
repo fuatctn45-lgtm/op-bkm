@@ -2267,6 +2267,7 @@ export async function leaveFaultAsHelper(
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
   allOperators?: MaintenanceOperator[],
   sheetsWebhookUrl?: string | null,
+  helperNote?: string,
 ): Promise<{
   mins: number;
   logged: boolean;
@@ -2279,6 +2280,10 @@ export async function leaveFaultAsHelper(
   }
   const now = new Date();
   const nowIso = now.toISOString();
+  const cleanHelperNote = (helperNote ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  const helperActionText = cleanHelperNote
+    ? `YARDIMCI OLDU: ${cleanHelperNote}`.slice(0, 155)
+    : 'YARDIMCI OLDU';
   const path = `arizalar/${fault.id}`;
   const faultRef = doc(db, 'arizalar', fault.id);
 
@@ -2378,22 +2383,41 @@ export async function leaveFaultAsHelper(
           (logSettings.helperMinLogMinutes <= 0 ||
             pendingHelperMs >= logSettings.helperMinLogMinutes * 60000);
 
-        const settledInterventions = meetsThreshold
-          ? liveFault.interventions.map((seg) =>
-              seg.role === 'Yardımcı' &&
-              seg.pendingPerformanceLog === true &&
-              sameOperatorName(seg.operator, operator.name)
-                ? { ...seg, pendingPerformanceLog: false }
-                : seg,
-            )
-          : liveFault.interventions;
+        const lastHelperPendingIdx = liveFault.interventions.reduce(
+          (lastIdx, seg, idx) =>
+            seg.role === 'Yardımcı' &&
+            seg.pendingPerformanceLog === true &&
+            sameOperatorName(seg.operator, operator.name)
+              ? idx
+              : lastIdx,
+          -1,
+        );
+        const shouldAttachNoteToPending = Boolean(cleanHelperNote && lastHelperPendingIdx >= 0);
+
+        const settledInterventions =
+          meetsThreshold || shouldAttachNoteToPending
+            ? liveFault.interventions.map((seg, idx) => {
+                const isHelperPending =
+                  seg.role === 'Yardımcı' &&
+                  seg.pendingPerformanceLog === true &&
+                  sameOperatorName(seg.operator, operator.name);
+                if (!isHelperPending) return seg;
+                return {
+                  ...seg,
+                  ...(meetsThreshold ? { pendingPerformanceLog: false } : {}),
+                  ...(idx === lastHelperPendingIdx && cleanHelperNote
+                    ? { action: helperActionText, note: cleanHelperNote }
+                    : {}),
+                };
+              })
+            : liveFault.interventions;
 
         const perfEntriesToRecord = meetsThreshold
           ? buildDaySplitPerformanceEntries(
               pendingForHelper,
               operator.name,
               'Yardımcı',
-              'YARDIMCI OLDU',
+              helperActionText,
             )
           : [];
 
@@ -2468,7 +2492,9 @@ export async function leaveFaultAsHelper(
               }
             : {}),
           ...(breakLogsChanged ? { breakLogs: nextBreakLogs } : {}),
-          ...(meetsThreshold ? { interventions: settledInterventions } : {}),
+          ...(meetsThreshold || shouldAttachNoteToPending
+            ? { interventions: settledInterventions }
+            : {}),
           updatedAt: serverTimestamp(),
         });
 
@@ -2516,7 +2542,8 @@ export async function leaveFaultAsHelper(
       const entry: InterventionEntry = {
         operator: operator.name,
         role: 'Yardımcı',
-        action: 'YARDIMCI OLDU',
+        action: helperActionText,
+        ...(cleanHelperNote ? { note: cleanHelperNote } : {}),
         minutes: mins,
         startedAt: joinedAt.toISOString(),
         endedAt: nowIso,
@@ -2543,7 +2570,7 @@ export async function leaveFaultAsHelper(
             [...pendingForHelper, ...(shouldStoreSegment ? [entry] : [])],
             operator.name,
             'Yardımcı',
-            'YARDIMCI OLDU',
+            helperActionText,
           )
         : [];
 

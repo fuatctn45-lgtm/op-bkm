@@ -96,6 +96,14 @@ function isMealBreakReason(reason: string): boolean {
   return upper.includes('YEMEK');
 }
 
+export function extractHelperActionNote(action?: string | null): string | undefined {
+  const raw = (action || '').trim();
+  if (!raw) return undefined;
+  const match = /^YARDIMCI\s+OLDU\s*[:\-–—]\s*(.+)$/i.exec(raw);
+  const extracted = match?.[1]?.trim();
+  return extracted ? extracted : undefined;
+}
+
 function matchesDayFilter(
   refDate: Date | null,
   dayFilter: BreakdownDayFilter,
@@ -681,7 +689,9 @@ export function buildOperatorDailyBreakdown(params: {
         machine: fault.machine,
         jobType: fault.jobType,
         action: seg.action,
-        note: seg.note,
+        note:
+          seg.note ||
+          (seg.role === 'Yardımcı' ? extractHelperActionNote(seg.action) : undefined),
         minutes: mins,
         startedAt,
         endedAt,
@@ -875,13 +885,16 @@ export function buildOperatorDailyBreakdown(params: {
       (a) => a.machineNorm === machineNorm && Math.abs(a.closedMs - endMs) <= 180_000,
     );
 
+    const helperActionNote =
+      log.role === 'Yardımcı' ? extractHelperActionNote(log.action) : undefined;
+
     events.push({
       id: `perf-work::${log.id}`,
       kind: log.role === 'Yardımcı' ? 'work-helper' : 'work-primary',
       machine: log.machine,
       jobType: log.jobType,
       action: log.action,
-      note: matchedArchive?.workDone || undefined,
+      note: helperActionNote || matchedArchive?.workDone || undefined,
       minutes: Math.max(0, Math.round(log.minutes)),
       startedAt: startDate,
       endedAt: endDate,

@@ -45,7 +45,7 @@ interface ActiveJobViewProps {
     variation: PauseVariationKey,
     note?: string,
   ) => Promise<void>;
-  onLeaveAsHelper: (fault: FaultRecord) => Promise<void>;
+  onLeaveAsHelper: (fault: FaultRecord, helperNote?: string) => Promise<void>;
   onGoToFaults: () => void;
 }
 
@@ -119,6 +119,40 @@ function formatElapsedClock(start: Date | null, nowMs: number): string {
   return `${mm}:${ss}`;
 }
 
+const MIN_HELPER_NOTE_LEN = 10;
+
+function validateHelperWorkNote(raw: string): {
+  valid: boolean;
+  cleaned: string;
+  reason: string | null;
+} {
+  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  if (cleaned.length < MIN_HELPER_NOTE_LEN) {
+    return {
+      valid: false,
+      cleaned,
+      reason: `Çıkış için en az ${MIN_HELPER_NOTE_LEN} karakter anlamlı iş açıklaması yazın (${cleaned.length}/${MIN_HELPER_NOTE_LEN}).`,
+    };
+  }
+  const compact = cleaned.replace(/\s+/g, '').toLocaleLowerCase('tr-TR');
+  const freq = new Map<string, number>();
+  let maxCount = 0;
+  for (const ch of compact) {
+    const count = (freq.get(ch) ?? 0) + 1;
+    freq.set(ch, count);
+    if (count > maxCount) maxCount = count;
+  }
+  const hasLetter = /[a-zçğıöşü]/i.test(compact);
+  if (!hasLetter || freq.size < 4 || maxCount / compact.length > 0.55) {
+    return {
+      valid: false,
+      cleaned,
+      reason: 'Tekrarlı veya anlamsız karakterler yerine yaptığınız işi kısaca açıklayın.',
+    };
+  }
+  return { valid: true, cleaned, reason: null };
+}
+
 export function ActiveJobView({
   currentOperator,
   activeFault,
@@ -135,6 +169,7 @@ export function ActiveJobView({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pendingVariation, setPendingVariation] = useState<PauseVariationKey | null>(null);
   const [variationNote, setVariationNote] = useState('');
+  const [helperNote, setHelperNote] = useState('');
   const [showBreakPicker, setShowBreakPicker] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -142,6 +177,10 @@ export function ActiveJobView({
     ? getOperatorBreakInfo(activeFault, currentOperator.name)
     : null;
   const isBreakPaused = Boolean(myBreakInfo);
+
+  useEffect(() => {
+    setHelperNote('');
+  }, [activeFault?.id]);
 
   useEffect(() => {
     setNowMs(Date.now());
@@ -225,10 +264,14 @@ export function ActiveJobView({
     }
   };
 
+  const helperNoteCheck = validateHelperWorkNote(helperNote);
+
   const handleHelperExit = async () => {
+    if (!helperNoteCheck.valid) return;
     setBusy(true);
     try {
-      await onLeaveAsHelper(activeFault);
+      await onLeaveAsHelper(activeFault, helperNoteCheck.cleaned);
+      setHelperNote('');
     } finally {
       setBusy(false);
     }
@@ -417,17 +460,50 @@ export function ActiveJobView({
           </button>
 
           {isHelper && (
-            <div className="pt-0.5">
+            <div className="pt-0.5 space-y-2.5">
               {canBypassQr || isSecondQrUnlocked ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleHelperExit()}
-                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/50 bg-[#22D3EE]/15 px-4 text-sm font-extrabold text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-[0.99] disabled:opacity-50"
-                >
-                  <LogOut className="h-4 w-4" aria-hidden="true" />
-                  <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık'}</span>
-                </button>
+                <div className="space-y-2.5 rounded-xl border border-[#22D3EE]/35 bg-black/35 p-3 text-left">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="helper-break-exit-note"
+                      className="text-xs font-bold text-white"
+                    >
+                      Yaptığınız İş Açıklaması{' '}
+                      <span className="text-amber-300">(Zorunlu · en az 10 karakter)</span>
+                    </label>
+                    <span
+                      className={`font-mono text-[11px] font-bold tabular-nums ${
+                        helperNoteCheck.valid ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {helperNoteCheck.cleaned.length}/120
+                    </span>
+                  </div>
+                  <textarea
+                    id="helper-break-exit-note"
+                    rows={2}
+                    maxLength={120}
+                    value={helperNote}
+                    onChange={(e) => setHelperNote(e.target.value)}
+                    disabled={busy}
+                    placeholder="Örn: Kayış gerginliği ayarlandı, rulman sökümüne yardım edildi..."
+                    className="w-full rounded-xl border border-white/15 bg-[#0D1013] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#22D3EE] focus:outline-none disabled:opacity-50"
+                  />
+                  {!helperNoteCheck.valid && helperNoteCheck.reason && (
+                    <p className="text-[11px] font-medium text-amber-300">
+                      {helperNoteCheck.reason}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || !helperNoteCheck.valid}
+                    onClick={() => void handleHelperExit()}
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/50 bg-[#22D3EE]/15 px-4 text-sm font-extrabold text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık & Süremi Kaydet'}</span>
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -499,18 +575,51 @@ export function ActiveJobView({
           </button>
         </section>
       ) : !isPrimary ? (
-        <section className="rounded-xl border border-white/10 bg-[#14171A] p-5 space-y-3">
+        <section className="rounded-xl border border-white/10 bg-[#14171A] p-5 space-y-3.5">
           <div>
             <h3 className="text-sm font-bold text-white">Yardımcı Bakımcı İşlemi</h3>
             <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-              Desteğiniz tamamlandığında ana operatörden bağımsız çıkış yapabilir veya çay/yemek molasına çıkabilirsiniz. Molaya çıktığınızda yalnızca sizin süreniz durur, ekip arkadaşlarınız kesintisiz devam eder.
+              Desteğiniz tamamlandığında yaptığınız işi kısaca yazarak çıkış yapabilir veya çay/yemek molasına çıkabilirsiniz. Molaya çıktığınızda yalnızca sizin süreniz durur, ekip arkadaşlarınız kesintisiz devam eder.
             </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="helper-exit-work-note"
+                className="text-xs font-bold text-white"
+              >
+                Yaptığınız İş Açıklaması{' '}
+                <span className="text-amber-300">(Zorunlu · en az 10 karakter)</span>
+              </label>
+              <span
+                className={`font-mono text-[11px] font-bold tabular-nums ${
+                  helperNoteCheck.valid ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {helperNoteCheck.cleaned.length}/120
+              </span>
+            </div>
+            <textarea
+              id="helper-exit-work-note"
+              rows={3}
+              maxLength={120}
+              value={helperNote}
+              onChange={(e) => setHelperNote(e.target.value)}
+              disabled={busy}
+              placeholder="Örn: Sensör kablosu yenilendi, motor sökümüne ve temizliğe yardım edildi..."
+              className="w-full rounded-xl border border-white/15 bg-[#0D1013] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#22D3EE] focus:outline-none disabled:opacity-50"
+            />
+            {!helperNoteCheck.valid && helperNoteCheck.reason && (
+              <p className="text-[11px] font-medium text-amber-300">
+                {helperNoteCheck.reason}
+              </p>
+            )}
           </div>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !helperNoteCheck.valid}
             onClick={() => void handleHelperExit()}
-            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-50"
+            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#22D3EE] px-4 text-sm font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
             <span>{busy ? 'Çıkış yapılıyor...' : 'Yardımcılıktan Çık & Süremi Kaydet'}</span>

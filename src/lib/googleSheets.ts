@@ -1141,6 +1141,14 @@ function formatFlowActionLabelTr_(action, isHelper, isLive) {
   return 'Müdahalede';
 }
 
+function extractHelperActionNoteTr_(action, explicitNote) {
+  var n = String(explicitNote || '').replace(/\\s+/g, ' ').trim();
+  if (n) return n;
+  var raw = String(action || '').replace(/\\s+/g, ' ').trim();
+  var m = /^YARDIMCI\\s+OLDU\\s*[:\\-–—]\\s*(.+)$/i.exec(raw);
+  return m && m[1] ? String(m[1]).trim() : '';
+}
+
 function splitCombinedPerfWorkAroundBreaksTr_(rawEvents) {
   var allBreaks = [];
   var perfWorkEvents = [];
@@ -1390,6 +1398,7 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
       kind: ev.kind,
       machine: ev.machine,
       action: ev.action,
+      note: ev.note || '',
       isLive: Boolean(ev.isLive),
       clippedFromEnd: clippedFromEnd,
       clipStartMs: cStart,
@@ -1421,7 +1430,9 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
       var isHelper = item.kind === 'work-helper';
       var actLabel = formatFlowActionLabelTr_(item.action, isHelper, item.isLive);
       if (isHelper) {
-        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) [Yardımcı] - ' + actLabel);
+        var helperNote = !item.isLive ? extractHelperActionNoteTr_(item.action, item.note) : '';
+        var noteSuffix = helperNote ? (' (' + helperNote.slice(0, 80) + ')') : '';
+        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) [Yardımcı] - ' + actLabel + noteSuffix);
       } else {
         lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) - ' + actLabel);
       }
@@ -1848,6 +1859,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           kind: sIsHelper ? 'work-helper' : 'work-primary',
           machine: fMac,
           action: readFsStr(segMap, ['action']),
+          note: readFsStr(segMap, ['note']),
           minutes: sCalcMins,
           startMs: sStartMs,
           endMs: sEndMs,

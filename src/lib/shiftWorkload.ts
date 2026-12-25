@@ -4,7 +4,11 @@ import {
   isOperatorBreakPausedOnFault,
   sameOperatorName,
 } from './maintenanceService';
-import { buildOperatorShiftGantt, type GanttBarItem } from './operatorBreakdown';
+import {
+  buildOperatorShiftGantt,
+  extractHelperActionNote,
+  type GanttBarItem,
+} from './operatorBreakdown';
 import { resolveOperatorScheduledStatus } from './shiftSchedule';
 import type {
   ArchivedFaultRecord,
@@ -105,6 +109,14 @@ export interface OperatorShiftSummaryRow {
   scheduledStatus: 'planned_shift' | 'planned_overtime' | 'off_shift' | 'unscheduled';
   scheduledLabel: string;
   hasAnyActivity: boolean;
+  genelJobCount: number;
+  genelMinutes: number;
+  genelSharePct: number;
+  hasHighGenelAlert: boolean;
+}
+
+export function isGenelMachineName(machine: string | null | undefined): boolean {
+  return (machine || '').toLocaleUpperCase('tr-TR').includes('GENEL');
 }
 
 function pad2(n: number): string {
@@ -498,6 +510,8 @@ export function buildShiftWorkloadReport(input: {
     const closedMachineSet = new Set<string>();
     const movementCountMap = new Map<string, number>();
     let workedOtherShiftRecently = false;
+    let genelJobCount = 0;
+    let genelMinutes = 0;
 
     // 1. Completed performance logs inside target shift window (+ multi-shift lookback check)
     for (const log of input.performanceLogs) {
@@ -543,6 +557,10 @@ export function buildShiftWorkloadReport(input: {
       if (!endedInWindow && mins <= 0) continue;
 
       completedMinutes += mins;
+      if (isGenelMachineName(log.machine)) {
+        genelJobCount += 1;
+        genelMinutes += mins;
+      }
 
       if (endedInWindow) {
         if (isClosureAction(log.action)) {
@@ -595,6 +613,10 @@ export function buildShiftWorkloadReport(input: {
         if (!endedInWindow && mins <= 0) continue;
 
         completedMinutes += mins;
+        if (isGenelMachineName(fault.machine)) {
+          genelJobCount += 1;
+          genelMinutes += mins;
+        }
         if (endedInWindow) {
           const label = classifyMovementAction(entry.action);
           movementCountMap.set(label, (movementCountMap.get(label) ?? 0) + 1);
@@ -637,7 +659,15 @@ export function buildShiftWorkloadReport(input: {
     }
 
     const liveMinutes = isCurrentShift && activeJob ? activeJob.liveMinutes : 0;
+    if (isCurrentShift && activeJob && isGenelMachineName(activeJob.fault.machine)) {
+      genelJobCount += 1;
+      genelMinutes += liveMinutes;
+    }
     const totalMinutes = completedMinutes + liveMinutes;
+    const genelSharePct =
+      totalMinutes > 0 ? Math.min(100, Math.round((genelMinutes / totalMinutes) * 100)) : 0;
+    const hasHighGenelAlert =
+      genelJobCount >= 2 || (totalMinutes >= 30 && genelSharePct >= 60);
 
     const movementLabels = Array.from(movementCountMap.entries()).map(([label, count]) =>
       count > 1 ? `${label} (${count})` : label,
@@ -690,6 +720,10 @@ export function buildShiftWorkloadReport(input: {
       scheduledStatus: scheduledMatch.status,
       scheduledLabel: scheduledMatch.label,
       hasAnyActivity,
+      genelJobCount,
+      genelMinutes,
+      genelSharePct,
+      hasHighGenelAlert,
     };
   });
 
@@ -797,7 +831,16 @@ function formatGanttBarFlowLine(
   const actionLabel = formatFlowActionLabel(bar.event.action, isHelper, bar.event.isLive);
 
   if (isHelper) {
-    return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) [Yardımcı] - ${actionLabel}`;
+    const helperNote = !bar.event.isLive
+      ? (
+          extractHelperActionNote(bar.event.action) ||
+          (bar.event.id.startsWith('open-seg::') ? (bar.event.note || '').trim() : '')
+        )
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '';
+    const noteSuffix = helperNote ? ` (${helperNote.slice(0, 80)})` : '';
+    return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) [Yardımcı] - ${actionLabel}${noteSuffix}`;
   }
   return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) - ${actionLabel}`;
 }

@@ -18,12 +18,14 @@ import { getJobTypePushStyle } from '../../lib/jobTypeColors';
 import { formatShortOperatorName } from '../../lib/maintenanceService';
 import {
   buildOperatorShiftGantt,
+  extractHelperActionNote,
   getGanttBarExitMeta,
   type GanttBarItem,
   type GanttTransition,
   type GanttTransitionKind,
   type ShiftKey,
 } from '../../lib/operatorBreakdown';
+import { isGenelMachineName } from '../../lib/shiftWorkload';
 import type {
   ArchivedFaultRecord,
   FaultRecord,
@@ -450,6 +452,53 @@ export function OperatorBreakdownModal({
   const toX = (pct: number) => (pct / 100) * trackWidth;
   const laneCenterY = (idx: number) => idx * ROW_HEIGHT + ROW_HEIGHT / 2;
 
+  const genelAudit = useMemo(() => {
+    let genelJobCount = 0;
+    let genelMinutes = 0;
+    let totalWorkMins = 0;
+    for (const bar of gantt.bars) {
+      if (bar.event.kind !== 'work-primary' && bar.event.kind !== 'work-helper') continue;
+      totalWorkMins += bar.clippedMinutes;
+      if (isGenelMachineName(bar.event.machine)) {
+        genelJobCount += 1;
+        genelMinutes += bar.clippedMinutes;
+      }
+    }
+    const baseTotal = Math.max(totalWorkMins, gantt.totalWorkMinutes);
+    const genelSharePct =
+      baseTotal > 0 ? Math.min(100, Math.round((genelMinutes / baseTotal) * 100)) : 0;
+    const hasHighGenelAlert =
+      genelJobCount >= 2 || (baseTotal >= 30 && genelSharePct >= 60);
+    return { genelJobCount, genelMinutes, genelSharePct, hasHighGenelAlert };
+  }, [gantt.bars, gantt.totalWorkMinutes]);
+
+  const helperWorkNotes = useMemo(() => {
+    const out: {
+      barId: string;
+      range: string;
+      machine: string;
+      minutes: number;
+      note: string;
+      isGenel: boolean;
+    }[] = [];
+    for (const bar of gantt.bars) {
+      if (bar.event.kind !== 'work-helper') continue;
+      const helperNote =
+        extractHelperActionNote(bar.event.action) ||
+        (bar.event.id.startsWith('open-seg::') ? bar.event.note?.trim() : undefined);
+      if (!helperNote) continue;
+      out.push({
+        barId: bar.id,
+        range: formatBarRange(bar),
+        machine: bar.event.machine,
+        minutes: bar.clippedMinutes,
+        note: helperNote,
+        isGenel: isGenelMachineName(bar.event.machine),
+      });
+    }
+    return out;
+  }, [gantt.bars]);
+
   return (
     <div
       role="dialog"
@@ -485,6 +534,14 @@ export function OperatorBreakdownModal({
               {gantt.breaks.activeBreakReason && (
                 <span className="rounded-md border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
                   Şu an {gantt.breaks.activeBreakReason}
+                </span>
+              )}
+              {genelAudit.hasHighGenelAlert && (
+                <span
+                  title={`GENEL işlerde toplam ${genelAudit.genelMinutes} dk`}
+                  className="rounded-md border border-orange-400/55 bg-gradient-to-r from-rose-500/25 to-orange-500/25 px-2 py-0.5 font-mono text-[10px] font-extrabold text-orange-200"
+                >
+                  ⚠️ SÜREKLİ GENEL ({genelAudit.genelJobCount} kez · %{genelAudit.genelSharePct})
                 </span>
               )}
             </div>
@@ -612,6 +669,64 @@ export function OperatorBreakdownModal({
               </div>
             </div>
           </div>
+
+          {/* Frequent GENEL Audit Banner */}
+          {genelAudit.hasHighGenelAlert && (
+            <div className="rounded-xl border border-orange-400/50 bg-gradient-to-r from-rose-950/55 to-orange-950/45 px-3.5 py-2.5 text-xs text-orange-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-extrabold text-orange-200">
+                  ⚠️ SÜREKLİ GENEL UYARISI · {genelAudit.genelJobCount} kez · %
+                  {genelAudit.genelSharePct}
+                </span>
+                <span className="font-mono text-[11px] font-bold tabular-nums text-orange-200">
+                  GENEL Toplam: {formatTrDuration(genelAudit.genelMinutes)}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-orange-100/85">
+                Bu vardiyada <strong className="text-white">GENEL</strong> kodlu işlere sık giriş tespit edildi. Yardımcı çıkış açıklamalarını ve geçiş akışını aşağıdan denetleyebilirsiniz.
+              </p>
+            </div>
+          )}
+
+          {/* Helper Exit Work Descriptions Audit Strip */}
+          {helperWorkNotes.length > 0 && (
+            <div className="rounded-xl border border-indigo-400/35 bg-indigo-950/25 px-3.5 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] font-extrabold uppercase tracking-wider text-indigo-300">
+                  Yardımcı Çıkış İş Açıklamaları ({helperWorkNotes.length})
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {helperWorkNotes.map((item) => (
+                  <button
+                    key={item.barId}
+                    type="button"
+                    onClick={() => {
+                      setViewMode('gantt');
+                      setSelectedTransitionId(null);
+                      setSelectedBarId(item.barId);
+                    }}
+                    className="flex w-full flex-col gap-0.5 rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-left transition-colors hover:border-indigo-400/45 hover:bg-black/45"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="font-bold text-white">
+                        {item.machine}
+                        {item.isGenel && (
+                          <span className="ml-1.5 rounded bg-orange-500/25 px-1 py-0.5 font-mono text-[9px] font-extrabold text-orange-200">
+                            GENEL
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-[10px] text-indigo-200 tabular-nums">
+                        {item.range} · {formatTrDuration(item.minutes)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-indigo-100/95 break-words">{item.note}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 4 Summary KPI Cards */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1338,12 +1453,26 @@ export function OperatorBreakdownModal({
                               ? selectedBar.event.pausedBy
                                 ? `${formatShortOperatorName(selectedBar.event.pausedBy)} ile birlikte mola verildi`
                                 : 'Arıza mola için duraklatıldı'
-                              : selectedBar.event.action}
+                              : selectedBar.event.kind === 'work-helper' &&
+                                  extractHelperActionNote(selectedBar.event.action)
+                                ? 'YARDIMCI OLDU'
+                                : selectedBar.event.action}
                           </div>
                           {selectedBar.event.note && (
-                            <p className="mt-1.5 rounded-md border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-zinc-200 break-words">
-                              {selectedBar.event.note}
-                            </p>
+                            <div
+                              className={`mt-1.5 rounded-md border px-2.5 py-1.5 text-xs break-words ${
+                                selectedBar.event.kind === 'work-helper'
+                                  ? 'border-indigo-400/35 bg-indigo-950/35 text-indigo-100'
+                                  : 'border-white/10 bg-black/30 text-zinc-200'
+                              }`}
+                            >
+                              {selectedBar.event.kind === 'work-helper' && (
+                                <span className="mr-1.5 font-mono text-[10px] font-extrabold uppercase text-indigo-300">
+                                  Yardımcı İş Açıklaması:
+                                </span>
+                              )}
+                              <span>{selectedBar.event.note}</span>
+                            </div>
                           )}
 
                           {/* Incoming / Outgoing transition quick links */}
@@ -1559,16 +1688,31 @@ export function OperatorBreakdownModal({
                                   </>
                                 ) : (
                                   <>
-                                    <span>{ev.action}</span>
+                                    <span>
+                                      {isHelper && extractHelperActionNote(ev.action)
+                                        ? 'YARDIMCI OLDU'
+                                        : ev.action}
+                                    </span>
                                     {ev.jobType ? ` · ${ev.jobType}` : ''}
                                   </>
                                 )}
                               </div>
 
                               {ev.note && (
-                                <p className="mt-1 rounded-md border border-white/10 bg-black/25 px-2 py-1 text-[11px] text-zinc-300 break-words">
-                                  {ev.note}
-                                </p>
+                                <div
+                                  className={`mt-1 rounded-md border px-2 py-1 text-[11px] break-words ${
+                                    isHelper
+                                      ? 'border-indigo-400/35 bg-indigo-950/30 text-indigo-100'
+                                      : 'border-white/10 bg-black/25 text-zinc-300'
+                                  }`}
+                                >
+                                  {isHelper && (
+                                    <span className="mr-1 font-mono text-[10px] font-bold uppercase text-indigo-300">
+                                      Yardımcı İş Açıklaması:
+                                    </span>
+                                  )}
+                                  <span>{ev.note}</span>
+                                </div>
                               )}
                             </div>
                           </div>

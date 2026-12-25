@@ -109,7 +109,11 @@ export function QrScannerModal({
     if (handledRef.current || verifying || pendingBind || verifiedReadyCode) return;
     const trimmed = rawCode.trim();
     if (!trimmed) {
-      setError('Lütfen makine üzerindeki QR kodunu okutun veya manuel girin.');
+      setError(
+        isAdmin
+          ? 'Lütfen makine üzerindeki QR kodunu okutun veya manuel girin.'
+          : 'Lütfen makine üzerindeki QR kodunu kamera ile okutun.',
+      );
       return;
     }
 
@@ -232,6 +236,7 @@ export function QrScannerModal({
 
   const handleManualSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     void handleCandidateCode(manualCode, 'manual');
   };
 
@@ -375,7 +380,9 @@ export function QrScannerModal({
             {cameraState === 'unavailable' && (
               <div className="space-y-3 px-4 py-4 text-center text-xs text-zinc-400">
                 <p>
-                  Kamera izni verilmedi veya cihazda arka kamera açılamadı. Tarayıcı / Android uygulama kamera iznini açıp tekrar deneyin veya aşağıdan makine kodunu manuel girin.
+                  {isAdmin
+                    ? 'Kamera izni verilmedi veya cihazda arka kamera açılamadı. Tarayıcı / Android uygulama kamera iznini açıp tekrar deneyin veya aşağıdan makine kodunu manuel girin.'
+                    : "Kamera veya QR etiket okunamıyorsa kamerayı yeniden başlatın; etiket hasarlıysa Yönetici'den geçici QR izni isteyin."}
                 </p>
                 <button
                   type="button"
@@ -471,8 +478,8 @@ export function QrScannerModal({
           </div>
         )}
 
-        {/* Manual fallback when QR label is damaged/dirty or camera cannot read */}
-        {!verifiedReadyCode && !pendingBind && (
+        {/* Manual fallback strictly restricted to Admins */}
+        {isAdmin && !verifiedReadyCode && !pendingBind && (
           <div className="mt-3 border-t border-white/10 pt-3">
             {!manualOpen ? (
               <button

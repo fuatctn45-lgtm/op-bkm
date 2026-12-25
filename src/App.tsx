@@ -1391,7 +1391,7 @@ export default function App() {
     }
     setQrScanIntent({
       fault: liveTarget,
-      purpose: isHelperOnFault ? 'helper-exit' : 'unlock-actions',
+      purpose: 'unlock-actions',
     });
   };
 
@@ -1399,14 +1399,22 @@ export default function App() {
     if (!qrScanIntent || !currentOperator) return;
     const liveTarget = faults.find((f) => f.id === qrScanIntent.fault.id) ?? qrScanIntent.fault;
     if (qrScanIntent.purpose === 'helper-exit') {
-      await handleLeaveAsHelper(liveTarget, { rethrowOnError: true });
+      await handleLeaveAsHelper(liveTarget, undefined, { rethrowOnError: true });
       return;
     }
     if (qrScanIntent.purpose === 'unlock-actions') {
+      const isHelperOnTarget =
+        !sameOperatorName(liveTarget.assignedTo, currentOperator.name) &&
+        liveTarget.helpers.some((h) => sameOperatorName(h, currentOperator.name));
       setSecondQrUnlockedFaultId(liveTarget.id);
       setQrScanIntent(null);
       setActiveTab('active');
-      showToast('success', `${liveTarget.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+      showToast(
+        'success',
+        isHelperOnTarget
+          ? `${liveTarget.machine}: 2. QR doğrulandı, yapılan iş açıklamasını yazıp yardımcılıktan çıkış yapabilirsiniz.`
+          : `${liveTarget.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`,
+      );
       return;
     }
     if (qrScanIntent.purpose === 'pause-break') {
@@ -1461,6 +1469,7 @@ export default function App() {
 
   const handleLeaveAsHelper = async (
     fault: FaultRecord,
+    helperNote?: string,
     options?: { rethrowOnError?: boolean },
   ) => {
     if (!currentOperator || helperExitInFlightRef.current) return;
@@ -1474,6 +1483,7 @@ export default function App() {
           logSettings,
           operators,
           sheetsWebhookUrl || null,
+          helperNote,
         );
       if (updatedFault) {
         setFaults((prev) => prev.map((f) => (f.id === updatedFault.id ? updatedFault : f)));
@@ -2586,6 +2596,10 @@ export default function App() {
         const isPauseBreak = qrScanIntent.purpose === 'pause-break';
         const isResumeBreak = qrScanIntent.purpose === 'resume-break';
         const isHelperExit = qrScanIntent.purpose === 'helper-exit';
+        const isHelperUnlock =
+          qrScanIntent.purpose === 'unlock-actions' &&
+          !sameOperatorName(target.assignedTo, currentOperator.name) &&
+          target.helpers.some((h) => sameOperatorName(h, currentOperator.name));
         const isJoiningHelper =
           qrScanIntent.purpose === 'start' &&
           target.status === 'Müdahalede' &&
@@ -2600,13 +2614,15 @@ export default function App() {
             ? 'QR Okutma — Moladan Dönüş · Bakıma Devam Et'
             : isHelperExit
               ? '2. QR Okutma — Yardımcılıktan Çık'
-              : qrScanIntent.purpose === 'unlock-actions'
-                ? '2. QR Okutma — İşlem Seçeneklerini Aç'
-                : isJoiningHelper
-                  ? '1. QR Okutma — Yardımcı Olarak Katıl'
-                  : isResuming
-                    ? '1. QR Okutma — Bakıma Devam Et'
-                    : '1. QR Okutma — Bakıma Başla';
+              : isHelperUnlock
+                ? '2. QR Okutma — Yardımcı Çıkışını Aç'
+                : qrScanIntent.purpose === 'unlock-actions'
+                  ? '2. QR Okutma — İşlem Seçeneklerini Aç'
+                  : isJoiningHelper
+                    ? '1. QR Okutma — Yardımcı Olarak Katıl'
+                    : isResuming
+                      ? '1. QR Okutma — Bakıma Devam Et'
+                      : '1. QR Okutma — Bakıma Başla';
 
         const confirmButtonLabel = isPauseBreak
           ? `Duraklat · ${qrScanIntent.breakReason ?? 'Mola'}`
@@ -2661,12 +2677,17 @@ export default function App() {
                 pairedBy: currentOperator.name,
               });
               if (qrScanIntent.purpose === 'helper-exit') {
-                await handleLeaveAsHelper(target, { rethrowOnError: true });
+                await handleLeaveAsHelper(target, undefined, { rethrowOnError: true });
               } else if (qrScanIntent.purpose === 'unlock-actions') {
                 setSecondQrUnlockedFaultId(target.id);
                 setQrScanIntent(null);
                 setActiveTab('active');
-                showToast('success', `${target.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`);
+                showToast(
+                  'success',
+                  isHelperUnlock
+                    ? `${target.machine}: 2. QR doğrulandı, yapılan iş açıklamasını yazıp yardımcılıktan çıkış yapabilirsiniz.`
+                    : `${target.machine}: 2. QR doğrulandı, işlem seçenekleri açıldı.`,
+                );
               } else if (qrScanIntent.purpose === 'pause-break') {
                 await executePauseBreak(target, qrScanIntent.breakReason ?? 'Çay Molası', {
                   rethrowOnError: true,
