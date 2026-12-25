@@ -840,7 +840,8 @@ function formatGanttBarFlowLine(
           .trim()
       : '';
     const noteSuffix = helperNote ? ` (${helperNote.slice(0, 80)})` : '';
-    return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) [Yardımcı] - ${actionLabel}${noteSuffix}`;
+    const durTxt = mins <= 0 && !bar.event.isLive ? '<1 dk' : `${mins} dk`;
+    return `${startTxt} - ${endTxt} | ${machine} (${durTxt}) [Yardımcı] - ${actionLabel}${noteSuffix}`;
   }
   return `${startTxt} - ${endTxt} | ${machine} (${mins} dk) - ${actionLabel}`;
 }

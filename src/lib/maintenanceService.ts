@@ -2204,6 +2204,7 @@ export async function startOrJoinFaultWithQr(
         activeStartedAt: serverTimestamp(),
         breakPausedAt: null,
         breakReason: null,
+        pausedOperators: {},
         waitingLogs: closedWaitingLogs,
         responseMinutes,
         updatedAt: serverTimestamp(),
@@ -2222,6 +2223,7 @@ export async function startOrJoinFaultWithQr(
           activeStartedAt: now,
           breakPausedAt: null,
           breakReason: null,
+          pausedOperators: {},
           waitingLogs: closedWaitingLogs,
           responseMinutes,
         },
@@ -3184,7 +3186,33 @@ export async function applyFaultPauseVariation(
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
   sheetsWebhookUrl?: string | null,
 ): Promise<{ heldHelpersCount: number }> {
-  const liveFault = (await fetchLiveFaultOrFallback(fault)) ?? fault;
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
+  }
+  let liveFault: FaultRecord;
+  try {
+    const liveSnap = await getDoc(doc(db, 'arizalar', fault.id));
+    recordFirestoreReads(1, 'arizalar', false);
+    if (!liveSnap.exists()) {
+      await releaseOperatorLocksByName(operator, allOperators);
+      throw new Error('Bu arıza daha önce kapatılmış veya silinmiş; iş kilidiniz temizlendi.');
+    }
+    liveFault = normalizeFaultDoc(liveSnap.id, liveSnap.data() as Record<string, unknown>);
+  } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
+    throw error;
+  }
+  if (liveFault.status === 'Kapandı') {
+    await releaseOperatorLocksByName(operator, allOperators);
+    throw new Error('Bu arıza zaten kapatılmış; iş kilidiniz temizlendi.');
+  }
+  const isAdminOp = operator.role === 'admin' || operator.discipline === 'Admin';
+  if (!isAdminOp && !sameOperatorName(liveFault.assignedTo, operator.name)) {
+    await releaseOperatorLocksByName(operator, allOperators);
+    throw new Error('Bu arıza artık başka bir operatör üzerinde görünüyor; işlem iptal edildi.');
+  }
   const now = new Date();
   const nowIso = now.toISOString();
   const meta = VARIATION_META[variation];
@@ -3385,9 +3413,31 @@ export async function applyFaultPauseVariation(
       ]
     : liveFault.waitingLogs;
 
+  // Build ONE atomic writeBatch(db) for fault status update + all known operator lock releases
+  const knownOperatorIds = new Set(allOperators.map((op) => op.id));
+  const unlockIds = new Set<string>();
+  if (operator.id && knownOperatorIds.has(operator.id)) unlockIds.add(operator.id);
+  for (const op of allOperators) {
+    if (
+      op.id === operator.id ||
+      sameOperatorName(op.name, operator.name) ||
+      op.activeFaultId === liveFault.id ||
+      liveFault.helpers.some((h) => sameOperatorName(h, op.name))
+    ) {
+      unlockIds.add(op.id);
+    }
+  }
+  const clearedLock = {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  };
+
   const path = `arizalar/${liveFault.id}`;
   try {
-    await updateDoc(doc(db, 'arizalar', liveFault.id), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'arizalar', liveFault.id), {
       status: meta.status,
       assignedTo: null,
       activeStartedAt: null,
@@ -3406,30 +3456,24 @@ export async function applyFaultPauseVariation(
         : liveFault.totalDowntimeMinutes,
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-
-  // Unlock primary + all active helpers so helpers can move to other work
-  const unlockIds = new Set<string>();
-  if (operator.id) unlockIds.add(operator.id);
-  for (const op of allOperators) {
-    if (
-      op.id === operator.id ||
-      sameOperatorName(op.name, operator.name) ||
-      op.activeFaultId === liveFault.id ||
-      liveFault.helpers.some((h) => sameOperatorName(h, op.name))
-    ) {
-      unlockIds.add(op.id);
+    for (const opId of unlockIds) {
+      batch.update(doc(db, 'bakimOplari', opId), {
+        ...clearedLock,
+        updatedAt: serverTimestamp(),
+      });
     }
-  }
-  for (const opId of unlockIds) {
-    await setOperatorLock(opId, {
-      activeFaultId: null,
-      activeFaultMachine: null,
-      activeRole: null,
-      activeJobKind: null,
-    });
+    await batch.commit();
+    recordFirestoreWrites(1 + unlockIds.size);
+    if (unlockIds.size > 0) {
+      updateOperatorsCacheAndNotify((prev) =>
+        prev.map((op) => (unlockIds.has(op.id) ? { ...op, ...clearedLock } : op)),
+      );
+    }
+  } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
   // Log BOTH primary operator AND qualifying helpers immediately so daily shift totals stay accurate
@@ -3776,15 +3820,52 @@ export async function closeFaultArchiveToSheetsAndDelete(
 ): Promise<{
   sheetSynced: boolean;
   sheetError?: string;
+  alreadyClosed?: boolean;
   closedHelpersCount: number;
   processedHelpersCount: number;
   queuedOffline?: boolean;
 }> {
   const offlineAtStart = isDeviceOffline();
-  // Always read the latest Firestore fault doc when online so helpers who joined/exited while the close sheet was open are never lost or left locked
-  const liveFault = offlineAtStart
-    ? fault
-    : ((await fetchLiveFaultOrFallback(fault)) ?? fault);
+  // Always read the latest Firestore fault doc when online to guard against double-close & stale ownership
+  let liveFault: FaultRecord = fault;
+  if (!offlineAtStart) {
+    try {
+      const liveSnap = await getDoc(doc(db, 'arizalar', fault.id));
+      recordFirestoreReads(1, 'arizalar', false);
+      if (!liveSnap.exists()) {
+        await releaseOperatorLocksByName(operator, allOperators);
+        return {
+          sheetSynced: true,
+          alreadyClosed: true,
+          closedHelpersCount: 0,
+          processedHelpersCount: 0,
+        };
+      }
+      liveFault = normalizeFaultDoc(liveSnap.id, liveSnap.data() as Record<string, unknown>);
+      if (liveFault.status === 'Kapandı') {
+        await releaseOperatorLocksByName(operator, allOperators);
+        return {
+          sheetSynced: true,
+          alreadyClosed: true,
+          closedHelpersCount: 0,
+          processedHelpersCount: 0,
+        };
+      }
+      const isAdminOp = operator.role === 'admin' || operator.discipline === 'Admin';
+      if (!isAdminOp && !sameOperatorName(liveFault.assignedTo, operator.name)) {
+        await releaseOperatorLocksByName(operator, allOperators);
+        throw new Error(
+          'Bu arıza artık başka bir operatör üzerinde görünüyor; kapatma iptal edildi.',
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('kapatma iptal edildi')) {
+        throw err;
+      }
+      recordFirestoreErrorIfQuota(err);
+      liveFault = fault;
+    }
+  }
 
   const {
     now,
@@ -4370,13 +4451,104 @@ export async function deleteOperatorProfile(opId: string): Promise<void> {
   }
 }
 
-export async function forceUnlockOperator(opId: string): Promise<void> {
-  await setOperatorLock(opId, {
-    activeFaultId: null,
-    activeFaultMachine: null,
-    activeRole: null,
-    activeJobKind: null,
-  });
+export async function forceUnlockOperator(
+  opId: string,
+  operator?: MaintenanceOperator | null,
+  activeFaults?: FaultRecord[],
+  allOperators?: MaintenanceOperator[],
+  logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  sheetsWebhookUrl?: string | null,
+): Promise<void> {
+  const targetOp = operator ?? allOperators?.find((op) => op.id === opId) ?? null;
+
+  if (targetOp && Array.isArray(activeFaults) && activeFaults.length > 0) {
+    const opsList = allOperators && allOperators.length > 0 ? allOperators : [targetOp];
+    for (const f of activeFaults) {
+      if (f.status === 'Kapandı') continue;
+
+      const isPrimaryOnFault = sameOperatorName(f.assignedTo, targetOp.name);
+      const isHelperOnFault = f.helpers.some((h) => sameOperatorName(h, targetOp.name));
+      const hasPausedEntry = Object.keys(f.pausedOperators ?? {}).some((k) =>
+        sameOperatorName(k, targetOp.name),
+      );
+
+      if (!isPrimaryOnFault && !isHelperOnFault && !hasPausedEntry) continue;
+
+      if (isPrimaryOnFault) {
+        if (f.status === 'Müdahalede' || f.status === 'Duraklatıldı') {
+          try {
+            await applyFaultPauseVariation(
+              f,
+              targetOp,
+              opsList,
+              'handover',
+              'Admin kilit açma ile devredildi',
+              logSettings,
+              sheetsWebhookUrl ?? null,
+            );
+            continue;
+          } catch {
+            // Fall back to direct fault cleanup below
+          }
+        }
+        const nextPaused: Record<string, { reason: BreakPauseReason; startedAt: string }> = {};
+        for (const [k, v] of Object.entries(f.pausedOperators ?? {})) {
+          if (!sameOperatorName(k, targetOp.name)) nextPaused[k] = v;
+        }
+        try {
+          await updateDoc(doc(db, 'arizalar', f.id), {
+            status: 'Arıza Devri',
+            assignedTo: null,
+            activeStartedAt: null,
+            breakPausedAt: null,
+            breakReason: null,
+            pausedOperators: nextPaused,
+            updatedAt: serverTimestamp(),
+          });
+          recordFirestoreWrites(1);
+        } catch {
+          // Proceed to unlock operator document
+        }
+      } else if (isHelperOnFault) {
+        try {
+          await leaveFaultAsHelper(
+            f,
+            targetOp,
+            logSettings,
+            opsList,
+            sheetsWebhookUrl ?? null,
+          );
+        } catch {
+          // Proceed to unlock operator document
+        }
+      } else if (hasPausedEntry) {
+        const nextPaused: Record<string, { reason: BreakPauseReason; startedAt: string }> = {};
+        for (const [k, v] of Object.entries(f.pausedOperators ?? {})) {
+          if (!sameOperatorName(k, targetOp.name)) nextPaused[k] = v;
+        }
+        try {
+          await updateDoc(doc(db, 'arizalar', f.id), {
+            pausedOperators: nextPaused,
+            updatedAt: serverTimestamp(),
+          });
+          recordFirestoreWrites(1);
+        } catch {
+          // Proceed to unlock operator document
+        }
+      }
+    }
+  }
+
+  if (targetOp) {
+    await releaseOperatorLocksByName(targetOp, allOperators);
+  } else {
+    await setOperatorLock(opId, {
+      activeFaultId: null,
+      activeFaultMachine: null,
+      activeRole: null,
+      activeJobKind: null,
+    });
+  }
 }
 
 export async function setOperatorQrBypass(

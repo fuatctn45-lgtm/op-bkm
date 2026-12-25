@@ -1367,7 +1367,9 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
     if (!eMs && sMs) eMs = sMs + Math.max(1, ev.minutes || 1) * 60000;
     if (!sMs || !eMs) continue;
     if (eMs < sMs) eMs = sMs;
-    var effEndMs = (ev.isLive && eMs === sMs) ? (sMs + 60000) : eMs;
+    var effEndMs = (eMs === sMs && (ev.isLive || ev.kind === 'work-helper'))
+      ? (sMs + (ev.isLive ? 60000 : 1000))
+      : eMs;
     var isWorkEv = ev.kind === 'work-primary' || ev.kind === 'work-helper';
 
     // Do not split early-start work (started within 15 min of shift end and crossing into next shift) into ending shift flow log
@@ -1432,7 +1434,8 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
       if (isHelper) {
         var helperNote = !item.isLive ? extractHelperActionNoteTr_(item.action, item.note) : '';
         var noteSuffix = helperNote ? (' (' + helperNote.slice(0, 80) + ')') : '';
-        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) [Yardımcı] - ' + actLabel + noteSuffix);
+        var durTxt = (mins <= 0 && !item.isLive) ? '<1 dk' : (mins + ' dk');
+        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + durTxt + ') [Yardımcı] - ' + actLabel + noteSuffix);
       } else {
         lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) - ' + actLabel);
       }
@@ -1848,18 +1851,21 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           ? Math.max(0, Math.round((sEndMs - sStartMs) / 60000))
           : sRawMins;
         parsedSegs.push({ opKey: sOpKey, startMs: sStartMs, endMs: sEndMs });
-        if (sCalcMins <= 0 || !sStartMs || !sEndMs) continue;
+        var sAction = readFsStr(segMap, ['action']);
+        var sNote = readFsStr(segMap, ['note']);
+        var sIsHelper = normTr(readFsStr(segMap, ['role'])) === 'YARDIMCI';
+        var sHasHelperNote = sIsHelper && Boolean(extractHelperActionNoteTr_(sAction, sNote));
+        if ((!sHasHelperNote && sCalcMins <= 0) || !sStartMs || !sEndMs) continue;
         if (sEndMs < flowLookbackMs || sStartMs > flowLookaheadMs) continue;
 
-        var sIsHelper = normTr(readFsStr(segMap, ['role'])) === 'YARDIMCI';
         pushOpenWorkSig_(sOpKey, { machineNorm: fMacNorm, isHelper: sIsHelper, endMs: sEndMs });
         pushOpFlowEvent_(sOpKey, {
           id: 'open-seg::' + ffIdx + '::' + fii,
           source: 'open-seg',
           kind: sIsHelper ? 'work-helper' : 'work-primary',
           machine: fMac,
-          action: readFsStr(segMap, ['action']),
-          note: readFsStr(segMap, ['note']),
+          action: sAction,
+          note: sNote,
           minutes: sCalcMins,
           startMs: sStartMs,
           endMs: sEndMs,
@@ -2078,7 +2084,8 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       (logMs >= endedShiftStartMs || (lPlannedEnded && !lPlannedPrev));
 
     var lIsHelper = lRoleNorm === 'YARDIMCI';
-    if (!lEarlyForNext && rawMins > 0 && logMs >= flowLookbackMs && segStartMs <= flowLookaheadMs) {
+    var lHasHelperNote = lIsHelper && Boolean(extractHelperActionNoteTr_(act, ''));
+    if (!lEarlyForNext && (rawMins > 0 || lHasHelperNote) && logMs >= flowLookbackMs && segStartMs <= flowLookaheadMs) {
       if (!hasMatchingWorkSig_(lKey, macNorm, lIsHelper, logMs)) {
         pushOpFlowEvent_(lKey, {
           id: 'perf-work::' + li,
@@ -3373,11 +3380,22 @@ export async function fetchLiveVeriSheet(
     source: 'default',
   };
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return fallback;
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    controller !== null ? setTimeout(() => controller.abort(), 4000) : null;
+
   try {
     const csvUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
       spreadsheetId,
     )}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(REFERENCE_SHEET_NAME)}&_t=${Date.now()}`;
-    const res = await fetch(csvUrl, { cache: 'no-store' });
+    const res = await fetch(csvUrl, {
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
     if (!res.ok) return fallback;
     const text = await res.text();
     if (!text || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
@@ -3387,6 +3405,8 @@ export async function fetchLiveVeriSheet(
     return parseVeriMatrix(rows, fallback);
   } catch {
     return fallback;
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
   }
 }
 

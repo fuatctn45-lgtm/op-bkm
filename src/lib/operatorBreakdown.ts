@@ -667,8 +667,13 @@ export function buildOperatorDailyBreakdown(params: {
           ? Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 60_000))
           : Math.max(0, Math.round(seg.minutes || 0));
 
+      const segHelperNote =
+        seg.role === 'Yardımcı'
+          ? seg.note?.trim() || extractHelperActionNote(seg.action)
+          : undefined;
       const minReq = seg.role === 'Yardımcı' ? helperMinLogMinutes : primaryMinLogMinutes;
-      if (mins <= 0 || (minReq > 0 && mins < minReq)) return;
+      const hasValidDuration = mins > 0 && (minReq <= 0 || mins >= minReq);
+      if (!hasValidDuration && !segHelperNote) return;
 
       const refDate = endedAt ?? startedAt ?? fault.startedAt ?? fault.createdAt;
       if (!matchesDayFilter(refDate, dayFilter, now)) return;
@@ -689,9 +694,7 @@ export function buildOperatorDailyBreakdown(params: {
         machine: fault.machine,
         jobType: fault.jobType,
         action: seg.action,
-        note:
-          seg.note ||
-          (seg.role === 'Yardımcı' ? extractHelperActionNote(seg.action) : undefined),
+        note: seg.note || segHelperNote,
         minutes: mins,
         startedAt,
         endedAt,
@@ -869,8 +872,11 @@ export function buildOperatorDailyBreakdown(params: {
     }
 
     // Work log: skip if already represented with exact segments from an open fault
+    const helperActionNote =
+      log.role === 'Yardımcı' ? extractHelperActionNote(log.action) : undefined;
     const minReq = log.role === 'Yardımcı' ? helperMinLogMinutes : primaryMinLogMinutes;
-    if (log.minutes <= 0 || (minReq > 0 && log.minutes < minReq)) continue;
+    const hasValidDuration = log.minutes > 0 && (minReq <= 0 || log.minutes >= minReq);
+    if (!hasValidDuration && !helperActionNote) continue;
 
     const endMs = endDate?.getTime() ?? 0;
     const alreadyCoveredByOpenFault = openWorkSignatures.some(
@@ -884,9 +890,6 @@ export function buildOperatorDailyBreakdown(params: {
     const matchedArchive = archiveNotes.find(
       (a) => a.machineNorm === machineNorm && Math.abs(a.closedMs - endMs) <= 180_000,
     );
-
-    const helperActionNote =
-      log.role === 'Yardımcı' ? extractHelperActionNote(log.action) : undefined;
 
     events.push({
       id: `perf-work::${log.id}`,
@@ -1285,9 +1288,11 @@ export function buildOperatorShiftGantt(params: {
     if (evStartMs === null || evEndMs === null) continue;
     if (evEndMs < evStartMs) evEndMs = evStartMs;
 
-    // For active live jobs just started (< 1 min), ensure visible sliver inside current shift
+    // For active live jobs or sub-minute helper exits with notes, ensure visible sliver inside shift
     const effectiveEndMs =
-      ev.isLive && evEndMs === evStartMs ? evStartMs + 60_000 : evEndMs;
+      evEndMs === evStartMs && (ev.isLive || ev.kind === 'work-helper')
+        ? evStartMs + (ev.isLive ? 60_000 : 1_000)
+        : evEndMs;
 
     if (effectiveEndMs <= windowStartMs || evStartMs >= windowEndMs) continue;
 

@@ -205,6 +205,8 @@ export default function App() {
   const [selectedActiveFaultId, setSelectedActiveFaultId] = useState<string | null>(null);
   const startInFlightRef = useRef(false);
   const helperExitInFlightRef = useRef(false);
+  const closeInFlightRef = useRef(false);
+  const variationInFlightRef = useRef(false);
   const [sessionOperator, setSessionOperator] = useState<MaintenanceOperator | null>(() => {
     try {
       const raw = localStorage.getItem(SAVED_OPERATOR_KEY);
@@ -378,6 +380,7 @@ export default function App() {
             } catch {
               // Ignore storage errors
             }
+            resetSessionUiState();
             setSessionOperator(null);
             showToast('error', 'Şifreniz veri sayfasında değiştirildi. Lütfen yeni şifrenizle giriş yapın.');
           } else {
@@ -1082,17 +1085,26 @@ export default function App() {
     }
   }, [currentOperator?.id, currentOperator?.name, faultsLoaded, faults]);
 
+  const resetSessionUiState = () => {
+    welcomeCheckedForOpRef.current = null;
+    setClosingFault(null);
+    setMachineChangeTargetFault(null);
+    setIncomingFaultBanner(null);
+    setWelcomeAssignedTasks(null);
+    setSecondQrUnlockedFaultId(null);
+    setSelectedActiveFaultId(null);
+    setQrScanIntent(null);
+    setChatLinkedFault(null);
+    setActiveTab('faults');
+  };
+
   const handleOperatorSwitch = () => {
     try {
       localStorage.removeItem(SAVED_OPERATOR_KEY);
     } catch {
       // Ignore storage errors
     }
-    welcomeCheckedForOpRef.current = null;
-    setWelcomeAssignedTasks(null);
-    setSecondQrUnlockedFaultId(null);
-    setSelectedActiveFaultId(null);
-    setQrScanIntent(null);
+    resetSessionUiState();
     setSessionOperator(null);
   };
 
@@ -1100,14 +1112,10 @@ export default function App() {
     operator: MaintenanceOperator,
     liveVeri?: ReferenceLists | null,
   ) => {
+    resetSessionUiState();
     if (liveVeri && liveVeri.source === 'sheets') {
       setReferenceLists(liveVeri);
     }
-    welcomeCheckedForOpRef.current = null;
-    setWelcomeAssignedTasks(null);
-    setSecondQrUnlockedFaultId(null);
-    setSelectedActiveFaultId(null);
-    setQrScanIntent(null);
     setSessionOperator(operator);
     try {
       localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(operator));
@@ -1435,8 +1443,9 @@ export default function App() {
     variation: PauseVariationKey,
     note?: string,
   ) => {
-    if (!currentOperator) return;
+    if (!currentOperator || variationInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    variationInFlightRef.current = true;
     try {
       const { heldHelpersCount } = await applyFaultPauseVariation(
         liveTarget,
@@ -1464,6 +1473,8 @@ export default function App() {
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'İşlem kaydedilemedi.');
+    } finally {
+      variationInFlightRef.current = false;
     }
   };
 
@@ -1530,10 +1541,18 @@ export default function App() {
   };
 
   const handleConfirmCloseFault = async (input: CloseFaultInput) => {
-    if (!closingFault || !currentOperator) return;
+    if (!closingFault || !currentOperator || closeInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === closingFault.id) ?? closingFault;
-    const { sheetSynced, sheetError, closedHelpersCount, processedHelpersCount, queuedOffline } =
-      await closeFaultArchiveToSheetsAndDelete(
+    closeInFlightRef.current = true;
+    try {
+      const {
+        sheetSynced,
+        sheetError,
+        alreadyClosed,
+        closedHelpersCount,
+        processedHelpersCount,
+        queuedOffline,
+      } = await closeFaultArchiveToSheetsAndDelete(
         liveTarget,
         currentOperator,
         operators,
@@ -1541,63 +1560,76 @@ export default function App() {
         sheetsWebhookUrl || null,
         logSettings,
       );
-    syncLocalOperatorLock({
-      activeFaultId: null,
-      activeFaultMachine: null,
-      activeRole: null,
-      activeJobKind: null,
-    });
-    if (queuedOffline) {
-      setFaults((prev) => prev.filter((f) => f.id !== liveTarget.id));
-    }
-    setClosingFault(null);
-    setSecondQrUnlockedFaultId(null);
-    setSelectedActiveFaultId(null);
-    if (!queuedOffline) {
-      invalidateLogsCache();
-      if (activeTab === 'admin' || activeTab === 'logs') {
-        void Promise.all([
-          fetchPerformanceLogsCached({ force: true }),
-          fetchArchivedFaultsCached({ force: true }),
-        ])
-          .then(([freshLogs, freshArchives]) => {
-            setPerformanceLogs(freshLogs);
-            setArchivedFaults(freshArchives);
-          })
-          .catch(() => {});
+      syncLocalOperatorLock({
+        activeFaultId: null,
+        activeFaultMachine: null,
+        activeRole: null,
+        activeJobKind: null,
+      });
+      if (queuedOffline || alreadyClosed) {
+        setFaults((prev) => prev.filter((f) => f.id !== liveTarget.id));
       }
-    }
-    if (activeTab !== 'admin') {
-      setActiveTab('faults');
-    }
-    if (queuedOffline) {
-      showToast(
-        'success',
-        'Çevrimdışı/zayıf bağlantı algılandı — kapatma kaydı yerel çevrimdışı kuyruğa alındı, internet gelince otomatik senkronize edilecek.',
-      );
-      return;
-    }
-    const helperSuffix =
-      processedHelpersCount > 0
-        ? ` (${processedHelpersCount} yardımcı bakımcı süresi işlendi${closedHelpersCount > 0 ? ', aktif yardımcılar kapatıldı' : ''}).`
-        : closedHelpersCount > 0
-          ? ` ve ${closedHelpersCount} yardımcı da kapatıldı.`
-          : '.';
-    if (sheetSynced) {
-      showToast(
-        'success',
-        `Arıza Google Sheets (ariza-giris) sekmesine yazıldı, aktif listeden silindi${helperSuffix}`,
-      );
-    } else if (sheetsWebhookUrl) {
-      showToast(
-        'error',
-        `Arıza kapatılıp arşive alındı fakat Sheets'e yazılamadı: ${sheetError || 'Bağlantı hatası'}. Admin → Mesaj & Sheets'ten tekrar gönderebilirsiniz.`,
-      );
-    } else {
-      showToast(
-        'success',
-        `Arıza kapatıldı ve arşive kaydedildi${helperSuffix} (Google Sheets'e otomatik düşmesi için Admin → Mesaj & Sheets kurulumunu 1 kez tamamlayın)`,
-      );
+      setClosingFault(null);
+      setSecondQrUnlockedFaultId(null);
+      setSelectedActiveFaultId(null);
+      if (alreadyClosed) {
+        if (activeTab !== 'admin') {
+          setActiveTab('faults');
+        }
+        showToast(
+          'success',
+          'Bu arıza daha önce kapatılmış; çift kayıt engellendi ve iş kilidiniz temizlendi.',
+        );
+        return;
+      }
+      if (!queuedOffline) {
+        invalidateLogsCache();
+        if (activeTab === 'admin' || activeTab === 'logs') {
+          void Promise.all([
+            fetchPerformanceLogsCached({ force: true }),
+            fetchArchivedFaultsCached({ force: true }),
+          ])
+            .then(([freshLogs, freshArchives]) => {
+              setPerformanceLogs(freshLogs);
+              setArchivedFaults(freshArchives);
+            })
+            .catch(() => {});
+        }
+      }
+      if (activeTab !== 'admin') {
+        setActiveTab('faults');
+      }
+      if (queuedOffline) {
+        showToast(
+          'success',
+          'Çevrimdışı/zayıf bağlantı algılandı — kapatma kaydı yerel çevrimdışı kuyruğa alındı, internet gelince otomatik senkronize edilecek.',
+        );
+        return;
+      }
+      const helperSuffix =
+        processedHelpersCount > 0
+          ? ` (${processedHelpersCount} yardımcı bakımcı süresi işlendi${closedHelpersCount > 0 ? ', aktif yardımcılar kapatıldı' : ''}).`
+          : closedHelpersCount > 0
+            ? ` ve ${closedHelpersCount} yardımcı da kapatıldı.`
+            : '.';
+      if (sheetSynced) {
+        showToast(
+          'success',
+          `Arıza Google Sheets (ariza-giris) sekmesine yazıldı, aktif listeden silindi${helperSuffix}`,
+        );
+      } else if (sheetsWebhookUrl) {
+        showToast(
+          'error',
+          `Arıza kapatılıp arşive alındı fakat Sheets'e yazılamadı: ${sheetError || 'Bağlantı hatası'}. Admin → Mesaj & Sheets'ten tekrar gönderebilirsiniz.`,
+        );
+      } else {
+        showToast(
+          'success',
+          `Arıza kapatıldı ve arşive kaydedildi${helperSuffix} (Google Sheets'e otomatik düşmesi için Admin → Mesaj & Sheets kurulumunu 1 kez tamamlayın)`,
+        );
+      }
+    } finally {
+      closeInFlightRef.current = false;
     }
   };
 
@@ -2245,8 +2277,21 @@ export default function App() {
               showToast('success', 'Operatör kaydı silindi.');
             }}
             onForceUnlockOperator={async (opId) => {
-              await forceUnlockOperator(opId);
-              showToast('success', 'Operatör iş kilidi açıldı.');
+              const targetOp = operators.find((op) => op.id === opId) ?? null;
+              await forceUnlockOperator(
+                opId,
+                targetOp,
+                faults,
+                operators,
+                logSettings,
+                sheetsWebhookUrl || null,
+              );
+              showToast(
+                'success',
+                targetOp
+                  ? `${formatShortOperatorName(targetOp.name)} iş kilidi ve aktif arıza bağlantısı temizlendi.`
+                  : 'Operatör iş kilidi açıldı.',
+              );
             }}
             onSetOperatorDiscipline={async (op, discipline) => {
               await setOperatorDiscipline(op.id, discipline);

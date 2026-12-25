@@ -236,11 +236,14 @@ export function LiveFaultBoard({
       : null;
     const isLockedElsewhere = Boolean(otherLockedFault);
     const theme = getJobTypeCardTheme(fault.jobType);
-    const durationMins = isUnderIntervention
-      ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
-      : isBreakPaused
-        ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
-        : diffMinutes(fault.createdAt);
+    const durationMins =
+      isMeBreakPaused && myBreakInfo?.startedAt
+        ? diffMinutes(new Date(myBreakInfo.startedAt))
+        : isUnderIntervention
+          ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
+          : isBreakPaused
+            ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
+            : diffMinutes(fault.createdAt);
 
     const isOverdueInToday = filterMode === 'today' && !isFaultFromToday(fault.createdAt);
 
@@ -888,11 +891,14 @@ export function LiveFaultBoard({
           !isMyPrimary;
         const isPausedBySomeoneElse = isBreakPaused && !isMyActiveJob;
         const theme = getJobTypeCardTheme(fault.jobType);
-        const durationMins = isUnderIntervention
-          ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
-          : isBreakPaused
-            ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
-            : diffMinutes(fault.createdAt);
+        const durationMins =
+          isMeBreakPaused && myBreakInfo?.startedAt
+            ? diffMinutes(new Date(myBreakInfo.startedAt))
+            : isUnderIntervention
+              ? diffMinutes(fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt)
+              : isBreakPaused
+                ? diffMinutes(fault.breakPausedAt ?? fault.startedAt ?? fault.createdAt)
+                : diffMinutes(fault.createdAt);
 
         return (
           <div
