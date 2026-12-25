@@ -1672,6 +1672,84 @@ function syncOperatorLogsToSheetsInBackground(
     });
 }
 
+function isClosurePerformanceAction(action: string, role: string): boolean {
+  const normalizedRole = String(role || '').trim().toLocaleUpperCase('tr-TR');
+  if (normalizedRole === 'MOLA' || normalizedRole === 'YARDIMCI') {
+    return false;
+  }
+  const upper = String(action || '').trim().toLocaleUpperCase('tr-TR');
+  if (!upper) return false;
+  if (upper.includes('ÖNCEKİ GÜN') || upper.includes('ONCEKI GUN')) {
+    return false;
+  }
+  return (
+    upper.includes('ARIZAYI KAPATTI') ||
+    upper.includes('KAPAT') ||
+    upper.includes('TAMAMLA') ||
+    upper.includes('ARIZAYI GİDERDİ') ||
+    upper.includes('ARIZAYI GIDERDI')
+  );
+}
+
+function resolvePerformanceJobCount(action: string, role: string): number {
+  return isClosurePerformanceAction(action, role) ? 1 : 0;
+}
+
+function splitBreakDurationByDay(
+  startedAt: Date | null,
+  endedAt: Date,
+  fallbackMinutes: number,
+): { minutes: number; endedAt: Date; isHistorical: boolean }[] {
+  if (
+    !startedAt ||
+    Number.isNaN(startedAt.getTime()) ||
+    startedAt.getTime() >= endedAt.getTime()
+  ) {
+    return fallbackMinutes > 0
+      ? [{ minutes: fallbackMinutes, endedAt, isHistorical: false }]
+      : [];
+  }
+  const sameCalendarDay =
+    startedAt.getFullYear() === endedAt.getFullYear() &&
+    startedAt.getMonth() === endedAt.getMonth() &&
+    startedAt.getDate() === endedAt.getDate();
+  if (sameCalendarDay) {
+    const mins = Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 60000));
+    return mins > 0 ? [{ minutes: mins, endedAt, isHistorical: false }] : [];
+  }
+  const slices: { minutes: number; endedAt: Date; isHistorical: boolean }[] = [];
+  let cursor = new Date(startedAt.getTime());
+  const endMs = endedAt.getTime();
+  let guard = 0;
+  while (cursor.getTime() < endMs && guard < 14) {
+    guard += 1;
+    const nextMidnight = new Date(
+      cursor.getFullYear(),
+      cursor.getMonth(),
+      cursor.getDate() + 1,
+      0,
+      0,
+      0,
+      0,
+    );
+    const crossesMidnight = nextMidnight.getTime() < endMs;
+    const sliceEndMs = crossesMidnight ? nextMidnight.getTime() : endMs;
+    const mins = Math.max(0, Math.round((sliceEndMs - cursor.getTime()) / 60000));
+    if (mins > 0) {
+      const sliceTimestamp = crossesMidnight
+        ? new Date(nextMidnight.getTime() - 1000) // 23:59:59 of the day the break portion occurred
+        : endedAt;
+      slices.push({
+        minutes: mins,
+        endedAt: sliceTimestamp,
+        isHistorical: crossesMidnight,
+      });
+    }
+    cursor = nextMidnight;
+  }
+  return slices;
+}
+
 async function recordPerformanceEntries(
   entries: InterventionEntry[],
   meta: {
@@ -1702,9 +1780,12 @@ async function recordPerformanceEntries(
     if (minRequired > 0 && roundedMins < minRequired) {
       continue;
     }
-    // When primaryMinLogMinutes === 0 (or minRequired <= 0), ensure sub-30s movements still log at least 1 min with jobCount: 1
+    // When primaryMinLogMinutes === 0 (or minRequired <= 0), ensure genuine sub-30s active movements still log at least 1 min
     const effectiveMins = minRequired <= 0 && roundedMins <= 0 ? 1 : roundedMins;
-    const effectiveJobCount = typeof meta.jobCount === 'number' ? meta.jobCount : 1;
+    const effectiveJobCount =
+      typeof meta.jobCount === 'number' && Number.isFinite(meta.jobCount)
+        ? meta.jobCount
+        : resolvePerformanceJobCount(e.action, e.role);
     const endedDate = toDateOrNull(e.endedAt);
     const useHistoricalTimestamp =
       Boolean(endedDate) &&
@@ -1743,7 +1824,7 @@ async function recordPerformanceEntries(
           jobType: meta.jobType || '-',
           action: e.action || '-',
           minutes: Number(effectiveMins) || 0,
-          jobCount: Number(effectiveJobCount) || 1,
+          jobCount: effectiveJobCount,
           faultId: meta.faultId || '-',
           logId: docRef.id,
         });
@@ -3217,11 +3298,14 @@ export async function applyFaultPauseVariation(
   const nowIso = now.toISOString();
   const meta = VARIATION_META[variation];
   const isBreakPaused = isOperatorBreakPausedOnFault(liveFault, operator.name);
-  const primaryStart = liveFault.activeStartedAt ?? liveFault.startedAt ?? now;
-  const currentPrimaryMs = isBreakPaused
+  const hasActivePrimarySession =
+    !isBreakPaused && Boolean(liveFault.activeStartedAt || liveFault.interventions.length === 0);
+  const primaryStart =
+    liveFault.activeStartedAt ?? (hasActivePrimarySession ? liveFault.startedAt ?? now : now);
+  const currentPrimaryMs = !hasActivePrimarySession
     ? 0
     : Math.max(0, now.getTime() - primaryStart.getTime());
-  const primaryMins = isBreakPaused ? 0 : Math.round(currentPrimaryMs / 60000);
+  const primaryMins = !hasActivePrimarySession ? 0 : Math.round(currentPrimaryMs / 60000);
 
   // Flush any previously held pending break-pause primary segments for this operator into the performance total
   let pendingPrimaryMs = 0;
@@ -3302,8 +3386,14 @@ export async function applyFaultPauseVariation(
     meta.actionText,
     { minOneMinute: allowSubMinutePrimaryLog },
   );
-  // Guarantee sub-30s (Math.round === 0) or instant handover / part-wait still writes to performansLoglari when primaryMinLogMinutes === 0
-  if (primaryPerfEntries.length === 0 && allowSubMinutePrimaryLog) {
+  // Guarantee sub-30s (Math.round === 0) active handover/part-wait still logs when primaryMinLogMinutes === 0,
+  // but NEVER fabricate a bogus 1-min work entry when primary was paused on break with no active/pending work.
+  if (
+    primaryPerfEntries.length === 0 &&
+    allowSubMinutePrimaryLog &&
+    !isBreakPaused &&
+    hasActivePrimarySession
+  ) {
     const fallbackTotalMins = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
     primaryPerfEntries = [
       {
@@ -3323,7 +3413,7 @@ export async function applyFaultPauseVariation(
   const activeHelperEntries: InterventionEntry[] = [];
   for (const helperName of liveFault.helpers) {
     if (isOperatorBreakPausedOnFault(liveFault, helperName)) continue;
-    const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? primaryStart;
+    const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? now;
     const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
     if (elapsedMs <= 0) continue;
     const helperMins = Math.round(elapsedMs / 60000);
@@ -3505,9 +3595,14 @@ export async function applyFaultPauseVariation(
     );
   }
 
-  // Persist any open break that was just closed during pause variation (role: 'Mola')
+  // Persist any open break that was just closed during pause variation (role: 'Mola'), split cleanly across midnight if needed
   const loggedBreakOpKeys = new Set<string>();
-  const breakWrites: { operator: string; reason: string; minutes: number }[] = [];
+  const breakWrites: {
+    operator: string;
+    reason: string;
+    minutes: number;
+    startedAt?: string | null;
+  }[] = [];
   if (closedBreakEntries.length > 0) {
     const legacyRecipients: string[] = [];
     const legacySeen = new Set<string>();
@@ -3523,13 +3618,23 @@ export async function applyFaultPauseVariation(
       if (cb.operator) {
         const key = normalizeOperatorName(cb.operator);
         if (key) loggedBreakOpKeys.add(key);
-        breakWrites.push({ operator: cb.operator, reason: cb.reason, minutes: cb.minutes });
+        breakWrites.push({
+          operator: cb.operator,
+          reason: cb.reason,
+          minutes: cb.minutes,
+          startedAt: cb.startedAt,
+        });
       } else {
         for (const recipient of legacyRecipients) {
           if (hasHelperExitedBreak(cb.helperExitedAt, recipient)) continue;
           const key = normalizeOperatorName(recipient);
           if (key) loggedBreakOpKeys.add(key);
-          breakWrites.push({ operator: recipient, reason: cb.reason, minutes: cb.minutes });
+          breakWrites.push({
+            operator: recipient,
+            reason: cb.reason,
+            minutes: cb.minutes,
+            startedAt: cb.startedAt,
+          });
         }
       }
     }
@@ -3540,29 +3645,37 @@ export async function applyFaultPauseVariation(
     const mins = diffMinutes(toDateOrNull(info.startedAt), now);
     if (mins > 0) {
       loggedBreakOpKeys.add(key);
-      breakWrites.push({ operator: pausedName, reason: info.reason, minutes: mins });
+      breakWrites.push({
+        operator: pausedName,
+        reason: info.reason,
+        minutes: mins,
+        startedAt: info.startedAt,
+      });
     }
   }
   for (const bw of breakWrites) {
     const actionLabel = bw.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
       ? 'YEMEK MOLASI'
       : 'ÇAY MOLASI';
-    try {
-      await addDoc(collection(db, 'performansLoglari'), {
-        operator: bw.operator,
-        role: 'Mola',
-        minutes: bw.minutes,
-        machine: liveFault.machine,
-        costCenter: liveFault.costCenter,
-        jobType: liveFault.jobType,
-        action: actionLabel,
-        shift: liveFault.shift,
-        faultId: liveFault.id,
-        jobCount: 0,
-        createdAt: serverTimestamp(),
-      });
-    } catch {
-      // Non-fatal: break already recorded inside fault.breakLogs
+    const breakSlices = splitBreakDurationByDay(toDateOrNull(bw.startedAt), now, bw.minutes);
+    for (const slice of breakSlices) {
+      try {
+        await addDoc(collection(db, 'performansLoglari'), {
+          operator: bw.operator,
+          role: 'Mola',
+          minutes: slice.minutes,
+          machine: liveFault.machine,
+          costCenter: liveFault.costCenter,
+          jobType: liveFault.jobType,
+          action: actionLabel,
+          shift: liveFault.shift,
+          faultId: liveFault.id,
+          jobCount: 0,
+          createdAt: slice.isHistorical ? Timestamp.fromDate(slice.endedAt) : serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal: break already recorded inside fault.breakLogs
+      }
     }
   }
 
@@ -3615,8 +3728,12 @@ export function buildClosingEntriesPreview(
 ) {
   const now = new Date();
   const isPrimaryPaused = isOperatorBreakPausedOnFault(fault, primaryOperatorName);
-  const primaryStart = fault.activeStartedAt ?? fault.startedAt ?? fault.createdAt ?? now;
-  const currentPrimaryMs = isPrimaryPaused
+  const hasActivePrimarySession =
+    !isPrimaryPaused && Boolean(fault.activeStartedAt || fault.interventions.length === 0);
+  const primaryStart =
+    fault.activeStartedAt ??
+    (hasActivePrimarySession ? fault.startedAt ?? fault.createdAt ?? now : now);
+  const currentPrimaryMs = !hasActivePrimarySession
     ? 0
     : Math.max(0, now.getTime() - primaryStart.getTime());
   const primaryMins = Math.round(currentPrimaryMs / 60000);
@@ -3643,9 +3760,10 @@ export function buildClosingEntriesPreview(
   }
   const allowSubMinutePrimaryLog = logSettings.primaryMinLogMinutes <= 0;
   const rawPrimaryCombinedPerfMinutes = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
-  const primaryCombinedPerfMinutes = allowSubMinutePrimaryLog
-    ? Math.max(1, rawPrimaryCombinedPerfMinutes)
-    : rawPrimaryCombinedPerfMinutes;
+  const primaryCombinedPerfMinutes =
+    allowSubMinutePrimaryLog && !isPrimaryPaused && hasActivePrimarySession
+      ? Math.max(1, rawPrimaryCombinedPerfMinutes)
+      : rawPrimaryCombinedPerfMinutes;
   const primaryPerformanceEndedAt =
     isPrimaryPaused && pendingPrimaryMs > 0 && lastPendingPrimaryEndedAt
       ? lastPendingPrimaryEndedAt
@@ -3673,7 +3791,7 @@ export function buildClosingEntriesPreview(
   // Day-split primary segments (pre-break + active) so midnight-spanning work credits each day accurately
   const primarySegmentsForPerf: InterventionEntry[] = [
     ...pendingPrimarySegments,
-    ...(!isPrimaryPaused && currentPrimaryMs > 0 ? [primaryClosingEntry] : []),
+    ...(hasActivePrimarySession && currentPrimaryMs > 0 ? [primaryClosingEntry] : []),
   ];
   let primaryPerformanceEntries: InterventionEntry[] = buildDaySplitPerformanceEntries(
     primarySegmentsForPerf,
@@ -3685,7 +3803,12 @@ export function buildClosingEntriesPreview(
       earlierDayAction: 'ARIZA MÜDAHALESİ (ÖNCEKİ GÜN)',
     },
   );
-  if (primaryPerformanceEntries.length === 0 && allowSubMinutePrimaryLog) {
+  if (
+    primaryPerformanceEntries.length === 0 &&
+    allowSubMinutePrimaryLog &&
+    !isPrimaryPaused &&
+    hasActivePrimarySession
+  ) {
     primaryPerformanceEntries = [primaryPerformanceEntry];
   }
 
@@ -3695,8 +3818,9 @@ export function buildClosingEntriesPreview(
     if (isOperatorBreakPausedOnFault(fault, helperName)) continue;
     const joinedAt = resolveHelperJoinedAt(fault.helperJoinedAt, helperName);
     if (!joinedAt && fault.status === 'Duraklatıldı') continue;
-    const effectiveStart = joinedAt ?? primaryStart;
+    const effectiveStart = joinedAt ?? now;
     const elapsedMs = Math.max(0, now.getTime() - effectiveStart.getTime());
+    if (elapsedMs <= 0) continue;
     activeHelperSegments.push({
       operator: helperName,
       role: 'Yardımcı',
@@ -3948,6 +4072,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
         useHistoricalTimestamp && endedDate
           ? Timestamp.fromDate(endedDate)
           : serverTimestamp();
+      const entryJobCount = resolvePerformanceJobCount(e.action, e.role);
       const perfRef = doc(collection(db, 'performansLoglari'));
       batch.set(perfRef, {
         operator: e.operator,
@@ -3959,7 +4084,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
         action: e.action,
         shift: liveFault.shift,
         faultId: liveFault.id,
-        jobCount: 1,
+        jobCount: entryJobCount,
         sheetSynced: false,
         createdAt: createdAtValue,
       });
@@ -3977,7 +4102,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
           jobType: liveFault.jobType || '-',
           action: e.action || '-',
           minutes: Number(effectiveMins) || 0,
-          jobCount: 1,
+          jobCount: entryJobCount,
           faultId: liveFault.id,
           logId: perfRef.id,
         });
@@ -3995,9 +4120,14 @@ export async function closeFaultArchiveToSheetsAndDelete(
     });
   }
 
-  // Persist any still-open break (per-operator or legacy) atomically in the same batch
+  // Persist any still-open break (per-operator or legacy) atomically in the same batch, split across midnight if needed
   const loggedCloseBreakOpKeys = new Set<string>();
-  const closeBreakWrites: { operator: string; reason: string; minutes: number }[] = [];
+  const closeBreakWrites: {
+    operator: string;
+    reason: string;
+    minutes: number;
+    startedAt?: string | null;
+  }[] = [];
   const openBreaksAtClose = liveFault.breakLogs.filter((b) => !b.resumedAt);
   if (openBreaksAtClose.length > 0) {
     const recipientSeen = new Set<string>();
@@ -4019,6 +4149,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
           operator: openBreak.operator,
           reason: openBreak.reason,
           minutes: breakMins,
+          startedAt: openBreak.startedAt,
         });
       } else {
         for (const recipient of legacyRecipients) {
@@ -4029,6 +4160,7 @@ export async function closeFaultArchiveToSheetsAndDelete(
             operator: recipient,
             reason: openBreak.reason,
             minutes: breakMins,
+            startedAt: openBreak.startedAt,
           });
         }
       }
@@ -4040,29 +4172,37 @@ export async function closeFaultArchiveToSheetsAndDelete(
     const mins = diffMinutes(toDateOrNull(info.startedAt), now);
     if (mins > 0) {
       loggedCloseBreakOpKeys.add(key);
-      closeBreakWrites.push({ operator: pausedOpName, reason: info.reason, minutes: mins });
+      closeBreakWrites.push({
+        operator: pausedOpName,
+        reason: info.reason,
+        minutes: mins,
+        startedAt: info.startedAt,
+      });
     }
   }
   for (const cbw of closeBreakWrites) {
     const actionLabel = cbw.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
       ? 'YEMEK MOLASI'
       : 'ÇAY MOLASI';
-    const breakRef = doc(collection(db, 'performansLoglari'));
-    batch.set(breakRef, {
-      operator: cbw.operator,
-      role: 'Mola',
-      minutes: cbw.minutes,
-      machine: liveFault.machine,
-      costCenter: liveFault.costCenter,
-      jobType: liveFault.jobType,
-      action: actionLabel,
-      shift: liveFault.shift,
-      faultId: liveFault.id,
-      jobCount: 0,
-      sheetSynced: false,
-      createdAt: serverTimestamp(),
-    });
-    batchWrites += 1;
+    const breakSlices = splitBreakDurationByDay(toDateOrNull(cbw.startedAt), now, cbw.minutes);
+    for (const slice of breakSlices) {
+      const breakRef = doc(collection(db, 'performansLoglari'));
+      batch.set(breakRef, {
+        operator: cbw.operator,
+        role: 'Mola',
+        minutes: slice.minutes,
+        machine: liveFault.machine,
+        costCenter: liveFault.costCenter,
+        jobType: liveFault.jobType,
+        action: actionLabel,
+        shift: liveFault.shift,
+        faultId: liveFault.id,
+        jobCount: 0,
+        sheetSynced: false,
+        createdAt: slice.isHistorical ? Timestamp.fromDate(slice.endedAt) : serverTimestamp(),
+      });
+      batchWrites += 1;
+    }
   }
 
   // 2c. Unlock primary operator AND all active helper operators (only known existing operator docs)
@@ -5915,6 +6055,63 @@ export async function syncPendingArchivesToWebhook(
 
   for (const item of pending) {
     await updateDoc(doc(db, 'kapananArizalar', item.id), { sheetSynced: true });
+  }
+  invalidateLogsCache();
+  return pending.length;
+}
+
+export async function syncPendingOperatorLogsToWebhook(
+  webhookUrl: string,
+  performanceLogs: PerformanceLogRecord[],
+  allOperators?: MaintenanceOperator[],
+): Promise<number> {
+  const cleanUrl = webhookUrl.trim();
+  if (!cleanUrl) return 0;
+
+  // Send only unsynced non-break logs in chronological order (deduplicated on Sheets side by logId)
+  const pending = performanceLogs
+    .filter((log) => log.sheetSynced === false && String(log.role) !== 'Mola')
+    .sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+  if (pending.length === 0) return 0;
+
+  const payloads: OperatorLogSheetPayload[] = pending.map((log) => {
+    const effectiveDate = log.createdAt ?? new Date();
+    const effectiveJobCount =
+      typeof log.jobCount === 'number' && Number.isFinite(log.jobCount)
+        ? log.jobCount
+        : resolvePerformanceJobCount(log.action, log.role);
+    return {
+      date: formatTrDate(effectiveDate),
+      time: formatTrTime(effectiveDate),
+      shift: resolveIstanbulShiftLabel(effectiveDate),
+      operator: log.operator,
+      role: log.role,
+      discipline: resolveOperatorDiscipline(log.operator, allOperators),
+      machine: log.machine || '-',
+      jobType: log.jobType || '-',
+      action: log.action || '-',
+      minutes: Number(log.minutes) || 0,
+      jobCount: effectiveJobCount,
+      faultId: log.faultId || '-',
+      logId: log.id,
+    };
+  });
+
+  const res = await sendOperatorLogsToWebhook(cleanUrl, payloads);
+  if (!res.ok) {
+    throw new Error(
+      res.error || 'Google Sheets operator_logs sekmesine bağlanılamadı. Adresi kontrol edin.',
+    );
+  }
+
+  for (let i = 0; i < pending.length; i += 400) {
+    const chunk = pending.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.update(doc(db, 'performansLoglari', item.id), { sheetSynced: true });
+    }
+    await batch.commit();
+    recordFirestoreWrites(chunk.length);
   }
   invalidateLogsCache();
   return pending.length;

@@ -99,14 +99,11 @@ export function handleFirestoreError(
 
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(db, 'ayarlar', 'pushConfig'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firebase bağlantısı çevrimdışı görünüyor. Yapılandırmayı kontrol edin.');
-      return false;
-    }
-    return true;
+    console.error('Firebase bağlantısı doğrulanamadı:', error);
+    return false;
   }
 }
 

@@ -535,7 +535,11 @@ export function AdminPanelView({
     setPushEnabledInput(pushSettings.enabled);
   }, [pushSettings.vapidKey, pushSettings.enabled]);
 
-  const pendingArchiveCount = archivedFaults.filter((a) => !a.sheetSynced).length;
+  const pendingArchiveCount = archivedFaults.filter((a) => !a.sheetSynced && a.row.length > 0).length;
+  const pendingOperatorLogCount = performanceLogs.filter(
+    (log) => log.sheetSynced === false && String(log.role) !== 'Mola',
+  ).length;
+  const totalPendingSheetsCount = pendingArchiveCount + pendingOperatorLogCount;
 
   const combinedPerformanceLogs = useMemo(() => {
     const workOnlySaved = performanceLogs.filter((log) => log.role !== 'Mola');
@@ -2368,8 +2372,18 @@ export function AdminPanelView({
               </div>
               <div>
                 Kapanan Arıza Arşivi: <strong className="text-white">{archivedFaults.length}</strong> kayıt
-                {pendingArchiveCount > 0 ? (
-                  <span className="text-amber-300"> ({pendingArchiveCount} kayıt Sheets gönderimi bekliyor)</span>
+                {totalPendingSheetsCount > 0 ? (
+                  <span className="text-amber-300">
+                    {' '}
+                    (
+                    {[
+                      pendingArchiveCount > 0 ? `${pendingArchiveCount} arıza` : '',
+                      pendingOperatorLogCount > 0 ? `${pendingOperatorLogCount} operatör logu` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' + ')}{' '}
+                    Sheets gönderimi bekliyor)
+                  </span>
                 ) : (
                   ''
                 )}
@@ -2655,7 +2669,7 @@ export function AdminPanelView({
                   <span>{showScriptCode ? 'Kodu Gizle' : 'Kodu Göster'}</span>
                 </button>
 
-                {pendingArchiveCount > 0 && sheetsWebhookUrl && (
+                {totalPendingSheetsCount > 0 && sheetsWebhookUrl && (
                   <button
                     type="button"
                     disabled={pushingArchives}
@@ -2673,7 +2687,7 @@ export function AdminPanelView({
                     <span>
                       {pushingArchives
                         ? 'Gönderiliyor...'
-                        : `Bekleyen ${pendingArchiveCount} Kaydı Sheets’e Gönder`}
+                        : `Bekleyen ${totalPendingSheetsCount} Kaydı Sheets’e Gönder`}
                     </span>
                   </button>
                 )}

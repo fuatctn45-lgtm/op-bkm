@@ -105,6 +105,7 @@ import {
   subscribeShiftWorkloadConfig,
   syncOperatorsFromVeriSheet,
   syncPendingArchivesToWebhook,
+  syncPendingOperatorLogsToWebhook,
   type CloseFaultInput,
   type DailyCleanupStatus,
   type PauseVariationKey,
@@ -207,6 +208,13 @@ export default function App() {
   const helperExitInFlightRef = useRef(false);
   const closeInFlightRef = useRef(false);
   const variationInFlightRef = useRef(false);
+  const pendingSheetsSyncInFlightRef = useRef(false);
+  const reconnectSyncStateRef = useRef({
+    sheetsWebhookUrl: '',
+    archivedFaults: [] as ArchivedFaultRecord[],
+    performanceLogs: [] as PerformanceLogRecord[],
+    operators: [] as MaintenanceOperator[],
+  });
   const [sessionOperator, setSessionOperator] = useState<MaintenanceOperator | null>(() => {
     try {
       const raw = localStorage.getItem(SAVED_OPERATOR_KEY);
@@ -576,6 +584,106 @@ export default function App() {
       window.clearInterval(intervalId);
     };
   }, [webhookLoaded, sheetsWebhookUrl, sessionOperator?.role, sessionOperator?.discipline]);
+
+  // Keep latest state in a ref for reconnect sync without re-subscribing window listeners
+  reconnectSyncStateRef.current = {
+    sheetsWebhookUrl,
+    archivedFaults,
+    performanceLogs,
+    operators,
+  };
+
+  // Auto-resend pending ariza-giris archives & operator_logs when network returns after offline period
+  useEffect(() => {
+    if (!isSignedInOperator) return;
+    let wasOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    const handleOffline = () => {
+      wasOffline = true;
+    };
+
+    const handleOnline = () => {
+      const snapshot = reconnectSyncStateRef.current;
+      const cleanUrl = snapshot.sheetsWebhookUrl.trim();
+      if (!cleanUrl || pendingSheetsSyncInFlightRef.current) {
+        wasOffline = false;
+        return;
+      }
+
+      const localPendingArchives = snapshot.archivedFaults.filter(
+        (a) => !a.sheetSynced && a.row.length > 0,
+      );
+      const localPendingLogs = snapshot.performanceLogs.filter(
+        (log) => log.sheetSynced === false && String(log.role) !== 'Mola',
+      );
+      if (!wasOffline && localPendingArchives.length === 0 && localPendingLogs.length === 0) {
+        return;
+      }
+      const cameBackFromOffline = wasOffline;
+      wasOffline = false;
+
+      pendingSheetsSyncInFlightRef.current = true;
+      void (async () => {
+        try {
+          let archivesSource = snapshot.archivedFaults;
+          let logsSource = snapshot.performanceLogs;
+          if (cameBackFromOffline && archivesSource.length === 0 && logsSource.length === 0) {
+            const [freshLogs, freshArchives] = await Promise.all([
+              fetchPerformanceLogsCached({ force: true }),
+              fetchArchivedFaultsCached({ force: true }),
+            ]);
+            logsSource = freshLogs;
+            archivesSource = freshArchives;
+            setPerformanceLogs(freshLogs);
+            setArchivedFaults(freshArchives);
+          }
+
+          const hasPendingArch = archivesSource.some((a) => !a.sheetSynced && a.row.length > 0);
+          const hasPendingLogs = logsSource.some(
+            (log) => log.sheetSynced === false && String(log.role) !== 'Mola',
+          );
+          if (!hasPendingArch && !hasPendingLogs) return;
+
+          const [sentArchives, sentOpLogs] = await Promise.all([
+            hasPendingArch
+              ? syncPendingArchivesToWebhook(cleanUrl, archivesSource).catch(() => 0)
+              : Promise.resolve(0),
+            hasPendingLogs
+              ? syncPendingOperatorLogsToWebhook(cleanUrl, logsSource, snapshot.operators).catch(
+                  () => 0,
+                )
+              : Promise.resolve(0),
+          ]);
+
+          if (sentArchives > 0) {
+            setArchivedFaults((prev) =>
+              prev.map((a) =>
+                !a.sheetSynced && a.row.length > 0 ? { ...a, sheetSynced: true } : a,
+              ),
+            );
+          }
+          if (sentOpLogs > 0) {
+            setPerformanceLogs((prev) =>
+              prev.map((log) =>
+                log.sheetSynced === false && String(log.role) !== 'Mola'
+                  ? { ...log, sheetSynced: true }
+                  : log,
+              ),
+            );
+          }
+        } finally {
+          pendingSheetsSyncInFlightRef.current = false;
+        }
+      })();
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isSignedInOperator]);
 
   const currentOperator = useMemo(() => {
     if (!sessionOperator) return null;
@@ -1670,18 +1778,42 @@ export default function App() {
       return;
     }
 
-    const pendingCount = archivedFaults.filter((a) => !a.sheetSynced && a.row.length > 0).length;
-    if (pendingCount > 0) {
+    const pendingArchiveCount = archivedFaults.filter((a) => !a.sheetSynced && a.row.length > 0).length;
+    const pendingOpLogCount = performanceLogs.filter(
+      (log) => log.sheetSynced === false && String(log.role) !== 'Mola',
+    ).length;
+    if (pendingArchiveCount > 0 || pendingOpLogCount > 0) {
       try {
-        const sent = await syncPendingArchivesToWebhook(cleaned, archivedFaults);
-        if (sent > 0) {
+        const [sentArchives, sentOpLogs] = await Promise.all([
+          pendingArchiveCount > 0
+            ? syncPendingArchivesToWebhook(cleaned, archivedFaults)
+            : Promise.resolve(0),
+          pendingOpLogCount > 0
+            ? syncPendingOperatorLogsToWebhook(cleaned, performanceLogs, operators)
+            : Promise.resolve(0),
+        ]);
+        if (sentArchives > 0) {
           setArchivedFaults((prev) =>
             prev.map((a) => (!a.sheetSynced && a.row.length > 0 ? { ...a, sheetSynced: true } : a)),
           );
         }
+        if (sentOpLogs > 0) {
+          setPerformanceLogs((prev) =>
+            prev.map((log) =>
+              log.sheetSynced === false && String(log.role) !== 'Mola'
+                ? { ...log, sheetSynced: true }
+                : log,
+            ),
+          );
+        }
+        const parts: string[] = [];
+        if (sentArchives > 0) parts.push(`${sentArchives} kapanan arıza (ariza-giris)`);
+        if (sentOpLogs > 0) parts.push(`${sentOpLogs} operatör kaydı (operator_logs)`);
         showToast(
           'success',
-          `Sheets bağlantısı kaydedildi ve bekleyen ${sent} kapanan arıza doğrudan ariza-giris sekmesine yazıldı!`,
+          parts.length > 0
+            ? `Sheets bağlantısı kaydedildi ve bekleyen ${parts.join(' + ')} doğrudan tabloya yazıldı!`
+            : 'Google Sheets otomatik yazma adresi doğrulandı ve tüm cihazlar için kaydedildi.',
         );
         return;
       } catch (err) {
@@ -1706,21 +1838,40 @@ export default function App() {
       showToast('error', 'Önce Google Sheets Web App adresini kaydedin.');
       return;
     }
+    if (pendingSheetsSyncInFlightRef.current) return;
+    pendingSheetsSyncInFlightRef.current = true;
     try {
-      const count = await syncPendingArchivesToWebhook(sheetsWebhookUrl, archivedFaults);
-      if (count > 0) {
+      const [sentArchives, sentOpLogs] = await Promise.all([
+        syncPendingArchivesToWebhook(sheetsWebhookUrl, archivedFaults),
+        syncPendingOperatorLogsToWebhook(sheetsWebhookUrl, performanceLogs, operators),
+      ]);
+      if (sentArchives > 0) {
         setArchivedFaults((prev) =>
           prev.map((a) => (!a.sheetSynced && a.row.length > 0 ? { ...a, sheetSynced: true } : a)),
         );
       }
+      if (sentOpLogs > 0) {
+        setPerformanceLogs((prev) =>
+          prev.map((log) =>
+            log.sheetSynced === false && String(log.role) !== 'Mola'
+              ? { ...log, sheetSynced: true }
+              : log,
+          ),
+        );
+      }
+      const parts: string[] = [];
+      if (sentArchives > 0) parts.push(`${sentArchives} kapanan arıza (ariza-giris)`);
+      if (sentOpLogs > 0) parts.push(`${sentOpLogs} operatör logu (operator_logs)`);
       showToast(
         'success',
-        count > 0
-          ? `Bekleyen ${count} kayıt Google Sheets (ariza-giris) sekmesine gönderildi.`
+        parts.length > 0
+          ? `Bekleyen ${parts.join(' ve ')} Google Sheets'e gönderildi.`
           : 'Gönderilmeyi bekleyen kayıt bulunmuyor.',
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gönderim başarısız oldu.');
+    } finally {
+      pendingSheetsSyncInFlightRef.current = false;
     }
   };
 
