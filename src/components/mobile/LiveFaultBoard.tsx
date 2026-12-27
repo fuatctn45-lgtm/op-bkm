@@ -32,13 +32,15 @@ import {
   isOwnDisciplineJobType,
   sameOperatorName,
 } from '../../lib/maintenanceService';
-import type { FaultRecord, MaintenanceOperator } from '../../types/app';
+import type { FaultRecord, MaintenanceOperator, ShiftScheduleConfig } from '../../types/app';
 import { JobTypeIcon } from './JobTypeIcon';
 import { LiveTeamClocksView } from './LiveTeamClocksView';
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
   operators?: MaintenanceOperator[];
+  shiftScheduleConfig?: ShiftScheduleConfig | null;
+  onRequestShiftSchedule?: () => void;
   currentOperator: MaintenanceOperator;
   isAdmin: boolean;
   canBypassQr: boolean;
@@ -60,6 +62,8 @@ type FilterMode = FaultListMode | 'liveTeam';
 export function LiveFaultBoard({
   faults,
   operators = [],
+  shiftScheduleConfig = null,
+  onRequestShiftSchedule,
   currentOperator,
   isAdmin,
   canBypassQr,
@@ -78,6 +82,7 @@ export function LiveFaultBoard({
     assigned: null,
   });
   const autoOpenedTabsRef = useRef<Set<string>>(new Set());
+  const requestedShiftScheduleRef = useRef(false);
   const [selectedFaultId, setSelectedFaultId] = useState<string | null>(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -150,6 +155,14 @@ export function LiveFaultBoard({
         return a[0].localeCompare(b[0], 'tr');
       });
   }, [activeList, currentOperator.discipline]);
+
+  // Lazily request TTL-cached shift schedule config only when user opens Canlı Ekip
+  useEffect(() => {
+    if (filterMode === 'liveTeam' && !requestedShiftScheduleRef.current) {
+      requestedShiftScheduleRef.current = true;
+      onRequestShiftSchedule?.();
+    }
+  }, [filterMode, onRequestShiftSchedule]);
 
   // Reset auto-opened groups whenever a different operator or discipline signs in
   useEffect(() => {
@@ -635,6 +648,7 @@ export function LiveFaultBoard({
         <LiveTeamClocksView
           operators={operators}
           faults={faults}
+          shiftScheduleConfig={shiftScheduleConfig}
           onOpenFault={(fault) => setSelectedFaultId(fault.id)}
         />
       ) : (

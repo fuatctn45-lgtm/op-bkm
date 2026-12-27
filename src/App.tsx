@@ -287,6 +287,7 @@ export default function App() {
   const [shiftScheduleConfig, setShiftScheduleConfig] = useState<ShiftScheduleConfig>({
     ...DEFAULT_SHIFT_SCHEDULE_CONFIG,
   });
+  const [liveTeamNeedsSchedule, setLiveTeamNeedsSchedule] = useState(false);
   const lastAlertedShiftWarningRef = useRef<string | null>(null);
   const [shiftBannerTickMs, setShiftBannerTickMs] = useState(() => Date.now());
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
@@ -752,13 +753,14 @@ export default function App() {
   }, [currentOperator]);
 
   // Load shift schedule config (15-min TTL cached getDoc) only when Admin is viewing Admin tab
+  // or when an operator opens the Canlı Ekip tab
   useEffect(() => {
-    if (!isAdmin || activeTab !== 'admin') return;
+    if ((!isAdmin || activeTab !== 'admin') && !liveTeamNeedsSchedule) return;
     const unsubShiftSchedule = subscribeShiftScheduleConfig((cfg) => setShiftScheduleConfig(cfg));
     return () => {
       unsubShiftSchedule();
     };
-  }, [isAdmin, activeTab]);
+  }, [isAdmin, activeTab, liveTeamNeedsSchedule]);
 
   const pendingFaultPushTimersRef = useRef<number[]>([]);
 
@@ -2308,6 +2310,8 @@ export default function App() {
           <LiveFaultBoard
             faults={faults}
             operators={operators}
+            shiftScheduleConfig={shiftScheduleConfig}
+            onRequestShiftSchedule={() => setLiveTeamNeedsSchedule(true)}
             currentOperator={currentOperator}
             isAdmin={isAdmin}
             canBypassQr={canBypassQr}
