@@ -1065,7 +1065,7 @@ function firestorePatchDoc_(projectId, accessToken, docPath, fieldsObj) {
   var keys = Object.keys(fieldsObj);
   var mask = keys.map(function(k) { return 'updateMask.fieldPaths=' + encodeURIComponent(k); }).join('&');
   var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents/' + docPath + '?' + mask;
-  UrlFetchApp.fetch(url, {
+  return UrlFetchApp.fetch(url, {
     method: 'patch',
     contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + accessToken },
@@ -1528,6 +1528,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
   }
   if (!shouldExport) return;
 
+  try {
   var cfgDoc = firestoreGetDoc_(projectId, accessToken, 'ayarlar/shiftWorkloadConfig');
   var cfgFields = (cfgDoc && cfgDoc.fields) || {};
   var alreadyClosedKey = readFsStr(cfgFields, ['lastClosedShiftKey']);
@@ -1549,7 +1550,10 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       var otMap = otArr[oi] && otArr[oi].mapValue && otArr[oi].mapValue.fields;
       if (otMap) {
         var otName = normTr(readFsStr(otMap, ['operatorName']));
-        if (otName) overtimeByName[otName] = true;
+        var otShiftKey = readFsStr(otMap, ['shiftKey']);
+        if (otName && (!otShiftKey || otShiftKey === endedShiftKey)) {
+          overtimeByName[otName] = true;
+        }
       }
     }
   }
@@ -2245,11 +2249,27 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     upsertRowsToSheet_(targetSheet, sheetRows, [0, 1, 2]);
   }
 
-  firestorePatchDoc_(projectId, accessToken, 'ayarlar/shiftWorkloadConfig', {
+  var patchRes = firestorePatchDoc_(projectId, accessToken, 'ayarlar/shiftWorkloadConfig', {
     lastResetAt: { stringValue: nowIso },
     lastClosedShiftKey: { stringValue: endedShiftKey },
     updatedAt: { timestampValue: nowIso }
   });
+  if (patchRes && patchRes.getResponseCode() >= 400) {
+    throw new Error('shiftWorkloadConfig guncellenemedi: HTTP ' + patchRes.getResponseCode());
+  }
+  } catch (autoExportErr) {
+    // Allow automatic retry within the 5-minute shift-end window if Sheets/Firestore failed transiently
+    var releaseLock = LockService.getScriptLock();
+    try {
+      releaseLock.waitLock(10000);
+      if (props.getProperty('AUTO_SHIFT_EXPORT_KEY') === endedShiftKey) {
+        props.deleteProperty('AUTO_SHIFT_EXPORT_KEY');
+      }
+    } catch (e) {} finally {
+      try { releaseLock.releaseLock(); } catch (e) {}
+    }
+    throw autoExportErr;
+  }
 }
 
 function kurulumBildirimTetikleyici() {
