@@ -34,9 +34,11 @@ import {
 } from '../../lib/maintenanceService';
 import type { FaultRecord, MaintenanceOperator } from '../../types/app';
 import { JobTypeIcon } from './JobTypeIcon';
+import { LiveTeamClocksView } from './LiveTeamClocksView';
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
+  operators?: MaintenanceOperator[];
   currentOperator: MaintenanceOperator;
   isAdmin: boolean;
   canBypassQr: boolean;
@@ -52,10 +54,12 @@ interface LiveFaultBoardProps {
   onOpenMachineChange: (fault: FaultRecord) => void;
 }
 
-type FilterMode = 'today' | 'overdue' | 'assigned';
+type FaultListMode = 'today' | 'overdue' | 'assigned';
+type FilterMode = FaultListMode | 'liveTeam';
 
 export function LiveFaultBoard({
   faults,
+  operators = [],
   currentOperator,
   isAdmin,
   canBypassQr,
@@ -68,7 +72,7 @@ export function LiveFaultBoard({
   onOpenMachineChange,
 }: LiveFaultBoardProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('today');
-  const [openGroupByTab, setOpenGroupByTab] = useState<Record<FilterMode, string | null>>({
+  const [openGroupByTab, setOpenGroupByTab] = useState<Record<FaultListMode, string | null>>({
     today: null,
     overdue: null,
     assigned: null,
@@ -156,11 +160,12 @@ export function LiveFaultBoard({
   // Automatically expand the operator's own discipline group (Mekanik -> MEKANİK ARIZA, Elektrik -> ELEKTRİK ARIZA)
   // on initial login / tab entry. Tapping the group header collapses back to the category card layout.
   useEffect(() => {
-    if (filterMode === 'assigned') return;
+    if (filterMode === 'assigned' || filterMode === 'liveTeam') return;
     if (currentOperator.discipline !== 'Mekanik' && currentOperator.discipline !== 'Elektrik') {
       return;
     }
-    const tabKey = `${currentOperator.id}:${currentOperator.discipline}:${filterMode}`;
+    const mode: FaultListMode = filterMode;
+    const tabKey = `${currentOperator.id}:${currentOperator.discipline}:${mode}`;
     if (autoOpenedTabsRef.current.has(tabKey)) return;
     if (groupedByJobType.length === 0) return;
 
@@ -172,16 +177,18 @@ export function LiveFaultBoard({
     autoOpenedTabsRef.current.add(tabKey);
     setOpenGroupByTab((prev) => ({
       ...prev,
-      [filterMode]: prev[filterMode] ?? ownGroup[0],
+      [mode]: prev[mode] ?? ownGroup[0],
     }));
   }, [currentOperator.id, currentOperator.discipline, filterMode, groupedByJobType]);
 
   const toggleGroup = (jobTypeKey: string) => {
-    const tabKey = `${currentOperator.id}:${currentOperator.discipline}:${filterMode}`;
+    if (filterMode === 'liveTeam') return;
+    const mode: FaultListMode = filterMode;
+    const tabKey = `${currentOperator.id}:${currentOperator.discipline}:${mode}`;
     autoOpenedTabsRef.current.add(tabKey);
     setOpenGroupByTab((prev) => ({
       ...prev,
-      [filterMode]: prev[filterMode] === jobTypeKey ? null : jobTypeKey,
+      [mode]: prev[mode] === jobTypeKey ? null : jobTypeKey,
     }));
   };
 
@@ -515,6 +522,19 @@ export function LiveFaultBoard({
     );
   };
 
+  const activeTeamCount = useMemo(
+    () =>
+      operators.filter((op) =>
+        faults.some(
+          (f) =>
+            (f.status === 'Müdahalede' || f.status === 'Duraklatıldı') &&
+            (sameOperatorName(f.assignedTo, op.name) ||
+              f.helpers.some((h) => sameOperatorName(h, op.name))),
+        ) || Boolean(op.activeFaultMachine),
+      ).length,
+    [operators, faults],
+  );
+
   const sectionMeta: Record<
     FilterMode,
     { titlePrefix: string; titleAccent: string; emptyText: string }
@@ -534,20 +554,42 @@ export function LiveFaultBoard({
       titleAccent: 'Görevlerim',
       emptyText: 'Üzerinize atanmış aktif bir arıza bulunmuyor.',
     },
+    liveTeam: {
+      titlePrefix: 'Canlı',
+      titleAccent: 'Ekip',
+      emptyText: 'Kayıtlı operatör bulunmuyor.',
+    },
   };
 
   const currentMeta = sectionMeta[filterMode];
 
   return (
     <div className="flex flex-1 flex-col space-y-3 sm:space-y-4">
-      {/* 3-Tab Filter Controls: Bugün Gelenler · Sarkanlar · Görevlerim */}
+      {/* 4-Tab Filter Controls: Bugün Gelenler · Sarkanlar · Görevlerim · Canlı Ekip */}
       <div className="flex items-center justify-between">
-        <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#14171A] p-1 sm:w-auto">
+        <div className="grid w-full grid-cols-4 gap-1 rounded-xl border border-white/10 bg-[#14171A] p-1 sm:w-auto">
           {(
             [
-              { id: 'today', label: `Bugün Gelenler (${todayFaults.length})` },
-              { id: 'overdue', label: `Sarkanlar (${overdueFaults.length})` },
-              { id: 'assigned', label: `Görevlerim (${assignedFaults.length})` },
+              {
+                id: 'today',
+                label: `Bugün Gelenler (${todayFaults.length})`,
+                shortLabel: `Bugün (${todayFaults.length})`,
+              },
+              {
+                id: 'overdue',
+                label: `Sarkanlar (${overdueFaults.length})`,
+                shortLabel: `Sarkan (${overdueFaults.length})`,
+              },
+              {
+                id: 'assigned',
+                label: `Görevlerim (${assignedFaults.length})`,
+                shortLabel: `Görev (${assignedFaults.length})`,
+              },
+              {
+                id: 'liveTeam',
+                label: `Canlı Ekip (${activeTeamCount})`,
+                shortLabel: `Canlı (${activeTeamCount})`,
+              },
             ] as const
           ).map((item) => {
             const isActive = filterMode === item.id;
@@ -559,7 +601,9 @@ export function LiveFaultBoard({
                 onClick={() => setFilterMode(item.id)}
                 className={`relative flex min-h-[42px] items-center justify-center gap-1 rounded-lg px-1 sm:px-3 text-[10px] min-[390px]:text-[11px] sm:text-xs font-semibold leading-tight transition-colors ${
                   isActive
-                    ? 'bg-[#22D3EE] text-[#070A0D]'
+                    ? item.id === 'liveTeam'
+                      ? 'bg-[#46D678] text-[#061A14]'
+                      : 'bg-[#22D3EE] text-[#070A0D]'
                     : hasAssignedAlert
                       ? 'animate-pulse border border-amber-400/80 bg-amber-500/25 font-bold text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.45)] hover:bg-amber-500/35'
                       : 'text-zinc-400 hover:text-white'
@@ -579,14 +623,22 @@ export function LiveFaultBoard({
                     />
                   </span>
                 )}
-                <span className="truncate">{item.label}</span>
+                <span className="truncate sm:hidden">{item.shortLabel}</span>
+                <span className="hidden truncate sm:inline">{item.label}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* ACTIVE VIEW: Grouped by Job Type in Compact Row Layout */}
+      {filterMode === 'liveTeam' ? (
+        <LiveTeamClocksView
+          operators={operators}
+          faults={faults}
+          onOpenFault={(fault) => setSelectedFaultId(fault.id)}
+        />
+      ) : (
+      /* ACTIVE VIEW: Grouped by Job Type in Compact Row Layout */
       <section aria-labelledby="active-faults-heading" className="flex flex-1 flex-col">
         <div className="mb-2.5 flex items-center justify-between gap-3">
           <h2
@@ -867,6 +919,7 @@ export function LiveFaultBoard({
           );
         })()}
       </section>
+      )}
 
       {/* Focused Machine Fault Detail Modal (Hides other faults; tap machine or backdrop to return to list) */}
       {selectedFault && (() => {

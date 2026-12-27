@@ -2307,6 +2307,7 @@ export default function App() {
         {activeTab === 'faults' && (
           <LiveFaultBoard
             faults={faults}
+            operators={operators}
             currentOperator={currentOperator}
             isAdmin={isAdmin}
             canBypassQr={canBypassQr}
