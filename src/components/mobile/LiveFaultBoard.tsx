@@ -45,7 +45,6 @@ interface LiveFaultBoardProps {
   onRequestQrStart: (fault: FaultRecord) => void;
   onRequestBreakResume: (fault: FaultRecord) => void;
   onOpenActiveFault: (fault: FaultRecord) => void;
-  onOpenCloseFault?: (fault: FaultRecord) => void;
   onMarkWaitingArrived: (
     fault: FaultRecord,
     trigger: 'part-arrived' | 'external-arrived',
@@ -139,7 +138,6 @@ export function LiveFaultBoard({
   onRequestQrStart,
   onRequestBreakResume,
   onOpenActiveFault,
-  onOpenCloseFault,
   onMarkWaitingArrived,
   onOpenFaultChat,
   onOpenMachineChange,
@@ -448,7 +446,6 @@ export function LiveFaultBoard({
     const myBreakInfo = getOperatorBreakInfo(myActiveFault, currentOperator.name);
     const isMeBreakPaused = Boolean(myBreakInfo);
     const isMyPrimary = sameOperatorName(myActiveFault.assignedTo, currentOperator.name);
-    const isUnlocked = canBypassQr || secondQrUnlockedFaultId === myActiveFault.id;
 
     const statusLine = isMeBreakPaused
       ? `MOLADASINIZ · ${(myBreakInfo?.reason || 'MOLA').toLocaleUpperCase('tr-TR')}`
@@ -465,19 +462,11 @@ export function LiveFaultBoard({
       isMeBreakPaused || isBreakPaused ? 'rgba(251,191,36,0.45)' : 'rgba(70,214,120,0.45)';
     const startRef = myActiveFault.activeStartedAt ?? myActiveFault.startedAt ?? myActiveFault.createdAt;
 
-    const primaryLabel = isMeBreakPaused
-      ? 'Devam Et'
-      : isMyPrimary
-        ? 'Kapat'
-        : 'İşi Yönet';
+    const primaryLabel = isMeBreakPaused ? 'Devam Et' : 'İşi Yönet';
 
     const handlePrimaryClick = () => {
       if (isMeBreakPaused) {
         onRequestBreakResume(myActiveFault);
-        return;
-      }
-      if (isMyPrimary && isUnlocked && onOpenCloseFault) {
-        onOpenCloseFault(myActiveFault);
         return;
       }
       onOpenActiveFault(myActiveFault);
