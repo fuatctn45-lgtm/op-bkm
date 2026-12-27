@@ -309,6 +309,18 @@ export function ActiveJobView({
               <span className="truncate" style={{ color: statusColor }}>
                 {statusText}
               </span>
+              {canBypassQr && (
+                <span
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold"
+                  style={{
+                    background: 'rgba(251,191,36,0.16)',
+                    color: '#FBBF24',
+                    border: '1px solid rgba(251,191,36,0.35)',
+                  }}
+                >
+                  QR MUAF
+                </span>
+              )}
             </div>
             <h2
               className="mt-1.5 text-xl sm:text-2xl font-bold leading-tight break-words"

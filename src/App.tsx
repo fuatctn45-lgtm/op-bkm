@@ -1174,6 +1174,26 @@ export default function App() {
     }
   }, [activeFaultForCurrentOp, secondQrUnlockedFaultId]);
 
+  // Re-lock 2nd QR whenever the operator leaves the Aktif İş tab or backgrounds the app,
+  // so closing/pause/handover options always require a fresh scan at the machine.
+  useEffect(() => {
+    if (!secondQrUnlockedFaultId) return;
+    if (activeTab !== 'active' && !closingFault && !qrScanIntent) {
+      setSecondQrUnlockedFaultId(null);
+    }
+  }, [activeTab, closingFault, qrScanIntent, secondQrUnlockedFaultId]);
+
+  useEffect(() => {
+    if (!secondQrUnlockedFaultId) return;
+    const handleVisibility = () => {
+      if (document.hidden && !closingFault) {
+        setSecondQrUnlockedFaultId(null);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [secondQrUnlockedFaultId, closingFault]);
+
   // Startup / PIN login check: show 10s welcome alert only if operator has waiting assigned tasks
   useEffect(() => {
     if (!currentOperator || !faultsLoaded) return;
@@ -1555,6 +1575,10 @@ export default function App() {
   ) => {
     if (!currentOperator || variationInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    if (!canBypassQr && secondQrUnlockedFaultId !== liveTarget.id) {
+      handleRequestSecondQr(liveTarget);
+      return;
+    }
     variationInFlightRef.current = true;
     try {
       const { heldHelpersCount } = await applyFaultPauseVariation(
@@ -2338,6 +2362,10 @@ export default function App() {
             onRequestBreakPause={handleRequestBreakPause}
             onRequestBreakResume={handleRequestBreakResume}
             onOpenCloseSheet={(fault, mode = 'fault') => {
+              if (!canBypassQr && secondQrUnlockedFaultId !== fault.id) {
+                handleRequestSecondQr(fault);
+                return;
+              }
               setClosingMode(mode);
               setClosingFault(fault);
             }}
