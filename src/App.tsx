@@ -2319,6 +2319,10 @@ export default function App() {
             onRequestQrStart={handleRequestFaultStart}
             onRequestBreakResume={handleRequestBreakResume}
             onOpenActiveFault={handleRequestSecondQr}
+            onOpenCloseFault={(fault) => {
+              setClosingMode('fault');
+              setClosingFault(fault);
+            }}
             onMarkWaitingArrived={handleMarkWaitingArrived}
             onOpenFaultChat={(fault) => {
               setChatLinkedFault(fault);
