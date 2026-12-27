@@ -1071,7 +1071,7 @@ export function subscribeFaults(
 }
 
 const OPERATORS_CACHE_KEY = 'bakim_cache_operators_v1';
-const OPERATORS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min
+const OPERATORS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min
 const operatorSubscribers = new Set<(operators: MaintenanceOperator[]) => void>();
 let cachedOperatorsInMemory: MaintenanceOperator[] | null = null;
 let operatorsFetchInFlight: Promise<MaintenanceOperator[]> | null = null;
@@ -1273,7 +1273,7 @@ export function subscribeMessages(
 ) {
   const path = 'mesajlar';
   const primaryLimit = Math.min(Math.max(1, maxCount), 300);
-  const externalLimit = Math.min(Math.max(1, Math.min(maxCount, 25)), 100);
+  const externalLimit = Math.min(Math.max(1, Math.min(maxCount, 10)), 100);
 
   const qPrimary = query(
     collection(db, path),
@@ -1460,7 +1460,7 @@ function buildDaySplitPerformanceEntries(
   return out;
 }
 
-const LOGS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min
+const LOGS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min (invalidated immediately on writes)
 const PERF_LOGS_LOOKBACK_MS = 48 * 60 * 60 * 1000; // 48 hours
 let cachedPerfLogsEntry: { ts: number; data: PerformanceLogRecord[] } | null = null;
 let perfLogsInFlight: Promise<PerformanceLogRecord[]> | null = null;
@@ -5487,7 +5487,7 @@ function sanitizeShiftScheduleConfig(
 }
 
 const SHIFT_SCHEDULE_CACHE_KEY = 'bakim_cache_shift_schedule_v1';
-const SHIFT_SCHEDULE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min
+const SHIFT_SCHEDULE_CACHE_TTL_MS = 60 * 60 * 1000; // 60 min (invalidated on admin save)
 const shiftScheduleSubscribers = new Set<(config: ShiftScheduleConfig) => void>();
 let cachedShiftScheduleInMemory: ShiftScheduleConfig | null = null;
 let shiftScheduleFetchInFlight: Promise<ShiftScheduleConfig> | null = null;

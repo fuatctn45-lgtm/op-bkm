@@ -529,7 +529,7 @@ export default function App() {
       () => {
         // Non-fatal if collection empty
       },
-      40,
+      25,
     );
     return () => unsubMessages();
   }, [isSignedInOperator]);

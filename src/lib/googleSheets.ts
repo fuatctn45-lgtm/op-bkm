@@ -80,7 +80,7 @@ var ARCHIVE_SHEET = '${ARCHIVE_SHEET_NAME}';
 var OPERATOR_LOGS_SHEET = '${OPERATOR_LOGS_SHEET_NAME}';
 var PUSH_TOKENS_SHEET = 'push-tokens';
 var FIREBASE_PROJECT_ID = 'arizabildirim-89dfa';
-var TRIGGER_INTERVAL_MINUTES = 2;
+var TRIGGER_INTERVAL_MINUTES = 5;
 
 var ARIZA_GIRIS_HEADERS_ARR = [
   'TARİH',
@@ -658,7 +658,7 @@ function checkNewFaultsAndPush() {
   if (!sa) return;
   var projectId = sa.projectId || FIREBASE_PROJECT_ID;
   var accessToken = getFirebaseAccessToken();
-  // Ultra quota-safe + fast: read only the 5 newest faults every 2 min (max 3,600/day out of 50,000 free cap)
+  // Ultra quota-safe: read only the 5 newest faults every 5 min (max 1,440/day out of 50,000 free cap)
   var url = 'https://firestore.googleapis.com/v1/projects/' + projectId + '/databases/(default)/documents:runQuery';
   var res = UrlFetchApp.fetch(url, {
     method: 'post',
