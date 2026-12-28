@@ -1585,7 +1585,8 @@ export default function App() {
   const handleRequestBreakPause = (fault: FaultRecord, reason: BreakPauseReason) => {
     if (!currentOperator || startInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
-    if (canBypassQr || secondQrUnlockedFaultId === liveTarget.id) {
+    // Always require a fresh machine QR scan for tea/meal breaks for all non-admin operators
+    if (isAdmin) {
       void executePauseBreak(liveTarget, reason);
       return;
     }
@@ -1596,7 +1597,8 @@ export default function App() {
     if (!currentOperator || startInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
     setSelectedActiveFaultId(liveTarget.id);
-    if (canBypassQr) {
+    // Always require a fresh machine QR scan when returning from tea/meal break for all non-admin operators
+    if (isAdmin) {
       void executeResumeBreak(liveTarget);
       return;
     }
@@ -1713,6 +1715,10 @@ export default function App() {
   ) => {
     if (!currentOperator || helperExitInFlightRef.current) return;
     const liveTarget = faults.find((f) => f.id === fault.id) ?? fault;
+    if (!options?.rethrowOnError && !canBypassQr && secondQrUnlockedFaultId !== liveTarget.id) {
+      handleRequestSecondQr(liveTarget);
+      return;
+    }
     helperExitInFlightRef.current = true;
     try {
       const { mins, logged, alreadyClosed, exitedDuringBreak, updatedFault } =
@@ -2497,7 +2503,7 @@ export default function App() {
                     onClick={() => handleRequestBreakResume(pausedFault)}
                     className="shrink-0 rounded-lg bg-[#070A0D] px-2.5 py-1 text-[11px] font-extrabold text-amber-300 hover:bg-zinc-900"
                   >
-                    {canBypassQr ? 'Devam Et' : 'QR · Devam Et'}
+                    {isAdmin ? 'Devam Et' : 'QR · Devam Et'}
                   </button>
                 </div>
               </div>
@@ -2566,6 +2572,7 @@ export default function App() {
             currentOperator={currentOperator}
             activeFault={activeFaultForCurrentOp}
             canBypassQr={canBypassQr}
+            isAdmin={isAdmin}
             isSecondQrUnlocked={isSecondQrUnlocked}
             onRequestSecondQr={handleRequestSecondQr}
             onRequestBreakPause={handleRequestBreakPause}

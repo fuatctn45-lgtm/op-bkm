@@ -28,6 +28,7 @@ interface ActiveJobViewProps {
   currentOperator: MaintenanceOperator;
   activeFault: FaultRecord | null;
   canBypassQr: boolean;
+  isAdmin?: boolean;
   isSecondQrUnlocked: boolean;
   onRequestSecondQr: (fault: FaultRecord) => void;
   onRequestBreakPause: (fault: FaultRecord, reason: BreakPauseReason) => void;
@@ -125,6 +126,7 @@ export function ActiveJobView({
   currentOperator,
   activeFault,
   canBypassQr,
+  isAdmin = false,
   isSecondQrUnlocked,
   onRequestSecondQr,
   onRequestBreakPause,
@@ -472,7 +474,7 @@ export function ActiveJobView({
             className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-opacity active:opacity-80"
             style={{ background: '#46D678', color: '#061A14' }}
           >
-            {canBypassQr ? (
+            {isAdmin ? (
               <>
                 <Play className="h-4 w-4" aria-hidden="true" />
                 <span>Moladan Dön · Devam Et</span>
