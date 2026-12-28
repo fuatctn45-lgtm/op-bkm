@@ -930,7 +930,9 @@ export function AdminShiftWorkloadPanel({
                           {r.isOvertimeForShift && (
                             <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/40">
                               <Clock className="h-2.5 w-2.5" aria-hidden="true" />
-                              MESAİ
+                              {r.overtimeExtensionMinutes > 0
+                                ? `MESAİ (+${r.overtimeExtensionMinutes} dk)`
+                                : 'MESAİ'}
                             </span>
                           )}
                           {r.hasHighGenelAlert && (
@@ -957,6 +959,11 @@ export function AdminShiftWorkloadPanel({
                           )}
                           {r.overtimeSource === 'auto_multi_shift' && (
                             <span className="ml-1.5 text-amber-300/90">• Otomatik (2. Vardiya)</span>
+                          )}
+                          {r.overtimeSource === 'shift_extension' && (
+                            <span className="ml-1.5 text-amber-300/90">
+                              • Vardiya Uzatması (+{r.overtimeExtensionMinutes} dk)
+                            </span>
                           )}
                           {r.overtimeSource === 'manual_tag' && (
                             <span className="ml-1.5 text-amber-300/90">• Admin Mesai</span>

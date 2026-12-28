@@ -1405,6 +1405,7 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
       clippedFromEnd: clippedFromEnd,
       clipStartMs: cStart,
       clipEndMs: cEnd,
+      fullEndMs: effEndMs,
       clippedMinutes: cMins
     });
   }
@@ -1431,7 +1432,14 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
       var macName = String(item.machine || 'Makine').trim() || 'Makine';
       var isHelper = item.kind === 'work-helper';
       var actLabel = formatFlowActionLabelTr_(item.action, isHelper, item.isLive);
-      if (isHelper) {
+      if (item.clippedFromEnd && item.fullEndMs && item.fullEndMs > winEndMs) {
+        var shiftEndTxt = Utilities.formatDate(new Date(winEndMs), tz, 'HH:mm');
+        var fullEndTxt = item.isLive ? 'Devam' : Utilities.formatDate(new Date(item.fullEndMs), tz, 'HH:mm');
+        var extMins = Math.max(1, Math.round((item.fullEndMs - winEndMs) / 60000));
+        var roleTag = isHelper ? ' [Yardımcı]' : '';
+        lines.push(startTxt + ' - ' + shiftEndTxt + ' | ' + macName + ' (' + mins + ' dk)' + roleTag + ' - Normal Vardiya');
+        lines.push(shiftEndTxt + ' - ' + fullEndTxt + ' | ' + macName + ' (' + extMins + ' dk)' + roleTag + ' [MESAİ] - ' + actLabel);
+      } else if (isHelper) {
         var helperNote = !item.isLive ? extractHelperActionNoteTr_(item.action, item.note) : '';
         var noteSuffix = helperNote ? (' (' + helperNote.slice(0, 80) + ')') : '';
         var durTxt = (mins <= 0 && !item.isLive) ? '<1 dk' : (mins + ' dk');

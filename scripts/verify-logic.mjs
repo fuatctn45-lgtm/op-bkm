@@ -103,3 +103,27 @@ test('multi-approval activates only when 2+ unique operators are assigned', () =
   assert.equal(needsMultiApproval(['Ahmet Yılmaz', 'Mehmet Demir']), true);
   assert.equal(needsMultiApproval(['Ahmet Yılmaz', 'Admin']), true);
 });
+
+function splitShiftExtension(startMs, endMs, shiftStartMs, shiftEndMs, graceMs) {
+  if (startMs < shiftEndMs - graceMs && startMs >= shiftStartMs && endMs > shiftEndMs) {
+    return {
+      normalMinutes: Math.max(1, Math.round((shiftEndMs - startMs) / 60000)),
+      overtimeMinutes: Math.max(1, Math.round((endMs - shiftEndMs) / 60000)),
+    };
+  }
+  return null;
+}
+
+test('continuous shift extension splits normal + [MESAİ] cleanly on own shift', () => {
+  const sStart = new Date(2026, 11, 28, 8, 0, 0).getTime();
+  const sEnd = new Date(2026, 11, 28, 16, 0, 0).getTime();
+  const jobStart = new Date(2026, 11, 28, 12, 31, 0).getTime();
+  const jobEnd = new Date(2026, 11, 28, 18, 0, 0).getTime();
+  const grace = 15 * 60 * 1000;
+
+  const res = splitShiftExtension(jobStart, jobEnd, sStart, sEnd, grace);
+  assert.deepEqual(res, { normalMinutes: 209, overtimeMinutes: 120 });
+
+  const earlyStart = new Date(2026, 11, 28, 15, 55, 0).getTime();
+  assert.equal(splitShiftExtension(earlyStart, jobEnd, sStart, sEnd, grace), null);
+});
