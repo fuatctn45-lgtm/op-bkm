@@ -343,8 +343,13 @@ export function LiveTeamClocksView({
         };
       }
 
-      // 3. Fallback: operator document lock without matching active fault in list
-      if (op.activeFaultMachine) {
+      // 3. Fallback: operator document lock without matching active fault in list.
+      // Ignore stale cached fault locks when live faults list is already loaded and that fault was closed/deleted.
+      const isGhostCachedFaultLock =
+        faults.length > 0 &&
+        op.activeJobKind !== 'planned' &&
+        Boolean(op.activeFaultId);
+      if (op.activeFaultMachine && !isGhostCachedFaultLock) {
         return {
           operator: op,
           displayName: formatShortOperatorName(op.name),
