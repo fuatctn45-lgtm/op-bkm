@@ -27,6 +27,7 @@ interface CloseFaultSheetProps {
   hasSheetsWebhook: boolean;
   logSettings?: LogDurationSettings;
   closeMode?: 'fault' | 'planned';
+  requiresMultiApprovalTeam?: string[];
   onConfirmClose: (input: CloseFaultInput) => Promise<void>;
   onCancel: () => void;
 }
@@ -38,10 +39,15 @@ export function CloseFaultSheet({
   hasSheetsWebhook,
   logSettings = DEFAULT_LOG_DURATION_SETTINGS,
   closeMode = 'fault',
+  requiresMultiApprovalTeam,
   onConfirmClose,
   onCancel,
 }: CloseFaultSheetProps) {
   const isPlannedClose = closeMode === 'planned';
+  const multiTeam = Array.isArray(requiresMultiApprovalTeam) && requiresMultiApprovalTeam.length >= 2
+    ? requiresMultiApprovalTeam
+    : [];
+  const isMultiApproval = multiTeam.length >= 2;
   const autoPlannedDescription = `${fault.machine} makinesine ${operator.name} tarafından planlı bakım yapıldı.`;
 
   const [faultReason, setFaultReason] = useState(isPlannedClose ? 'PLANLI BAKIM' : '');
@@ -270,6 +276,17 @@ export function CloseFaultSheet({
               />
             </div>
 
+            {isMultiApproval && (
+              <div className="rounded-xl border border-amber-400/40 bg-amber-950/35 p-3 text-xs text-amber-100">
+                <div className="font-bold text-amber-300">
+                  Ortak Görev — Çoklu Kapatma Onayı ({multiTeam.length} kişi)
+                </div>
+                <p className="mt-1 text-[11px] text-amber-100/90">
+                  Onay istendiğinde <strong>süreniz hemen durur ve iş kilidiniz açılır</strong>. Diğer görevliler ({multiTeam.map(formatShortOperatorName).join(', ')}) tek dokunuşla EVET dediğinde arıza otomatik kapanır.
+                </p>
+              </div>
+            )}
+
             {error && (
               <p role="alert" className="text-xs font-medium text-red-400">
                 {error}
@@ -349,6 +366,17 @@ export function CloseFaultSheet({
               </div>
             </div>
 
+            {isMultiApproval && (
+              <div className="rounded-xl border border-amber-400/40 bg-amber-950/35 p-3 text-xs text-amber-100">
+                <div className="font-bold text-amber-300">
+                  Ortak Görev — Çoklu Kapatma Onayı ({multiTeam.length} kişi)
+                </div>
+                <p className="mt-1 text-[11px] text-amber-100/90">
+                  Onay istendiğinde <strong>süreniz hemen durur ve iş kilidiniz açılır</strong>. Diğer görevliler ({multiTeam.map(formatShortOperatorName).join(', ')}) tek dokunuşla EVET dediğinde arıza otomatik kapanır.
+                </p>
+              </div>
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -373,13 +401,23 @@ export function CloseFaultSheet({
                 disabled={submitting}
                 onClick={() => void handleFinalArchive()}
                 className={`flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-[#070A0D] disabled:opacity-50 ${
-                  isPlannedClose
-                    ? 'bg-[#FFA500] hover:bg-[#FFA500]/90'
-                    : 'bg-emerald-400 hover:bg-emerald-300'
+                  isMultiApproval
+                    ? 'bg-amber-400 hover:bg-amber-300'
+                    : isPlannedClose
+                      ? 'bg-[#FFA500] hover:bg-[#FFA500]/90'
+                      : 'bg-emerald-400 hover:bg-emerald-300'
                 }`}
               >
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                <span>{submitting ? 'Kapatılıyor...' : 'Onayla & Kapat'}</span>
+                <span>
+                  {submitting
+                    ? isMultiApproval
+                      ? 'Onay isteniyor...'
+                      : 'Kapatılıyor...'
+                    : isMultiApproval
+                      ? `Onay İste (${multiTeam.length} kişi)`
+                      : 'Onayla & Kapat'}
+                </span>
               </button>
             </div>
           </div>

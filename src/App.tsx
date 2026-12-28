@@ -49,7 +49,9 @@ import {
   adminResolveShiftOperatorJob,
   applyFaultPauseVariation,
   assignFaultByAdmin,
+  assignFaultTeamByAdmin,
   bulkImportMachineQrMappings,
+  cancelCloseApprovalRequest,
   changeFaultMachineByAdmin,
   closeFaultArchiveToSheetsAndDelete,
   createOperatorProfile,
@@ -65,6 +67,7 @@ import {
   findOperatorActiveFault,
   forceUnlockOperator,
   formatShortOperatorName,
+  getEffectiveAssignedTeam,
   getOperatorBreakInfo,
   invalidateLogsCache,
   isFaultBreakPaused,
@@ -75,9 +78,13 @@ import {
   manualRefreshAllData,
   markWaitingTriggerArrived,
   mergeMachineQrMappings,
+  needsMultiCloseApproval,
+  normalizeOperatorName,
   pauseFaultForBreak,
   rejectFaultMachineChangeByAdmin,
+  requestCloseApproval,
   requestFaultMachineChange,
+  respondCloseApproval,
   resumeFaultFromBreak,
   runDailyFirestoreCleanup,
   sameOperatorName,
@@ -255,6 +262,10 @@ export default function App() {
   const [secondQrUnlockedFaultId, setSecondQrUnlockedFaultId] = useState<string | null>(null);
   const [closingFault, setClosingFault] = useState<FaultRecord | null>(null);
   const [closingMode, setClosingMode] = useState<'fault' | 'planned'>('fault');
+  const [approvalRejectFault, setApprovalRejectFault] = useState<FaultRecord | null>(null);
+  const [approvalRejectNote, setApprovalRejectNote] = useState('');
+  const [approvalRejectError, setApprovalRejectError] = useState<string | null>(null);
+  const [approvalActionBusyId, setApprovalActionBusyId] = useState<string | null>(null);
   const [machineChangeTargetFault, setMachineChangeTargetFault] = useState<FaultRecord | null>(null);
   const [factoryMachines, setFactoryMachines] = useState<MachineOption[]>([]);
   const [dailyCleanupStatus, setDailyCleanupStatus] = useState<DailyCleanupStatus>({
@@ -1151,6 +1162,86 @@ export default function App() {
     );
   }, [faults, currentOperator]);
 
+  const handleRespondCloseApproval = async (input: {
+    fault: FaultRecord;
+    decision: 'approve' | 'reject';
+    note?: string;
+    targetOperatorName?: string;
+    adminForceClose?: boolean;
+  }) => {
+    if (!currentOperator) return;
+    setApprovalActionBusyId(input.fault.id);
+    try {
+      const res = await respondCloseApproval({
+        fault: input.fault,
+        actor: currentOperator,
+        allOperators: operators,
+        decision: input.decision,
+        note: input.note,
+        targetOperatorName: input.targetOperatorName,
+        adminForceClose: input.adminForceClose,
+        sheetsWebhookUrl: sheetsWebhookUrl || null,
+        logSettings,
+      });
+      if (res.outcome === 'closed') {
+        setFaults((prev) => prev.filter((f) => f.id !== input.fault.id));
+        invalidateLogsCache();
+        if (res.sheetSynced) {
+          showToast('success', `${input.fault.machine}: Tüm onaylar tamamlandı, arıza kapatılıp arşivlendi.`);
+        } else if (sheetsWebhookUrl) {
+          showToast(
+            'error',
+            `${input.fault.machine} kapatıldı fakat Sheets senkron hatası: ${res.sheetError || 'Bağlantı hatası'}.`,
+          );
+        } else {
+          showToast('success', `${input.fault.machine}: Tüm onaylar tamamlandı, arıza kapatıldı.`);
+        }
+      } else if (res.outcome === 'approved-waiting') {
+        const waiting = (res.pendingOperators ?? []).map(formatShortOperatorName).join(', ');
+        showToast('success', `Onay kaydedildi. Bekleyen: ${waiting}`);
+      } else if (res.outcome === 'rejected') {
+        showToast('success', `${input.fault.machine} kapatma onayı reddedildi ve mesajlara yazıldı.`);
+      } else if (res.outcome === 'already-closed') {
+        showToast('success', 'Bu arıza zaten kapatılmış.');
+      } else if (res.outcome === 'cancelled') {
+        showToast('error', 'Bu kapatma onayı süreci artık aktif değil.');
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Onay işlemi kaydedilemedi.');
+    } finally {
+      setApprovalActionBusyId(null);
+    }
+  };
+
+  const handleCancelCloseApproval = async (fault: FaultRecord) => {
+    if (!currentOperator) return;
+    try {
+      await cancelCloseApprovalRequest(fault, currentOperator);
+      showToast('success', `${fault.machine} kapatma onayı süreci sonlandırıldı.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Süreç sonlandırılamadı.');
+    }
+  };
+
+  const pendingCloseApprovalsAll = useMemo(
+    () =>
+      faults.filter(
+        (f) => f.status === 'Kapatma Onayı Bekliyor' && Boolean(f.closeApproval),
+      ),
+    [faults],
+  );
+
+  const pendingCloseApprovalsForMe = useMemo(() => {
+    if (!currentOperator) return [];
+    const myKey = normalizeOperatorName(currentOperator.name);
+    return pendingCloseApprovalsAll.filter((f) => {
+      const ca = f.closeApproval!;
+      const isRequired = ca.requiredOperators.some((n) => sameOperatorName(n, currentOperator.name));
+      if (!isRequired) return false;
+      return ca.approvals[myKey]?.status !== 'approved';
+    });
+  }, [pendingCloseApprovalsAll, currentOperator]);
+
   const activeFaultForCurrentOp = useMemo(() => {
     if (!currentOperator) return null;
     if (selectedActiveFaultId) {
@@ -1218,6 +1309,9 @@ export default function App() {
   const resetSessionUiState = () => {
     welcomeCheckedForOpRef.current = null;
     setClosingFault(null);
+    setApprovalRejectFault(null);
+    setApprovalRejectNote('');
+    setApprovalRejectError(null);
     setMachineChangeTargetFault(null);
     setIncomingFaultBanner(null);
     setWelcomeAssignedTasks(null);
@@ -1679,6 +1773,36 @@ export default function App() {
     const liveTarget = faults.find((f) => f.id === closingFault.id) ?? closingFault;
     closeInFlightRef.current = true;
     try {
+      // Multi-operator assigned task: freeze timers, release requester lock, and request approval
+      if (
+        needsMultiCloseApproval(liveTarget) &&
+        liveTarget.status !== 'Kapatma Onayı Bekliyor'
+      ) {
+        const { requiredOperators } = await requestCloseApproval(
+          liveTarget,
+          currentOperator,
+          operators,
+          input,
+        );
+        syncLocalOperatorLock({
+          activeFaultId: null,
+          activeFaultMachine: null,
+          activeRole: null,
+          activeJobKind: null,
+        });
+        setClosingFault(null);
+        setSecondQrUnlockedFaultId(null);
+        setSelectedActiveFaultId(null);
+        if (activeTab !== 'admin') {
+          setActiveTab('faults');
+        }
+        showToast(
+          'success',
+          `Kapatma onayı istendi (${requiredOperators.length} görevli). Süreniz durduruldu ve iş kilidiniz açıldı.`,
+        );
+        return;
+      }
+
       const {
         sheetSynced,
         sheetError,
@@ -2220,6 +2344,91 @@ export default function App() {
             </div>
           )}
 
+          {/* Live Top Multi-Operator Close Approval Banner (No QR required, 1-tap EVET / HAYIR) */}
+          {pendingCloseApprovalsForMe.length > 0 && (() => {
+            const apprFault = pendingCloseApprovalsForMe[0];
+            const ca = apprFault.closeApproval!;
+            const isBusy = approvalActionBusyId === apprFault.id;
+            return (
+              <div className="w-full border-b-2 border-amber-400/80 bg-[#251A06]/95 backdrop-blur-md text-white shadow-xl">
+                <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between md:px-6">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold text-amber-300">
+                      <span>KAPATMA ONAYI ({pendingCloseApprovalsForMe.length})</span>
+                      <span aria-hidden="true" className="text-zinc-500">·</span>
+                      <span className="truncate font-sans text-white">{apprFault.machine}</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-amber-50">
+                      <strong>{formatShortOperatorName(ca.requestedBy)}</strong> bu işi kapatmak istiyor — onaylıyor musun?
+                      {ca.workDone ? <span className="text-amber-200/90"> ({ca.workDone})</span> : null}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void handleRespondCloseApproval({
+                          fault: apprFault,
+                          decision: 'approve',
+                        })
+                      }
+                      className="rounded-lg bg-emerald-400 px-3.5 py-1.5 text-xs font-extrabold text-[#070A0D] hover:bg-emerald-300 disabled:opacity-50"
+                    >
+                      {isBusy ? '...' : 'EVET'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setApprovalRejectError(null);
+                        setApprovalRejectNote('');
+                        setApprovalRejectFault(apprFault);
+                      }}
+                      className="rounded-lg bg-red-500 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-red-400 disabled:opacity-50"
+                    >
+                      HAYIR
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Live Top Admin Alert Banner for Pending Close Approvals when Admin is not personally pending */}
+          {isAdmin &&
+            pendingCloseApprovalsAll.length > 0 &&
+            pendingCloseApprovalsForMe.length === 0 &&
+            activeTab !== 'admin' && (() => {
+            const firstAppr = pendingCloseApprovalsAll[0];
+            return (
+              <div className="w-full border-b border-amber-400/55 bg-[#201607]/95 backdrop-blur-md text-white shadow-lg">
+                <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2.5 px-3 py-2 md:px-6">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('admin')}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/20 text-amber-300">
+                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-mono text-[11px] font-bold text-amber-300">
+                        KAPATMA ONAYI BEKLİYOR ({pendingCloseApprovalsAll.length})
+                      </div>
+                      <p className="truncate text-xs text-amber-100">
+                        {firstAppr.machine} · İsteyen: {formatShortOperatorName(firstAppr.closeApproval?.requestedBy)}
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-[#070A0D]">
+                      İncele
+                    </span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Live Top Admin Alert Banner for Pending Wrong-Machine Requests */}
           {isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin' && (() => {
             const firstFault = pendingMachineRequests[0];
@@ -2448,6 +2657,19 @@ export default function App() {
                   : 'Arıza serbest kuyruğa alındı.',
               );
             }}
+            onAssignFaultTeam={async (faultId, opNames) => {
+              const saved = await assignFaultTeamByAdmin(faultId, opNames, currentOperator.name);
+              showToast(
+                'success',
+                saved.length >= 2
+                  ? `Ortak görev atandı (${saved.length} kişi): kapatmada çoklu onay istenecek.`
+                  : saved.length === 1
+                    ? `Görevli atandı: ${formatShortOperatorName(saved[0])}`
+                    : 'Arıza serbest kuyruğa alındı.',
+              );
+            }}
+            onRespondCloseApproval={handleRespondCloseApproval}
+            onCancelCloseApproval={handleCancelCloseApproval}
             onDeleteFault={async (fault) => {
               await deleteFaultByAdmin(fault, operators);
               showToast('success', `${fault.machine} arıza kaydı silindi.`);
@@ -2933,17 +3155,85 @@ export default function App() {
       })()}
 
       {/* Mandatory Closing Form + Confirmation Sheet (Zero Google Sign-In) */}
-      {closingFault && (
-        <CloseFaultSheet
-          fault={faults.find((f) => f.id === closingFault.id) ?? closingFault}
-          operator={currentOperator}
-          referenceLists={referenceLists}
-          hasSheetsWebhook={!!sheetsWebhookUrl}
-          logSettings={logSettings}
-          closeMode={closingMode}
-          onConfirmClose={handleConfirmCloseFault}
-          onCancel={() => setClosingFault(null)}
-        />
+      {closingFault && (() => {
+        const liveClosingFault = faults.find((f) => f.id === closingFault.id) ?? closingFault;
+        const multiTeam = needsMultiCloseApproval(liveClosingFault)
+          ? getEffectiveAssignedTeam(liveClosingFault)
+          : undefined;
+        return (
+          <CloseFaultSheet
+            fault={liveClosingFault}
+            operator={currentOperator}
+            referenceLists={referenceLists}
+            hasSheetsWebhook={!!sheetsWebhookUrl}
+            logSettings={logSettings}
+            closeMode={closingMode}
+            requiresMultiApprovalTeam={multiTeam}
+            onConfirmClose={handleConfirmCloseFault}
+            onCancel={() => setClosingFault(null)}
+          />
+        );
+      })()}
+
+      {/* Operator Close-Approval Reject Reason Modal (Required -> posts to Ekip Mesajları) */}
+      {approvalRejectFault && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-red-500/40 bg-[#14171A] p-4 sm:p-5 text-white shadow-2xl space-y-3">
+            <h3 className="text-sm font-bold text-red-300">
+              Kapatma Onayını Reddet — {approvalRejectFault.machine}
+            </h3>
+            <p className="text-xs text-zinc-300">
+              Neden kapatılmaması gerektiğini yazın. Açıklamanız otomatik olarak{' '}
+              <strong>Ekip Mesajlarına</strong> gönderilecek ve arıza kapanmayacaktır.
+            </p>
+            <textarea
+              rows={3}
+              value={approvalRejectNote}
+              onChange={(e) => {
+                setApprovalRejectError(null);
+                setApprovalRejectNote(e.target.value);
+              }}
+              placeholder="Örn: Sensör tekrar arıza verdi, kalibrasyon eksik..."
+              className="w-full rounded-xl border border-white/15 bg-[#0D1013] p-3 text-xs text-white placeholder:text-zinc-500 focus:border-red-400 focus:outline-none"
+            />
+            {approvalRejectError && (
+              <p className="text-xs font-medium text-red-400">{approvalRejectError}</p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setApprovalRejectFault(null)}
+                className="flex min-h-[42px] flex-1 items-center justify-center rounded-xl border border-white/15 bg-[#0D1013] text-xs font-semibold text-zinc-300"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const cleaned = approvalRejectNote.trim();
+                  if (cleaned.length < 3) {
+                    setApprovalRejectError('Lütfen en az 3 karakter açıklama yazın.');
+                    return;
+                  }
+                  const target = approvalRejectFault;
+                  setApprovalRejectFault(null);
+                  void handleRespondCloseApproval({
+                    fault: target,
+                    decision: 'reject',
+                    note: cleaned,
+                  });
+                }}
+                className="flex min-h-[42px] flex-1 items-center justify-center rounded-xl bg-red-500 text-xs font-bold text-white hover:bg-red-400"
+              >
+                HAYIR · Mesaja Yaz
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Wrong Machine Report (Operator) / Direct Machine Rename (Admin) Modal */}

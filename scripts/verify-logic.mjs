@@ -86,3 +86,20 @@ test('early shift grace rule excludes cross-shift start within 15 min of shift e
   assert.equal(shouldExcludeEarlyShiftStart(earlyStart, null, shiftEnd, true), true);
   assert.equal(shouldExcludeEarlyShiftStart(normalStart, endAfterShift, shiftEnd, false), false);
 });
+
+function needsMultiApproval(team) {
+  const seen = new Set();
+  for (const name of team || []) {
+    const key = String(name || '').trim().toLocaleUpperCase('tr-TR');
+    if (key) seen.add(key);
+  }
+  return seen.size >= 2;
+}
+
+test('multi-approval activates only when 2+ unique operators are assigned', () => {
+  assert.equal(needsMultiApproval([]), false);
+  assert.equal(needsMultiApproval(['Ahmet Yılmaz']), false);
+  assert.equal(needsMultiApproval(['Ahmet Yılmaz', 'ahmet yılmaz']), false);
+  assert.equal(needsMultiApproval(['Ahmet Yılmaz', 'Mehmet Demir']), true);
+  assert.equal(needsMultiApproval(['Ahmet Yılmaz', 'Admin']), true);
+});

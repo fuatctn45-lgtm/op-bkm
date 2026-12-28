@@ -24,6 +24,8 @@ import type {
   BreakLogEntry,
   BreakPauseReason,
   ChecklistItem,
+  CloseApprovalEntry,
+  CloseApprovalRequest,
   Discipline,
   FaultRecord,
   InterventionEntry,
@@ -958,6 +960,93 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
   const waitingLogs = normalizeWaitingLogs(data.waitingLogs);
   const breakLogs = normalizeBreakLogs(data.breakLogs);
 
+  const preAssignedTo =
+    typeof data.preAssignedTo === 'string' && data.preAssignedTo.trim()
+      ? data.preAssignedTo.trim()
+      : null;
+
+  const preAssignedTeamRaw = Array.isArray(data.preAssignedTeam)
+    ? data.preAssignedTeam.filter(
+        (n): n is string => typeof n === 'string' && n.trim().length > 0,
+      )
+    : [];
+  const preAssignedTeamSeen = new Set<string>();
+  const preAssignedTeam: string[] = [];
+  for (const name of preAssignedTeamRaw) {
+    const key = normalizeOperatorName(name);
+    if (key && !preAssignedTeamSeen.has(key)) {
+      preAssignedTeamSeen.add(key);
+      preAssignedTeam.push(name.trim());
+    }
+  }
+  if (preAssignedTeam.length === 0 && preAssignedTo) {
+    preAssignedTeam.push(preAssignedTo);
+  }
+
+  let closeApproval: CloseApprovalRequest | null = null;
+  if (
+    typeof data.closeApproval === 'object' &&
+    data.closeApproval !== null &&
+    !Array.isArray(data.closeApproval)
+  ) {
+    const ca = data.closeApproval as Record<string, unknown>;
+    const requiredOperators = Array.isArray(ca.requiredOperators)
+      ? ca.requiredOperators.filter(
+          (n): n is string => typeof n === 'string' && n.trim().length > 0,
+        )
+      : [];
+    const requestedBy = typeof ca.requestedBy === 'string' ? ca.requestedBy.trim() : '';
+    if (requestedBy && requiredOperators.length > 0) {
+      const approvalsRaw =
+        typeof ca.approvals === 'object' && ca.approvals !== null && !Array.isArray(ca.approvals)
+          ? (ca.approvals as Record<string, unknown>)
+          : {};
+      const approvals: Record<string, CloseApprovalEntry> = {};
+      for (const [k, v] of Object.entries(approvalsRaw)) {
+        if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
+          const entry = v as Record<string, unknown>;
+          const rawStatus = String(entry.status ?? 'pending');
+          const entryStatus =
+            rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+          approvals[k] = {
+            name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : k,
+            status: entryStatus,
+            respondedAt: typeof entry.respondedAt === 'string' ? entry.respondedAt : null,
+            ...(typeof entry.note === 'string' && entry.note.trim()
+              ? { note: entry.note.trim() }
+              : {}),
+          };
+        }
+      }
+      closeApproval = {
+        requestedBy,
+        requestedAt:
+          typeof ca.requestedAt === 'string' && ca.requestedAt.trim()
+            ? ca.requestedAt
+            : new Date().toISOString(),
+        faultReason: String(ca.faultReason ?? ''),
+        downtimeReason: String(ca.downtimeReason ?? ''),
+        workDone: String(ca.workDone ?? ''),
+        replacedParts: String(ca.replacedParts ?? ''),
+        requiredOperators,
+        approvals,
+        closingBy: typeof ca.closingBy === 'string' && ca.closingBy.trim() ? ca.closingBy : null,
+        lastRejectedBy:
+          typeof ca.lastRejectedBy === 'string' && ca.lastRejectedBy.trim()
+            ? ca.lastRejectedBy
+            : null,
+        lastRejectedNote:
+          typeof ca.lastRejectedNote === 'string' && ca.lastRejectedNote.trim()
+            ? ca.lastRejectedNote
+            : null,
+        lastRejectedAt:
+          typeof ca.lastRejectedAt === 'string' && ca.lastRejectedAt.trim()
+            ? ca.lastRejectedAt
+            : null,
+      };
+    }
+  }
+
   return {
     id,
     machine: String(data.machine ?? 'Bilinmeyen Makine'),
@@ -973,14 +1062,13 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
     startedAt,
     activeStartedAt,
     assignedTo,
-    preAssignedTo:
-      typeof data.preAssignedTo === 'string' && data.preAssignedTo.trim()
-        ? data.preAssignedTo
-        : null,
+    preAssignedTo: preAssignedTeam[0] ?? preAssignedTo,
+    preAssignedTeam,
     assignedByAdmin:
       typeof data.assignedByAdmin === 'string' && data.assignedByAdmin.trim()
         ? data.assignedByAdmin
         : null,
+    closeApproval,
     handoverNote:
       typeof data.handoverNote === 'string' && data.handoverNote.trim()
         ? data.handoverNote
@@ -2286,6 +2374,7 @@ export async function startOrJoinFaultWithQr(
         breakPausedAt: null,
         breakReason: null,
         pausedOperators: {},
+        closeApproval: null,
         waitingLogs: closedWaitingLogs,
         responseMinutes,
         updatedAt: serverTimestamp(),
@@ -2305,6 +2394,7 @@ export async function startOrJoinFaultWithQr(
           breakPausedAt: null,
           breakReason: null,
           pausedOperators: {},
+          closeApproval: null,
           waitingLogs: closedWaitingLogs,
           responseMinutes,
         },
@@ -3721,13 +3811,47 @@ export interface CloseFaultInput {
   replacedParts: string;
 }
 
+export function getEffectiveAssignedTeam(fault: Pick<FaultRecord, 'preAssignedTeam' | 'preAssignedTo'>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const rawList =
+    Array.isArray(fault.preAssignedTeam) && fault.preAssignedTeam.length > 0
+      ? fault.preAssignedTeam
+      : fault.preAssignedTo
+        ? [fault.preAssignedTo]
+        : [];
+  for (const name of rawList) {
+    const cleaned = (name || '').trim();
+    const key = normalizeOperatorName(cleaned);
+    if (cleaned && key && !seen.has(key)) {
+      seen.add(key);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
+export function needsMultiCloseApproval(
+  fault: Pick<FaultRecord, 'preAssignedTeam' | 'preAssignedTo'>,
+): boolean {
+  return getEffectiveAssignedTeam(fault).length >= 2;
+}
+
 export function buildClosingEntriesPreview(
   fault: FaultRecord,
   primaryOperatorName: string,
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  options?: {
+    frozenAt?: Date;
+    flushAllPendingPrimary?: boolean;
+  },
 ) {
-  const now = new Date();
-  const isPrimaryPaused = isOperatorBreakPausedOnFault(fault, primaryOperatorName);
+  const now = options?.frozenAt && !Number.isNaN(options.frozenAt.getTime())
+    ? options.frozenAt
+    : new Date();
+  const isApprovalFrozenClose = Boolean(options?.flushAllPendingPrimary);
+  const isPrimaryPaused =
+    isApprovalFrozenClose || isOperatorBreakPausedOnFault(fault, primaryOperatorName);
   const hasActivePrimarySession =
     !isPrimaryPaused && Boolean(fault.activeStartedAt || fault.interventions.length === 0);
   const primaryStart =
@@ -3738,17 +3862,18 @@ export function buildClosingEntriesPreview(
     : Math.max(0, now.getTime() - primaryStart.getTime());
   const primaryMins = Math.round(currentPrimaryMs / 60000);
 
-  // Sum any held pending primary break-pause segments for this closing operator so performansLoglari gets exact combined/day-split minutes
+  // Sum any held pending primary segments (for closing operator, or all primaries on approval-frozen close)
   let pendingPrimaryMs = 0;
   let lastPendingPrimaryEndedAt: string | null = null;
   let lastPendingPrimaryEndedMs = -1;
   const pendingPrimarySegments: InterventionEntry[] = [];
+  const otherPendingPrimarySegmentsByOp = new Map<
+    string,
+    { displayName: string; segments: InterventionEntry[] }
+  >();
   for (const seg of fault.interventions) {
-    if (
-      seg.role === 'Ana Operatör' &&
-      seg.pendingPerformanceLog === true &&
-      sameOperatorName(seg.operator, primaryOperatorName)
-    ) {
+    if (seg.role !== 'Ana Operatör' || seg.pendingPerformanceLog !== true) continue;
+    if (sameOperatorName(seg.operator, primaryOperatorName)) {
       pendingPrimaryMs += getEntryDurationMs(seg);
       pendingPrimarySegments.push(seg);
       const segEndDate = toDateOrNull(seg.endedAt);
@@ -3756,12 +3881,22 @@ export function buildClosingEntriesPreview(
         lastPendingPrimaryEndedMs = segEndDate.getTime();
         lastPendingPrimaryEndedAt = seg.endedAt ?? segEndDate.toISOString();
       }
+    } else if (isApprovalFrozenClose) {
+      const key = normalizeOperatorName(seg.operator);
+      if (!key) continue;
+      const bucket = otherPendingPrimarySegmentsByOp.get(key) ?? {
+        displayName: seg.operator,
+        segments: [],
+      };
+      bucket.segments.push(seg);
+      otherPendingPrimarySegmentsByOp.set(key, bucket);
     }
   }
   const allowSubMinutePrimaryLog = logSettings.primaryMinLogMinutes <= 0;
   const rawPrimaryCombinedPerfMinutes = Math.round((pendingPrimaryMs + currentPrimaryMs) / 60000);
   const primaryCombinedPerfMinutes =
-    allowSubMinutePrimaryLog && !isPrimaryPaused && hasActivePrimarySession
+    allowSubMinutePrimaryLog &&
+    ((!isPrimaryPaused && hasActivePrimarySession) || pendingPrimaryMs > 0)
       ? Math.max(1, rawPrimaryCombinedPerfMinutes)
       : rawPrimaryCombinedPerfMinutes;
   const primaryPerformanceEndedAt =
@@ -3806,10 +3941,25 @@ export function buildClosingEntriesPreview(
   if (
     primaryPerformanceEntries.length === 0 &&
     allowSubMinutePrimaryLog &&
-    !isPrimaryPaused &&
-    hasActivePrimarySession
+    ((!isPrimaryPaused && hasActivePrimarySession) || isApprovalFrozenClose)
   ) {
     primaryPerformanceEntries = [primaryPerformanceEntry];
+  }
+  if (isApprovalFrozenClose) {
+    for (const bucket of otherPendingPrimarySegmentsByOp.values()) {
+      primaryPerformanceEntries.push(
+        ...buildDaySplitPerformanceEntries(
+          bucket.segments,
+          bucket.displayName,
+          'Ana Operatör',
+          'ARIZA MÜDAHALESİ',
+          {
+            minOneMinute: allowSubMinutePrimaryLog,
+            earlierDayAction: 'ARIZA MÜDAHALESİ (ÖNCEKİ GÜN)',
+          },
+        ),
+      );
+    }
   }
 
   // Capture currently active helper sessions at fault close (skip helpers currently on break)
@@ -3941,6 +4091,11 @@ export async function closeFaultArchiveToSheetsAndDelete(
   input: CloseFaultInput,
   sheetsWebhookUrl: string | null,
   logSettings: LogDurationSettings = DEFAULT_LOG_DURATION_SETTINGS,
+  options?: {
+    skipOwnerCheck?: boolean;
+    frozenAt?: Date;
+    flushAllPendingPrimary?: boolean;
+  },
 ): Promise<{
   sheetSynced: boolean;
   sheetError?: string;
@@ -3976,7 +4131,11 @@ export async function closeFaultArchiveToSheetsAndDelete(
         };
       }
       const isAdminOp = operator.role === 'admin' || operator.discipline === 'Admin';
-      if (!isAdminOp && !sameOperatorName(liveFault.assignedTo, operator.name)) {
+      if (
+        !options?.skipOwnerCheck &&
+        !isAdminOp &&
+        !sameOperatorName(liveFault.assignedTo, operator.name)
+      ) {
         await releaseOperatorLocksByName(operator, allOperators);
         throw new Error(
           'Bu arıza artık başka bir operatör üzerinde görünüyor; kapatma iptal edildi.',
@@ -3997,7 +4156,10 @@ export async function closeFaultArchiveToSheetsAndDelete(
     helperPerformanceEntries,
     finalInterventions,
     totalMinutes,
-  } = buildClosingEntriesPreview(liveFault, operator.name, logSettings);
+  } = buildClosingEntriesPreview(liveFault, operator.name, logSettings, {
+    frozenAt: options?.frozenAt,
+    flushAllPendingPrimary: options?.flushAllPendingPrimary,
+  });
 
   const row = buildArizaGirisRow(liveFault, {
     faultReason: input.faultReason,
@@ -4741,21 +4903,565 @@ export async function setAllOperatorsQrBypass(
   return count;
 }
 
+export async function assignFaultTeamByAdmin(
+  faultId: string,
+  operatorNames: string[],
+  adminName: string,
+): Promise<string[]> {
+  const seen = new Set<string>();
+  const cleanedTeam: string[] = [];
+  for (const name of operatorNames) {
+    const trimmed = (name || '').trim();
+    const key = normalizeOperatorName(trimmed);
+    if (trimmed && key && !seen.has(key)) {
+      seen.add(key);
+      cleanedTeam.push(trimmed);
+    }
+  }
+  const path = `arizalar/${faultId}`;
+  try {
+    await updateDoc(doc(db, 'arizalar', faultId), {
+      preAssignedTo: cleanedTeam[0] ?? null,
+      preAssignedTeam: cleanedTeam,
+      assignedByAdmin: cleanedTeam.length > 0 ? adminName : null,
+      updatedAt: serverTimestamp(),
+    });
+    recordFirestoreWrites(1);
+    return cleanedTeam;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
 export async function assignFaultByAdmin(
   faultId: string,
   operatorName: string | null,
   adminName: string,
 ): Promise<void> {
-  const path = `arizalar/${faultId}`;
-  try {
-    await updateDoc(doc(db, 'arizalar', faultId), {
-      preAssignedTo: operatorName,
-      assignedByAdmin: operatorName ? adminName : null,
+  await assignFaultTeamByAdmin(faultId, operatorName ? [operatorName] : [], adminName);
+}
+
+/**
+ * Initiates a multi-operator close approval request:
+ * - Freezes working timers immediately (saves active primary & helper segments with pendingPerformanceLog: true)
+ * - Closes & day-splits any open breaks
+ * - Unlocks all operators atomically so requester & team can handle other urgent work while waiting
+ * - Auto-approves requester; sets all other required team members to 'pending'
+ */
+export async function requestCloseApproval(
+  fault: FaultRecord,
+  requester: MaintenanceOperator,
+  allOperators: MaintenanceOperator[],
+  input: CloseFaultInput,
+): Promise<{
+  requiredOperators: string[];
+  closeApproval: CloseApprovalRequest;
+}> {
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
+  }
+  const liveSnap = await getDoc(doc(db, 'arizalar', fault.id));
+  recordFirestoreReads(1, 'arizalar', false);
+  if (!liveSnap.exists()) {
+    await releaseOperatorLocksByName(requester, allOperators);
+    throw new Error('Bu arıza daha önce kapatılmış veya silinmiş; iş kilidiniz temizlendi.');
+  }
+  const liveFault = normalizeFaultDoc(liveSnap.id, liveSnap.data() as Record<string, unknown>);
+  if (liveFault.status === 'Kapandı') {
+    await releaseOperatorLocksByName(requester, allOperators);
+    throw new Error('Bu arıza zaten kapatılmış; iş kilidiniz temizlendi.');
+  }
+  if (liveFault.status === 'Kapatma Onayı Bekliyor') {
+    throw new Error('Bu arıza için zaten bekleyen bir kapatma onayı bulunuyor.');
+  }
+  const isAdminOp = requester.role === 'admin' || requester.discipline === 'Admin';
+  if (!isAdminOp && !sameOperatorName(liveFault.assignedTo, requester.name)) {
+    await releaseOperatorLocksByName(requester, allOperators);
+    throw new Error('Bu arıza artık başka bir operatör üzerinde görünüyor; işlem iptal edildi.');
+  }
+
+  const team = getEffectiveAssignedTeam(liveFault);
+  if (team.length < 2) {
+    throw new Error('Çoklu kapatma onayı yalnızca 2 veya daha fazla görevli atandığında gerekir.');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // Build requiredOperators list (include requester if not already present so approvals map is consistent)
+  const requiredOperators: string[] = [...team];
+  if (!requiredOperators.some((n) => sameOperatorName(n, requester.name))) {
+    requiredOperators.push(requester.name);
+  }
+
+  // Freeze active primary & helper segments with pendingPerformanceLog: true (approval wait time never counted)
+  const newSegments: InterventionEntry[] = [];
+  const isPrimaryPaused = liveFault.assignedTo
+    ? isOperatorBreakPausedOnFault(liveFault, liveFault.assignedTo)
+    : true;
+  if (liveFault.assignedTo && !isPrimaryPaused) {
+    const primaryStart = liveFault.activeStartedAt ?? liveFault.startedAt ?? now;
+    const elapsedMs = Math.max(0, now.getTime() - primaryStart.getTime());
+    if (elapsedMs > 0) {
+      newSegments.push({
+        operator: liveFault.assignedTo,
+        role: 'Ana Operatör',
+        action: 'KAPATMA ONAYI BEKLENİYOR',
+        minutes: Math.round(elapsedMs / 60000),
+        startedAt: primaryStart.toISOString(),
+        endedAt: nowIso,
+        pendingPerformanceLog: true,
+      });
+    }
+  }
+  for (const helperName of liveFault.helpers) {
+    if (isOperatorBreakPausedOnFault(liveFault, helperName)) continue;
+    const joinedAt = resolveHelperJoinedAt(liveFault.helperJoinedAt, helperName) ?? now;
+    const elapsedMs = Math.max(0, now.getTime() - joinedAt.getTime());
+    if (elapsedMs > 0) {
+      newSegments.push({
+        operator: helperName,
+        role: 'Yardımcı',
+        action: 'YARDIMCI OLDU',
+        minutes: Math.round(elapsedMs / 60000),
+        startedAt: joinedAt.toISOString(),
+        endedAt: nowIso,
+        pendingPerformanceLog: true,
+      });
+    }
+  }
+
+  // Close open breaks cleanly so break timers stop immediately
+  const closedBreakWrites: { operator: string; reason: string; startedAt: string; minutes: number }[] = [];
+  const loggedBreakOpKeys = new Set<string>();
+  const nextBreakLogs = liveFault.breakLogs.map((b) => {
+    if (b.resumedAt) return b;
+    const mins = diffMinutes(toDateOrNull(b.startedAt), now);
+    if (mins > 0) {
+      if (b.operator) {
+        const key = normalizeOperatorName(b.operator);
+        if (key) loggedBreakOpKeys.add(key);
+        closedBreakWrites.push({
+          operator: b.operator,
+          reason: b.reason,
+          startedAt: b.startedAt,
+          minutes: mins,
+        });
+      } else {
+        const participants = [liveFault.assignedTo, ...liveFault.helpers].filter(
+          (n): n is string => Boolean(n && n.trim()),
+        );
+        for (const p of participants) {
+          if (hasHelperExitedBreak(b.helperExitedAt, p)) continue;
+          const key = normalizeOperatorName(p);
+          if (key) loggedBreakOpKeys.add(key);
+          closedBreakWrites.push({
+            operator: p,
+            reason: b.reason,
+            startedAt: b.startedAt,
+            minutes: mins,
+          });
+        }
+      }
+    }
+    return {
+      ...b,
+      resumedAt: nowIso,
+      minutes: mins,
+    };
+  });
+  for (const [pausedOpName, info] of Object.entries(liveFault.pausedOperators ?? {})) {
+    const key = normalizeOperatorName(pausedOpName);
+    if (!key || loggedBreakOpKeys.has(key)) continue;
+    const mins = diffMinutes(toDateOrNull(info.startedAt), now);
+    if (mins > 0) {
+      loggedBreakOpKeys.add(key);
+      closedBreakWrites.push({
+        operator: pausedOpName,
+        reason: info.reason,
+        startedAt: info.startedAt,
+        minutes: mins,
+      });
+    }
+  }
+
+  const nextInterventions = [...liveFault.interventions, ...newSegments];
+  const nextSummary = computeOperatorSummary(nextInterventions);
+
+  const approvals: Record<string, CloseApprovalEntry> = {};
+  for (const opName of requiredOperators) {
+    const isRequester = sameOperatorName(opName, requester.name);
+    approvals[normalizeOperatorName(opName)] = {
+      name: opName,
+      status: isRequester ? 'approved' : 'pending',
+      respondedAt: isRequester ? nowIso : null,
+    };
+  }
+
+  const closeApproval: CloseApprovalRequest = {
+    requestedBy: requester.name,
+    requestedAt: nowIso,
+    faultReason: input.faultReason,
+    downtimeReason: input.downtimeReason,
+    workDone: input.workDone.trim(),
+    replacedParts: input.replacedParts.trim(),
+    requiredOperators,
+    approvals,
+    closingBy: null,
+  };
+
+  // Unlock all participating operators atomically so they can take urgent jobs while waiting
+  const knownOperatorIds = new Set(allOperators.map((op) => op.id));
+  const unlockIds = new Set<string>();
+  if (requester.id && knownOperatorIds.has(requester.id)) unlockIds.add(requester.id);
+  for (const op of allOperators) {
+    if (
+      op.id === requester.id ||
+      sameOperatorName(op.name, requester.name) ||
+      sameOperatorName(op.name, liveFault.assignedTo) ||
+      op.activeFaultId === liveFault.id ||
+      liveFault.helpers.some((h) => sameOperatorName(h, op.name))
+    ) {
+      unlockIds.add(op.id);
+    }
+  }
+  const clearedLock = {
+    activeFaultId: null,
+    activeFaultMachine: null,
+    activeRole: null,
+    activeJobKind: null,
+  };
+
+  const batch = writeBatch(db);
+  let writes = 0;
+
+  batch.update(doc(db, 'arizalar', liveFault.id), {
+    status: 'Kapatma Onayı Bekliyor',
+    assignedTo: null,
+    activeStartedAt: null,
+    breakPausedAt: null,
+    breakReason: null,
+    pausedOperators: {},
+    helpers: [],
+    helperJoinedAt: {},
+    breakLogs: nextBreakLogs,
+    interventions: nextInterventions,
+    operatorDurationSummary: nextSummary,
+    closeApproval,
+    updatedAt: serverTimestamp(),
+  });
+  writes += 1;
+
+  for (const cbw of closedBreakWrites) {
+    const actionLabel = cbw.reason.toLocaleUpperCase('tr-TR').includes('YEMEK')
+      ? 'YEMEK MOLASI'
+      : 'ÇAY MOLASI';
+    const breakSlices = splitBreakDurationByDay(toDateOrNull(cbw.startedAt), now, cbw.minutes);
+    for (const slice of breakSlices) {
+      const breakRef = doc(collection(db, 'performansLoglari'));
+      batch.set(breakRef, {
+        operator: cbw.operator,
+        role: 'Mola',
+        minutes: slice.minutes,
+        machine: liveFault.machine,
+        costCenter: liveFault.costCenter,
+        jobType: liveFault.jobType,
+        action: actionLabel,
+        shift: liveFault.shift,
+        faultId: liveFault.id,
+        jobCount: 0,
+        sheetSynced: false,
+        createdAt: slice.isHistorical ? Timestamp.fromDate(slice.endedAt) : serverTimestamp(),
+      });
+      writes += 1;
+    }
+  }
+
+  for (const opId of unlockIds) {
+    batch.update(doc(db, 'bakimOplari', opId), {
+      ...clearedLock,
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    writes += 1;
   }
+
+  try {
+    await batch.commit();
+    recordFirestoreWrites(writes);
+    if (unlockIds.size > 0) {
+      updateOperatorsCacheAndNotify((prev) =>
+        prev.map((op) => (unlockIds.has(op.id) ? { ...op, ...clearedLock } : op)),
+      );
+    }
+  } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `arizalar/${liveFault.id}`);
+  }
+
+  invalidateLogsCache();
+  return { requiredOperators, closeApproval };
+}
+
+/**
+ * Responds to a pending multi-operator close approval request (NO QR required).
+ * - Supports approving/rejecting on behalf of another operator (Admin only).
+ * - Supports Admin Force-Close (`adminForceClose: true`).
+ * - Reject requires a note and automatically posts to Ekip Mesajları (`mesajlar`).
+ * - Final approval atomically claims closure via runTransaction and archives using the frozen request timestamp.
+ */
+export async function respondCloseApproval(input: {
+  fault: FaultRecord;
+  actor: MaintenanceOperator;
+  allOperators: MaintenanceOperator[];
+  decision: 'approve' | 'reject';
+  note?: string;
+  targetOperatorName?: string;
+  adminForceClose?: boolean;
+  sheetsWebhookUrl?: string | null;
+  logSettings?: LogDurationSettings;
+}): Promise<{
+  outcome: 'closed' | 'approved-waiting' | 'rejected' | 'already-closed' | 'cancelled';
+  pendingOperators?: string[];
+  sheetSynced?: boolean;
+  sheetError?: string;
+}> {
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
+  }
+  const { fault, actor, allOperators, decision } = input;
+  const isAdmin = actor.role === 'admin' || actor.discipline === 'Admin';
+  const targetName = (input.targetOperatorName || actor.name).trim();
+  const isOnBehalf = isAdmin && !sameOperatorName(targetName, actor.name);
+  const cleanNote = (input.note ?? '').trim().replace(/\s+/g, ' ').slice(0, 300);
+
+  if (decision === 'reject' && cleanNote.length < 3) {
+    throw new Error('Reddetme nedeni için en az 3 karakter açıklama yazın.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const faultRef = doc(db, 'arizalar', fault.id);
+
+  let txResult: {
+    outcome: 'close-now' | 'approved-waiting' | 'rejected' | 'already-closed' | 'cancelled';
+    pendingOperators: string[];
+    liveFault?: FaultRecord;
+    approval?: CloseApprovalRequest;
+  };
+
+  try {
+    txResult = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(faultRef);
+      if (!snap.exists()) {
+        return { outcome: 'already-closed' as const, pendingOperators: [] };
+      }
+      const liveFault = normalizeFaultDoc(snap.id, snap.data() as Record<string, unknown>);
+      if (liveFault.status === 'Kapandı') {
+        return { outcome: 'already-closed' as const, pendingOperators: [] };
+      }
+      if (liveFault.status !== 'Kapatma Onayı Bekliyor' || !liveFault.closeApproval) {
+        return { outcome: 'cancelled' as const, pendingOperators: [] };
+      }
+      const approval = liveFault.closeApproval;
+      if (approval.closingBy) {
+        return { outcome: 'already-closed' as const, pendingOperators: [] };
+      }
+
+      if (!isAdmin && !approval.requiredOperators.some((n) => sameOperatorName(n, actor.name))) {
+        throw new Error('Bu arızanın kapatma onay listesinde yer almıyorsunuz.');
+      }
+
+      if (decision === 'reject') {
+        const actorLabel = isOnBehalf
+          ? `${formatShortOperatorName(targetName)} (Admin: ${formatShortOperatorName(actor.name)})`
+          : formatShortOperatorName(actor.name);
+        tx.update(faultRef, {
+          status: 'Arıza Devri',
+          closeApproval: null,
+          handoverNote: `${actorLabel} kapatma onayını reddetti: ${cleanNote}`,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          outcome: 'rejected' as const,
+          pendingOperators: [],
+          liveFault,
+          approval,
+        };
+      }
+
+      const nextApprovals: Record<string, CloseApprovalEntry> = { ...approval.approvals };
+      if (input.adminForceClose && isAdmin) {
+        for (const opName of approval.requiredOperators) {
+          const key = normalizeOperatorName(opName);
+          if (nextApprovals[key]?.status !== 'approved') {
+            nextApprovals[key] = {
+              name: opName,
+              status: 'approved',
+              respondedAt: nowIso,
+              note: `Admin (${formatShortOperatorName(actor.name)}) tarafından onaylandı`,
+            };
+          }
+        }
+      } else {
+        const targetKey = normalizeOperatorName(targetName);
+        nextApprovals[targetKey] = {
+          name: targetName,
+          status: 'approved',
+          respondedAt: nowIso,
+          ...(isOnBehalf ? { note: `Admin (${formatShortOperatorName(actor.name)}) yerine onayladı` } : {}),
+        };
+      }
+
+      const pendingOperators = approval.requiredOperators.filter(
+        (opName) => nextApprovals[normalizeOperatorName(opName)]?.status !== 'approved',
+      );
+
+      if (pendingOperators.length > 0) {
+        tx.update(faultRef, {
+          closeApproval: {
+            ...approval,
+            approvals: nextApprovals,
+          },
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          outcome: 'approved-waiting' as const,
+          pendingOperators,
+          liveFault,
+          approval: { ...approval, approvals: nextApprovals },
+        };
+      }
+
+      // All required operators approved! Claim atomic closure inside transaction.
+      tx.update(faultRef, {
+        closeApproval: {
+          ...approval,
+          approvals: nextApprovals,
+          closingBy: actor.name,
+        },
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        outcome: 'close-now' as const,
+        pendingOperators: [],
+        liveFault: {
+          ...liveFault,
+          closeApproval: {
+            ...approval,
+            approvals: nextApprovals,
+            closingBy: actor.name,
+          },
+        },
+        approval: {
+          ...approval,
+          approvals: nextApprovals,
+          closingBy: actor.name,
+        },
+      };
+    });
+  } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      throw new Error(OFFLINE_ACTION_ERROR);
+    }
+    throw error;
+  }
+
+  if (txResult.outcome === 'rejected' && txResult.liveFault) {
+    const msgPrefix = isOnBehalf
+      ? `${formatShortOperatorName(targetName)} adına (${formatShortOperatorName(actor.name)})`
+      : formatShortOperatorName(actor.name);
+    const msgText = `${msgPrefix} "${txResult.liveFault.machine}" arızasının kapatılmasına HAYIR dedi: ${cleanNote}`;
+    try {
+      await sendTeamMessage({
+        senderName: actor.name,
+        senderDiscipline: actor.discipline,
+        senderUid: actor.id,
+        text: msgText,
+        machine: txResult.liveFault.machine,
+        faultId: txResult.liveFault.id,
+      });
+    } catch {
+      // Non-fatal if chat log write fails
+    }
+    return { outcome: 'rejected' };
+  }
+
+  if (txResult.outcome === 'approved-waiting') {
+    return { outcome: 'approved-waiting', pendingOperators: txResult.pendingOperators };
+  }
+
+  if (txResult.outcome === 'already-closed') {
+    return { outcome: 'already-closed' };
+  }
+
+  if (txResult.outcome === 'cancelled') {
+    return { outcome: 'cancelled' };
+  }
+
+  // Final approval won closure claim: archive & delete using the frozen requestedAt timestamp
+  const approval = txResult.approval!;
+  const liveFault = txResult.liveFault!;
+  const requesterOp =
+    allOperators.find((op) => sameOperatorName(op.name, approval.requestedBy)) ?? actor;
+  const frozenDate = toDateOrNull(approval.requestedAt) ?? new Date();
+
+  const closeRes = await closeFaultArchiveToSheetsAndDelete(
+    liveFault,
+    requesterOp,
+    allOperators,
+    {
+      faultReason: approval.faultReason,
+      downtimeReason: approval.downtimeReason,
+      workDone: approval.workDone,
+      replacedParts: approval.replacedParts,
+    },
+    input.sheetsWebhookUrl ?? null,
+    input.logSettings ?? DEFAULT_LOG_DURATION_SETTINGS,
+    {
+      skipOwnerCheck: true,
+      frozenAt: frozenDate,
+      flushAllPendingPrimary: true,
+    },
+  );
+
+  return {
+    outcome: 'closed',
+    sheetSynced: closeRes.sheetSynced,
+    sheetError: closeRes.sheetError,
+  };
+}
+
+/**
+ * Admin ("Süreci Sonlandır") or original requester cancels a pending close approval request.
+ * Frozen work segments remain intact and the fault returns to 'Arıza Devri'.
+ */
+export async function cancelCloseApprovalRequest(
+  fault: FaultRecord,
+  actor: MaintenanceOperator,
+): Promise<void> {
+  if (isDeviceOffline()) {
+    throw new Error(OFFLINE_ACTION_ERROR);
+  }
+  const isAdmin = actor.role === 'admin' || actor.discipline === 'Admin';
+  const faultRef = doc(db, 'arizalar', fault.id);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(faultRef);
+    if (!snap.exists()) return;
+    const liveFault = normalizeFaultDoc(snap.id, snap.data() as Record<string, unknown>);
+    if (liveFault.status !== 'Kapatma Onayı Bekliyor' || !liveFault.closeApproval) return;
+    if (!isAdmin && !sameOperatorName(liveFault.closeApproval.requestedBy, actor.name)) {
+      throw new Error('Bu onay sürecini yalnızca kapatma isteyen kişi veya Admin sonlandırabilir.');
+    }
+    tx.update(faultRef, {
+      status: 'Arıza Devri',
+      closeApproval: null,
+      handoverNote: `${formatShortOperatorName(actor.name)} kapatma onayı sürecini sonlandırdı.`,
+      updatedAt: serverTimestamp(),
+    });
+  });
 }
 
 export async function deleteFaultByAdmin(

@@ -12,7 +12,32 @@ export type FaultStatus =
   | 'Vardiya Devri'
   | 'Arıza Devri'
   | 'Acil Geçiş / Duraklatıldı'
+  | 'Kapatma Onayı Bekliyor'
   | 'Kapandı';
+
+export type CloseApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface CloseApprovalEntry {
+  name: string;
+  status: CloseApprovalStatus;
+  respondedAt?: string | null;
+  note?: string;
+}
+
+export interface CloseApprovalRequest {
+  requestedBy: string;
+  requestedAt: string;
+  faultReason: string;
+  downtimeReason: string;
+  workDone: string;
+  replacedParts: string;
+  requiredOperators: string[];
+  approvals: Record<string, CloseApprovalEntry>;
+  closingBy?: string | null;
+  lastRejectedBy?: string | null;
+  lastRejectedNote?: string | null;
+  lastRejectedAt?: string | null;
+}
 
 export type BreakPauseReason = 'Çay Molası' | 'Yemek Molası';
 
@@ -81,7 +106,9 @@ export interface FaultRecord {
   activeStartedAt: Date | null;
   assignedTo: string | null;
   preAssignedTo: string | null;
+  preAssignedTeam?: string[];
   assignedByAdmin: string | null;
+  closeApproval?: CloseApprovalRequest | null;
   handoverNote: string | null;
   helpers: string[];
   helperJoinedAt: Record<string, string>;

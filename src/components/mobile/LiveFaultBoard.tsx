@@ -161,6 +161,10 @@ export function LiveFaultBoard({
 
   const isAssignedToMe = (f: FaultRecord) =>
     sameOperatorName(f.preAssignedTo, currentOperator.name) ||
+    Boolean(f.preAssignedTeam?.some((n) => sameOperatorName(n, currentOperator.name))) ||
+    Boolean(
+      f.closeApproval?.requiredOperators?.some((n) => sameOperatorName(n, currentOperator.name)),
+    ) ||
     sameOperatorName(f.assignedTo, currentOperator.name) ||
     f.helpers.some((h) => sameOperatorName(h, currentOperator.name));
 
@@ -328,14 +332,33 @@ export function LiveFaultBoard({
       : null;
     const isLockedElsewhere = Boolean(otherLockedFault);
 
-    const activeLeadText =
-      isUnderIntervention || isBreakPaused
-        ? `${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${getShortBreakTag(fault, fault.assignedTo)}${
-            fault.helpers.length > 0 ? ` +${fault.helpers.length}` : ''
-          }`
+    const isWaitingApproval =
+      fault.status === 'Kapatma Onayı Bekliyor' && Boolean(fault.closeApproval);
+    const approvalTotal = fault.closeApproval?.requiredOperators.length ?? 0;
+    const approvalApprovedCount = fault.closeApproval
+      ? fault.closeApproval.requiredOperators.filter(
+          (n) => fault.closeApproval!.approvals[n.trim().toLocaleUpperCase('tr-TR')]?.status === 'approved',
+        ).length
+      : 0;
+    const teamList =
+      Array.isArray(fault.preAssignedTeam) && fault.preAssignedTeam.length > 0
+        ? fault.preAssignedTeam
         : fault.preAssignedTo
-          ? `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`
-          : null;
+          ? [fault.preAssignedTo]
+          : [];
+
+    const activeLeadText =
+      isWaitingApproval
+        ? `Onay Bekliyor (${approvalApprovedCount}/${approvalTotal}) · İsteyen: ${formatShortOperatorName(fault.closeApproval?.requestedBy)}`
+        : isUnderIntervention || isBreakPaused
+          ? `${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${getShortBreakTag(fault, fault.assignedTo)}${
+              fault.helpers.length > 0 ? ` +${fault.helpers.length}` : ''
+            }`
+          : teamList.length >= 2
+            ? `Ortak (${teamList.length}): ${teamList.map(formatShortOperatorName).join(', ')}`
+            : fault.preAssignedTo
+              ? `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`
+              : null;
 
     const subText = activeLeadText
       ? fault.description
@@ -343,27 +366,31 @@ export function LiveFaultBoard({
         : activeLeadText
       : fault.description || 'Açıklama girilmemiş';
 
-    const rightLabel = isMeBreakPaused || isBreakPaused
-      ? 'MOLA'
-      : isUnderIntervention
-        ? isMyHelper
-          ? 'YRD'
-          : 'ANA'
-        : isWaitingPart
-          ? 'PARÇA'
-          : isWaitingExternal
-            ? 'SERVİS'
-            : isArrivedReady
-              ? 'GELDİ'
-              : isHandoverOrUrgent
-                ? 'DEVİR'
-                : isLockedElsewhere
-                  ? 'DETAY'
-                  : canBypassQr
-                    ? 'BAŞLA'
-                    : 'QR';
+    const rightLabel = isWaitingApproval
+      ? `ONAY ${approvalApprovedCount}/${approvalTotal}`
+      : isMeBreakPaused || isBreakPaused
+        ? 'MOLA'
+        : isUnderIntervention
+          ? isMyHelper
+            ? 'YRD'
+            : 'ANA'
+          : isWaitingPart
+            ? 'PARÇA'
+            : isWaitingExternal
+              ? 'SERVİS'
+              : isArrivedReady
+                ? 'GELDİ'
+                : isHandoverOrUrgent
+                  ? 'DEVİR'
+                  : isLockedElsewhere
+                    ? 'DETAY'
+                    : canBypassQr
+                      ? 'BAŞLA'
+                      : 'QR';
 
-    const rightColor = isMeBreakPaused || isBreakPaused
+    const rightColor = isWaitingApproval
+      ? '#F59E0B'
+      : isMeBreakPaused || isBreakPaused
       ? '#FBBF24'
       : isUnderIntervention
         ? '#46D678'
