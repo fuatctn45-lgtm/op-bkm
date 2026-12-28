@@ -31,6 +31,7 @@ import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
 import { MachineChangeModal, type MachineOption } from './components/mobile/MachineChangeModal';
 import { QrScannerModal } from './components/mobile/QrScannerModal';
+import { SplashOverlay } from './components/mobile/SplashOverlay';
 import { TeamChatView } from './components/mobile/TeamChatView';
 import { WelcomeTasksModal } from './components/mobile/WelcomeTasksModal';
 import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
@@ -232,6 +233,9 @@ export default function App() {
       return null;
     }
   });
+  const [splashOperator, setSplashOperator] = useState<MaintenanceOperator | null>(
+    () => sessionOperator,
+  );
 
   const [faults, setFaults] = useState<FaultRecord[]>([]);
   const [messages, setMessages] = useState<TeamMessage[]>([]);
@@ -1329,6 +1333,7 @@ export default function App() {
       // Ignore storage errors
     }
     resetSessionUiState();
+    setSplashOperator(null);
     setSessionOperator(null);
   };
 
@@ -1341,6 +1346,7 @@ export default function App() {
       setReferenceLists(liveVeri);
     }
     setSessionOperator(operator);
+    setSplashOperator(operator);
     try {
       localStorage.setItem(SAVED_OPERATOR_KEY, JSON.stringify(operator));
     } catch {
@@ -2035,7 +2041,14 @@ export default function App() {
     return (
       <>
         <LoginPinScreen operators={operators} onPinSuccess={handlePinSuccess} />
-        <OfflineIndicator />
+        {splashOperator && (
+        <SplashOverlay
+          operator={splashOperator}
+          onDone={() => setSplashOperator(null)}
+        />
+      )}
+
+      <OfflineIndicator />
       </>
     );
   }
@@ -3290,6 +3303,13 @@ export default function App() {
             setActiveTab('faults');
           }}
           onClose={() => setWelcomeAssignedTasks(null)}
+        />
+      )}
+
+      {splashOperator && (
+        <SplashOverlay
+          operator={splashOperator}
+          onDone={() => setSplashOperator(null)}
         />
       )}
 
