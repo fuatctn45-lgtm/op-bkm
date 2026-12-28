@@ -821,42 +821,7 @@ export function AdminPanelView({
   }, [faults, currentAdmin.discipline]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 print:hidden">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-white">
-            <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
-            <span>
-              Admin <span className="text-[#22D3EE]">Yönetim Paneli</span>
-            </span>
-          </h2>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            Yönetici: <span className="text-zinc-200">{formatShortOperatorName(currentAdmin.name)}</span> · Görevli atama, vardiya planı, iş yükü ve Sheets bağlantısı
-          </p>
-        </div>
-      </div>
-
-      {!sheetsWebhookUrl && subTab !== 'messages' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-950/40 px-4 py-3 text-xs text-amber-100 print:hidden">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-            <div>
-              <strong className="text-white">Google Sheets (ariza-giris) yazma adresi henüz bağlanmadı.</strong>{' '}
-              {pendingArchiveCount > 0
-                ? `Kapatılan ${pendingArchiveCount} arıza arşivde bekliyor; adresi bağlayınca hepsi otomatik tabloya düşer.`
-                : 'Operatörler şifreyle arıza kapattığında tabloya otomatik düşmesi için 1 kez kurulum yapın.'}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSubTab('messages')}
-            className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
-          >
-            Sheets Bağlantısını Kur
-          </button>
-        </div>
-      )}
-
+    <div className="space-y-4">
       {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 8-column grid on desktop */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-4 lg:grid-cols-8 sm:gap-1 print:hidden">
         {(
@@ -909,6 +874,27 @@ export function AdminPanelView({
           );
         })}
       </div>
+
+      {!sheetsWebhookUrl && subTab !== 'messages' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-950/40 px-4 py-3 text-xs text-amber-100 print:hidden">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <div>
+              <strong className="text-white">Google Sheets (ariza-giris) yazma adresi henüz bağlanmadı.</strong>{' '}
+              {pendingArchiveCount > 0
+                ? `Kapatılan ${pendingArchiveCount} arıza arşivde bekliyor; adresi bağlayınca hepsi otomatik tabloya düşer.`
+                : 'Operatörler şifreyle arıza kapattığında tabloya otomatik düşmesi için 1 kez kurulum yapın.'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('messages')}
+            className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
+          >
+            Sheets Bağlantısını Kur
+          </button>
+        </div>
+      )}
 
       {panelError && (
         <div
