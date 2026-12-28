@@ -28,6 +28,22 @@
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
       }
+      @keyframes btBootRing {
+        0% { transform: scale(0.45); opacity: 0.9; }
+        100% { transform: scale(1.85); opacity: 0; }
+      }
+      @keyframes btBootSpinRev {
+        from { transform: rotate(360deg); }
+        to { transform: rotate(0deg); }
+      }
+      @keyframes btBootFadeUp {
+        0% { opacity: 0; transform: translateY(8px); }
+        100% { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes btBootProgress {
+        0% { width: 0%; }
+        100% { width: 100%; }
+      }
     </style>
     <script>
       (function () {
@@ -302,13 +318,40 @@
     <div id="root">
       <div
         id="boot-loader"
-        style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#070A0D;color:#E4E4E7;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;"
+        style="position:relative;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;background:radial-gradient(circle at 50% 42%,#0C262B 0%,#070A0D 72%);color:#D7E8A5;font-family:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;padding:24px;text-align:center;"
       >
         <div
-          style="width:36px;height:36px;border-radius:50%;border:3px solid #272B30;border-top-color:#22D3EE;animation:bakimSpin 0.85s linear infinite;"
+          aria-hidden="true"
+          style="pointer-events:none;position:absolute;inset:0;opacity:0.12;background-image:linear-gradient(to right,#22D3EE 1px,transparent 1px),linear-gradient(to bottom,#22D3EE 1px,transparent 1px);background-size:28px 28px;"
         ></div>
-        <div style="font-size:15px;font-weight:700;letter-spacing:-0.01em;">Bakım Takip</div>
-        <div style="font-size:12px;color:#A1A1AA;">Sistem yükleniyor...</div>
+        <div style="position:relative;display:flex;flex-direction:column;align-items:center;">
+          <div style="position:relative;display:flex;width:112px;height:112px;align-items:center;justify-content:center;">
+            <div
+              aria-hidden="true"
+              style="position:absolute;width:80px;height:80px;border-radius:9999px;border:2px solid rgba(34,211,238,0.65);animation:btBootRing 1.6s ease-out infinite;"
+            ></div>
+            <div
+              aria-hidden="true"
+              style="position:absolute;width:80px;height:80px;border-radius:9999px;border:1px solid rgba(70,214,120,0.6);animation:btBootRing 1.6s ease-out 0.55s infinite;"
+            ></div>
+            <svg width="72" height="72" viewBox="0 0 72 72" style="position:relative;z-index:10;" aria-hidden="true">
+              <polygon points="36,4 64,20 64,52 36,68 8,52 8,20" fill="#081A1E" stroke="#22D3EE" stroke-width="2.5"></polygon>
+              <polygon points="36,12 56,24 56,48 36,60 16,48 16,24" fill="none" stroke="rgba(70,214,120,0.38)" stroke-width="1.5" style="transform-origin:36px 36px;animation:btBootSpinRev 8s linear infinite;"></polygon>
+              <path d="M41 26a7 7 0 0 0-9.4 9.4l-9.2 9.2a2.8 2.8 0 0 0 4 4l9.2-9.2A7 7 0 0 0 45 30l-4 4-3-3 4-4z" fill="none" stroke="#D7E8A5" stroke-width="2.4" stroke-linejoin="round"></path>
+            </svg>
+          </div>
+          <div style="margin-top:20px;animation:btBootFadeUp 0.45s ease-out both;">
+            <div style="font-size:24px;font-weight:900;letter-spacing:-0.02em;color:#D7E8A5;">
+              BAKIM <span style="color:#46D678;">TAKİP</span>
+            </div>
+            <div style="margin-top:8px;font-size:11px;font-weight:600;letter-spacing:0.16em;color:#BFEAE3;">
+              SİSTEM YÜKLENİYOR...
+            </div>
+          </div>
+          <div style="margin-top:18px;width:192px;height:3px;overflow:hidden;border-radius:9999px;background:rgba(126,165,162,0.2);">
+            <div style="height:100%;border-radius:9999px;background:#46D678;animation:btBootProgress 1.8s cubic-bezier(0.22,1,0.36,1) infinite;"></div>
+          </div>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
