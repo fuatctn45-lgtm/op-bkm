@@ -54,6 +54,7 @@ import {
   extractPendingPerformanceLogsFromFaults,
   formatQrBypassRemaining,
   formatShortOperatorName,
+  getEffectiveAssignedTeam,
   getJobTypeSortRank,
   isOperatorQrBypassActive,
   mergeMachineQrMappings,
@@ -94,6 +95,15 @@ interface AdminPanelViewProps {
   logSettings: LogDurationSettings;
   machineQrMappings: MachineQrMapping[];
   onAssignFault: (faultId: string, operatorName: string | null) => Promise<void>;
+  onAssignFaultTeam: (faultId: string, operatorNames: string[]) => Promise<void>;
+  onRespondCloseApproval: (input: {
+    fault: FaultRecord;
+    decision: 'approve' | 'reject';
+    note?: string;
+    targetOperatorName?: string;
+    adminForceClose?: boolean;
+  }) => Promise<void>;
+  onCancelCloseApproval: (fault: FaultRecord) => Promise<void>;
   onDeleteFault: (fault: FaultRecord) => Promise<void>;
   onCreateOperator: (input: {
     name: string;
@@ -210,27 +220,10 @@ function shortDisciplineLabel(discipline: Discipline): string {
 
 function formatOperatorSelectOption(
   op: MaintenanceOperator,
-  load?: OperatorWorkload,
-  scheduleTag?: { isOnDutyNow: boolean; shortTag: string } | null,
+  _load?: OperatorWorkload,
+  _scheduleTag?: { isOnDutyNow: boolean; shortTag: string } | null,
 ): string {
-  const shiftPrefix = scheduleTag
-    ? `[${scheduleTag.isOnDutyNow ? 'Vardiyada · ' : ''}${scheduleTag.shortTag}] `
-    : '';
-  const base = `${shiftPrefix}${formatShortOperatorName(op.name)} (${shortDisciplineLabel(op.discipline)})`;
-  if (!load) return base;
-  const minsSuffix = load.todayMinutes > 0 ? ` · ${formatTrDuration(load.todayMinutes)}` : '';
-  if (load.totalOpenCount === 0) {
-    return `${base} — Boşta${minsSuffix}`;
-  }
-  const activeCount = load.activeFaults.length;
-  const queuedCount = load.queuedFaults.length;
-  if (activeCount > 0 && queuedCount > 0) {
-    return `${base} — ${load.totalOpenCount} iş (${activeCount} aktif, ${queuedCount} atanan)`;
-  }
-  if (activeCount > 0) {
-    return `${base} — ${activeCount} aktif${minsSuffix}`;
-  }
-  return `${base} — ${queuedCount} atanan${minsSuffix}`;
+  return formatShortOperatorName(op.name);
 }
 
 function normalizeTrSearchChar(ch: string): string {
@@ -343,6 +336,9 @@ export function AdminPanelView({
   logSettings,
   machineQrMappings,
   onAssignFault,
+  onAssignFaultTeam,
+  onRespondCloseApproval,
+  onCancelCloseApproval,
   onDeleteFault,
   onCreateOperator,
   onDeleteOperator,
@@ -383,6 +379,14 @@ export function AdminPanelView({
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [panelError, setPanelError] = useState<string | null>(null);
   const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
+  const [multiTeamFaultId, setMultiTeamFaultId] = useState<string | null>(null);
+  const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
+  const [adminRejectTarget, setAdminRejectTarget] = useState<{
+    fault: FaultRecord;
+    targetOperatorName?: string;
+  } | null>(null);
+  const [adminRejectNote, setAdminRejectNote] = useState('');
+  const [adminRejectError, setAdminRejectError] = useState<string | null>(null);
   const [workloadPanelOpen, setWorkloadPanelOpen] = useState(true);
   const [workloadDisciplineFilter, setWorkloadDisciplineFilter] = useState<'ALL' | Discipline>('ALL');
   const [selectedWorkloadOpKey, setSelectedWorkloadOpKey] = useState<string | null>(null);
@@ -403,6 +407,14 @@ export function AdminPanelView({
 
   const pendingMachineRequests = useMemo(
     () => faults.filter((f) => Boolean(f.machineChangeRequest)),
+    [faults],
+  );
+
+  const pendingCloseApprovals = useMemo(
+    () =>
+      faults.filter(
+        (f) => f.status === 'Kapatma Onayı Bekliyor' && Boolean(f.closeApproval),
+      ),
     [faults],
   );
 
@@ -852,11 +864,11 @@ export function AdminPanelView({
             {
               id: 'assign',
               label:
-                pendingMachineRequests.length > 0
-                  ? `Görev & Talep (${pendingMachineRequests.length})`
+                pendingMachineRequests.length + pendingCloseApprovals.length > 0
+                  ? `Görev & Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
                   : 'Görev Ata',
               icon: UserCheck,
-              alert: pendingMachineRequests.length > 0,
+              alert: pendingMachineRequests.length + pendingCloseApprovals.length > 0,
             },
             {
               id: 'workload',
@@ -1360,6 +1372,184 @@ export function AdminPanelView({
             </section>
           )}
 
+          {pendingCloseApprovals.length > 0 && (
+            <section className="rounded-2xl border border-amber-400/50 bg-[#221709] p-3.5 sm:p-4 space-y-3 shadow-lg">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-amber-300 shrink-0" aria-hidden="true" />
+                  <h3 className="text-sm font-bold text-amber-200">
+                    Kapatma Onayı Bekleyen Ortak Görevler ({pendingCloseApprovals.length})
+                  </h3>
+                </div>
+                <span className="font-mono text-[10px] font-semibold text-amber-300/90">
+                  Zaman aşımı yok · Süreler durduruldu
+                </span>
+              </div>
+              <div className="space-y-3">
+                {pendingCloseApprovals.map((fault) => {
+                  const ca = fault.closeApproval!;
+                  const reqDate = new Date(ca.requestedAt);
+                  const approvedCount = ca.requiredOperators.filter(
+                    (n) => ca.approvals[normalizeOperatorName(n)]?.status === 'approved',
+                  ).length;
+                  const busyForce = approvalBusyKey === `force::${fault.id}`;
+                  const busyCancel = approvalBusyKey === `cancel::${fault.id}`;
+                  return (
+                    <div
+                      key={`close-appr-${fault.id}`}
+                      className="rounded-xl border border-amber-400/30 bg-[#0D1013] p-3 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-white">{fault.machine}</span>
+                            <span className="rounded bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300 tabular-nums">
+                              {approvedCount}/{ca.requiredOperators.length} ONAY
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-400">
+                            İsteyen:{' '}
+                            <strong className="text-zinc-200">
+                              {formatShortOperatorName(ca.requestedBy)}
+                            </strong>
+                            {!Number.isNaN(reqDate.getTime()) && (
+                              <span> · {formatTrDateAndTime(reqDate)}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-white/10 bg-[#14171A] p-2.5 text-[11px] text-zinc-300 sm:grid-cols-2">
+                        <div>
+                          <span className="text-zinc-500">Arıza Nedeni:</span>{' '}
+                          <strong className="text-white">{ca.faultReason}</strong>
+                        </div>
+                        <div>
+                          <span className="text-zinc-500">Duruş Nedeni:</span>{' '}
+                          <strong className="text-white">{ca.downtimeReason}</strong>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <span className="text-zinc-500">Yapılan İş:</span>{' '}
+                          <span className="text-zinc-100">{ca.workDone}</span>
+                        </div>
+                        {ca.replacedParts && (
+                          <div className="sm:col-span-2">
+                            <span className="text-zinc-500">Değişen Parça:</span>{' '}
+                            <span className="text-zinc-100">{ca.replacedParts}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {ca.requiredOperators.map((opName) => {
+                          const key = normalizeOperatorName(opName);
+                          const entry = ca.approvals[key];
+                          const isApproved = entry?.status === 'approved';
+                          const isSelfAdmin = sameOperatorName(opName, currentAdmin.name);
+                          const busyOp = approvalBusyKey === `op::${fault.id}::${key}`;
+                          return (
+                            <div
+                              key={`${fault.id}-${key}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#14171A] px-2.5 py-1.5"
+                            >
+                              <div className="flex min-w-0 items-center gap-2 text-xs">
+                                <span
+                                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                                    isApproved
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                  }`}
+                                >
+                                  {isApproved ? '✓' : '…'}
+                                </span>
+                                <span className="truncate font-semibold text-white">
+                                  {formatShortOperatorName(opName)}
+                                  {isSelfAdmin ? ' (Siz)' : ''}
+                                </span>
+                                <span
+                                  className={`font-mono text-[10px] ${
+                                    isApproved ? 'text-emerald-300' : 'text-amber-300'
+                                  }`}
+                                >
+                                  {isApproved ? 'Onayladı' : 'Bekliyor'}
+                                </span>
+                              </div>
+                              {!isApproved && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busyOp || busyForce || busyCancel}
+                                    onClick={() => {
+                                      setApprovalBusyKey(`op::${fault.id}::${key}`);
+                                      void onRespondCloseApproval({
+                                        fault,
+                                        decision: 'approve',
+                                        targetOperatorName: opName,
+                                      }).finally(() => setApprovalBusyKey(null));
+                                    }}
+                                    className="rounded-lg bg-emerald-500/20 border border-emerald-400/40 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+                                  >
+                                    {busyOp ? '...' : isSelfAdmin ? 'Onayla' : 'Yerine Onayla'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyOp || busyForce || busyCancel}
+                                    onClick={() => {
+                                      setAdminRejectError(null);
+                                      setAdminRejectNote('');
+                                      setAdminRejectTarget({
+                                        fault,
+                                        targetOperatorName: opName,
+                                      });
+                                    }}
+                                    className="rounded-lg bg-red-500/20 border border-red-400/40 px-2.5 py-1 text-[11px] font-bold text-red-200 hover:bg-red-500/30 disabled:opacity-50"
+                                  >
+                                    {isSelfAdmin ? 'Reddet' : 'Yerine Reddet'}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={busyForce || busyCancel}
+                          onClick={() => {
+                            setApprovalBusyKey(`force::${fault.id}`);
+                            void onRespondCloseApproval({
+                              fault,
+                              decision: 'approve',
+                              adminForceClose: true,
+                            }).finally(() => setApprovalBusyKey(null));
+                          }}
+                          className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-400 px-3 text-xs font-bold text-[#070A0D] hover:bg-emerald-300 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{busyForce ? 'Kapatılıyor...' : 'Tümünü Onayla & Kapat'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyForce || busyCancel}
+                          onClick={() => {
+                            setApprovalBusyKey(`cancel::${fault.id}`);
+                            void onCancelCloseApproval(fault).finally(() => setApprovalBusyKey(null));
+                          }}
+                          className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-red-400/40 bg-red-500/15 px-3 text-xs font-bold text-red-200 hover:bg-red-500/25 disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{busyCancel ? '...' : 'Süreci Sonlandır'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-2 px-0.5">
               <div>
@@ -1367,7 +1557,7 @@ export function AdminPanelView({
                   Açık Arızalara Görevli Ata
                 </h3>
                 <p className="text-[11px] text-zinc-400">
-                  İş türüne dokunarak açın; listede boşta olan operatörler üstte ve iş yüküyle görünür.
+                  İş türüne dokunarak açın; tekli veya "+ Ortak" ile çoklu görevli atayabilirsiniz.
                 </p>
               </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400 shrink-0">
@@ -1442,12 +1632,29 @@ export function AdminPanelView({
                         {groupFaults.map((fault) => {
                           const isUnderIntervention = fault.status === 'Müdahalede';
                           const isBreakPaused = fault.status === 'Duraklatıldı';
+                          const isWaitingApproval = fault.status === 'Kapatma Onayı Bekliyor';
                           const isLockedByOperator = isUnderIntervention || isBreakPaused;
-                          const isAssigned = isLockedByOperator || Boolean(fault.preAssignedTo);
+                          const effectiveTeam = getEffectiveAssignedTeam(fault);
+                          const isAssigned =
+                            isLockedByOperator ||
+                            isWaitingApproval ||
+                            effectiveTeam.length > 0;
+                          const isMultiPickerOpen = multiTeamFaultId === fault.id;
                           const selectedOpValue =
                             assignableOperators.find((op) =>
-                              sameOperatorName(op.name, fault.preAssignedTo),
+                              sameOperatorName(op.name, effectiveTeam[0] ?? fault.preAssignedTo),
                             )?.name ?? '';
+
+                          const toggleTeamMember = (memberName: string) => {
+                            const exists = effectiveTeam.some((n) => sameOperatorName(n, memberName));
+                            const next = exists
+                              ? effectiveTeam.filter((n) => !sameOperatorName(n, memberName))
+                              : [...effectiveTeam, memberName];
+                            void onAssignFaultTeam(fault.id, next);
+                          };
+                          const adminInTeam = effectiveTeam.some((n) =>
+                            sameOperatorName(n, currentAdmin.name),
+                          );
 
                           // Faded & smaller row for already-assigned or in-intervention work orders
                           if (isAssigned) {
@@ -1479,18 +1686,24 @@ export function AdminPanelView({
                                     </span>
                                     <span
                                       className={`font-mono text-[10px] font-semibold ${
-                                        isBreakPaused
+                                        isWaitingApproval
                                           ? 'text-amber-300'
-                                          : isUnderIntervention
-                                            ? 'text-emerald-300'
-                                            : 'text-amber-300'
+                                          : isBreakPaused
+                                            ? 'text-amber-300'
+                                            : isUnderIntervention
+                                              ? 'text-emerald-300'
+                                              : 'text-amber-300'
                                       }`}
                                     >
-                                      · {isBreakPaused
-                                        ? `DURAKLATILDI (${fault.breakReason || 'Mola'}): ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
-                                        : isUnderIntervention
-                                          ? `Müdahalede: ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
-                                          : `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`}
+                                      · {isWaitingApproval
+                                        ? `ONAY BEKLİYOR (${fault.closeApproval ? `${fault.closeApproval.requiredOperators.filter((n) => fault.closeApproval!.approvals[normalizeOperatorName(n)]?.status === 'approved').length}/${fault.closeApproval.requiredOperators.length}` : '0/0'})`
+                                        : isBreakPaused
+                                          ? `DURAKLATILDI (${fault.breakReason || 'Mola'}): ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
+                                          : isUnderIntervention
+                                            ? `Müdahalede: ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
+                                            : effectiveTeam.length >= 2
+                                              ? `Ortak (${effectiveTeam.length}): ${effectiveTeam.map(formatShortOperatorName).join(', ')}`
+                                              : `Atanan: ${formatShortOperatorName(effectiveTeam[0] ?? fault.preAssignedTo)}`}
                                     </span>
                                     {fault.createdAt && (
                                       <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
@@ -1501,7 +1714,28 @@ export function AdminPanelView({
                                 </div>
 
                                 <div className="flex shrink-0 items-center gap-1.5">
-                                  {!isLockedByOperator && (
+                                  {!isWaitingApproval && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setMultiTeamFaultId(isMultiPickerOpen ? null : fault.id)
+                                      }
+                                      className={`inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border px-2 text-[10px] font-bold ${
+                                        effectiveTeam.length >= 2
+                                          ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
+                                          : 'border-white/15 bg-[#0D1013] text-zinc-300 hover:border-cyan-400/40'
+                                      }`}
+                                      title="Ortak görevli ekle / çıkar (2+ kişi = çoklu kapatma onayı)"
+                                    >
+                                      <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                      <span>
+                                        {effectiveTeam.length >= 2
+                                          ? `Ortak (${effectiveTeam.length})`
+                                          : '+ Ortak'}
+                                      </span>
+                                    </button>
+                                  )}
+                                  {!isLockedByOperator && !isWaitingApproval && effectiveTeam.length <= 1 && (
                                     <select
                                       aria-label={`${fault.machine} için görevli değiştir`}
                                       value={selectedOpValue}
@@ -1543,6 +1777,48 @@ export function AdminPanelView({
                                     <span className="hidden sm:inline">Arıza Sil</span>
                                   </button>
                                 </div>
+                                {isMultiPickerOpen && (
+                                  <div className="mt-2 w-full rounded-xl border border-cyan-400/35 bg-[#0D1013] p-2.5 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[11px] font-bold text-cyan-200">
+                                        Ortak Görevliler (2+ kişi = Kapatmada Çoklu Onay)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleTeamMember(currentAdmin.name)}
+                                        className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${
+                                          adminInTeam
+                                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                            : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+                                        }`}
+                                      >
+                                        {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
+                                      </button>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {operatorsSortedForAssign.map((op) => {
+                                        const selected = effectiveTeam.some((n) =>
+                                          sameOperatorName(n, op.name),
+                                        );
+                                        return (
+                                          <button
+                                            key={`team-${fault.id}-${op.id}`}
+                                            type="button"
+                                            onClick={() => toggleTeamMember(op.name)}
+                                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                              selected
+                                                ? 'border-cyan-400 bg-cyan-500/25 text-white'
+                                                : 'border-white/15 bg-[#14171A] text-zinc-300 hover:border-white/35'
+                                            }`}
+                                          >
+                                            {selected ? '✓ ' : '+ '}
+                                            {formatShortOperatorName(op.name)}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             );
                           }
@@ -1586,6 +1862,17 @@ export function AdminPanelView({
                               </div>
 
                               <div className="flex shrink-0 items-center gap-1.5 sm:w-auto">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMultiTeamFaultId(isMultiPickerOpen ? null : fault.id)
+                                  }
+                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-2.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/20"
+                                  title="Birden fazla ortak görevli ata"
+                                >
+                                  <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="hidden sm:inline">+ Ortak</span>
+                                </button>
                                 <select
                                   aria-label={`${fault.machine} için görevli seç`}
                                   value={selectedOpValue}
@@ -1626,6 +1913,48 @@ export function AdminPanelView({
                                   <span>Arıza Sil</span>
                                 </button>
                               </div>
+                              {isMultiPickerOpen && (
+                                <div className="mt-2 w-full rounded-xl border border-cyan-400/35 bg-[#0D1013] p-2.5 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-cyan-200">
+                                      Ortak Görevliler (2+ kişi = Kapatmada Çoklu Onay)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleTeamMember(currentAdmin.name)}
+                                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${
+                                        adminInTeam
+                                          ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                          : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+                                      }`}
+                                    >
+                                      {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
+                                    </button>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {operatorsSortedForAssign.map((op) => {
+                                      const selected = effectiveTeam.some((n) =>
+                                        sameOperatorName(n, op.name),
+                                      );
+                                      return (
+                                        <button
+                                          key={`team-open-${fault.id}-${op.id}`}
+                                          type="button"
+                                          onClick={() => toggleTeamMember(op.name)}
+                                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                            selected
+                                              ? 'border-cyan-400 bg-cyan-500/25 text-white'
+                                              : 'border-white/15 bg-[#14171A] text-zinc-300 hover:border-white/35'
+                                          }`}
+                                        >
+                                          {selected ? '✓ ' : '+ '}
+                                          {formatShortOperatorName(op.name)}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -3340,6 +3669,70 @@ export function AdminPanelView({
       )}
 
       {/* Admin Confirm Delete Mistaken Fault Modal */}
+      {adminRejectTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-red-500/40 bg-[#14171A] p-4 sm:p-5 text-white shadow-2xl space-y-3">
+            <h3 className="text-sm font-bold text-red-300">
+              Kapatma Onayını Reddet — {adminRejectTarget.fault.machine}
+            </h3>
+            <p className="text-xs text-zinc-300">
+              {adminRejectTarget.targetOperatorName &&
+              !sameOperatorName(adminRejectTarget.targetOperatorName, currentAdmin.name)
+                ? `${formatShortOperatorName(adminRejectTarget.targetOperatorName)} adına reddediyorsunuz.`
+                : 'Kapatma onayını reddediyorsunuz.'}{' '}
+              Yazdığınız açıklama otomatik olarak <strong>Ekip Mesajlarına</strong> düşecektir.
+            </p>
+            <textarea
+              rows={3}
+              value={adminRejectNote}
+              onChange={(e) => {
+                setAdminRejectError(null);
+                setAdminRejectNote(e.target.value);
+              }}
+              placeholder="Neden kapatılmaması gerektiğini yazın (en az 3 karakter)..."
+              className="w-full rounded-xl border border-white/15 bg-[#0D1013] p-3 text-xs text-white placeholder:text-zinc-500 focus:border-red-400 focus:outline-none"
+            />
+            {adminRejectError && (
+              <p className="text-xs font-medium text-red-400">{adminRejectError}</p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setAdminRejectTarget(null)}
+                className="flex min-h-[42px] flex-1 items-center justify-center rounded-xl border border-white/15 bg-[#0D1013] text-xs font-semibold text-zinc-300"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const cleaned = adminRejectNote.trim();
+                  if (cleaned.length < 3) {
+                    setAdminRejectError('Lütfen en az 3 karakter açıklama yazın.');
+                    return;
+                  }
+                  const target = adminRejectTarget;
+                  setAdminRejectTarget(null);
+                  void onRespondCloseApproval({
+                    fault: target.fault,
+                    decision: 'reject',
+                    note: cleaned,
+                    targetOperatorName: target.targetOperatorName,
+                  });
+                }}
+                className="flex min-h-[42px] flex-1 items-center justify-center rounded-xl bg-red-500 text-xs font-bold text-white hover:bg-red-400"
+              >
+                HAYIR · Mesaja Yaz
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {pendingDeleteFault && (
         <div
           role="dialog"
