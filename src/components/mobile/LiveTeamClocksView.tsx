@@ -194,14 +194,14 @@ function StatusGlyph({
     );
   }
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" className="mt-0.5 shrink-0" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 24 24" className="shrink-0" aria-hidden="true">
       <circle
         cx="12"
         cy="12"
         r="6"
         fill="none"
         stroke={state === 'idle' ? '#46D678' : '#52706E'}
-        strokeWidth="2"
+        strokeWidth="2.2"
       />
     </svg>
   );
@@ -480,14 +480,16 @@ export function LiveTeamClocksView({
     const isLive = row.state === 'working' || row.state === 'break';
     const isBreak = row.state === 'break';
     const isIdle = row.state === 'idle';
-    const isDimmed = row.state === 'off' || row.state === 'scheduled';
+    const isOtherShiftOrOff = row.state === 'off' || row.state === 'scheduled';
+    const isPassive = !isLive;
+    const rowOpacity = isOtherShiftOrOff ? 0.38 : isIdle ? 0.52 : 1;
     const elapsedSec =
       !isLive || !row.startedAt
         ? 0
         : Math.max(0, Math.floor((nowMs - row.startedAt.getTime()) / 1000));
     const isLong = row.state === 'working' && elapsedSec >= 45 * 60;
 
-    const nameColor = isDimmed ? '#84A09C' : '#D7E8A5';
+    const nameColor = isOtherShiftOrOff ? '#7EA5A2' : isIdle ? '#9BB89A' : '#D7E8A5';
     const timeColor = !isLive
       ? isIdle
         ? '#46D678'
@@ -512,7 +514,7 @@ export function LiveTeamClocksView({
         ? formatHms(elapsedSec)
         : '--:--:--'
       : isIdle
-        ? '--:--:--'
+        ? '--:--'
         : row.state === 'off'
           ? '—'
           : shiftMeta?.startHm ?? '—';
@@ -531,7 +533,46 @@ export function LiveTeamClocksView({
               : 'HAZIR'
             : row.roleLabel;
 
-    const content = (
+    const content = isPassive ? (
+      <>
+        <div className="flex min-w-0 items-center gap-2">
+          <StatusGlyph
+            state={row.state}
+            isHelper={row.isHelper}
+            elapsedSec={elapsedSec}
+          />
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span
+              className="truncate text-xs font-semibold leading-tight sm:text-sm"
+              style={{ color: nameColor }}
+            >
+              {row.displayName}
+            </span>
+            <span
+              className="truncate text-[10px] leading-snug"
+              style={{ color: '#648582' }}
+            >
+              · {row.machine}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2 text-right">
+          <span
+            className="text-[10px] font-bold tabular-nums"
+            style={{ color: metaColor }}
+          >
+            {metaText}
+          </span>
+          <span
+            className="text-[11px] font-semibold tabular-nums"
+            style={{ color: timeColor }}
+          >
+            {timeText}
+          </span>
+        </div>
+      </>
+    ) : (
       <>
         <div className="flex min-w-0 items-start gap-3">
           <StatusGlyph
@@ -578,8 +619,10 @@ export function LiveTeamClocksView({
           key={row.operator.id}
           type="button"
           onClick={() => onOpenFault(row.fault as FaultRecord)}
-          className="flex w-full items-center justify-between gap-4 text-left transition-opacity active:opacity-75"
-          style={{ opacity: isDimmed ? 0.6 : 1 }}
+          className={`flex w-full items-center justify-between text-left transition-opacity active:opacity-75 ${
+            isPassive ? 'gap-2 py-0.5' : 'gap-4 py-1'
+          }`}
+          style={{ opacity: rowOpacity }}
         >
           {content}
         </button>
@@ -589,8 +632,10 @@ export function LiveTeamClocksView({
     return (
       <div
         key={row.operator.id}
-        className="flex w-full items-center justify-between gap-4 text-left"
-        style={{ opacity: isDimmed ? 0.6 : 1 }}
+        className={`flex w-full items-center justify-between text-left ${
+          isPassive ? 'gap-2 py-0.5' : 'gap-4 py-1'
+        }`}
+        style={{ opacity: rowOpacity }}
       >
         {content}
       </div>
@@ -714,8 +759,15 @@ export function LiveTeamClocksView({
               ).length;
               const rightTag = activeHere > 0 ? `${activeHere} aktif` : `${shiftRows.length} kişi`;
               return (
-                <section key={shift.id} className="space-y-3.5">
-                  <div className="flex items-center gap-2.5 text-xs font-bold tracking-wide">
+                <section
+                  key={shift.id}
+                  className={activeHere > 0 ? 'space-y-2.5' : 'space-y-1.5'}
+                >
+                  <div
+                    className={`flex items-center gap-2.5 font-bold tracking-wide ${
+                      activeHere > 0 ? 'text-xs' : 'text-[10px] opacity-55'
+                    }`}
+                  >
                     <span className="whitespace-nowrap" style={{ color: shift.accent }}>
                       {shift.current ? '● ' : ''}
                       {shift.title}
@@ -728,14 +780,14 @@ export function LiveTeamClocksView({
                       style={{ background: 'rgba(126,165,162,0.22)' }}
                     />
                     <span
-                      className="whitespace-nowrap text-xs"
+                      className="whitespace-nowrap"
                       style={{ color: activeHere > 0 ? shift.accent : '#7EA5A2' }}
                     >
                       {rightTag}
                     </span>
                   </div>
 
-                  <div className="space-y-4">
+                  <div className={activeHere > 0 ? 'space-y-2' : 'space-y-1'}>
                     {shiftRows.map((row) => renderOperatorRow(row, shift))}
                   </div>
                 </section>
