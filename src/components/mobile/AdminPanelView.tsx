@@ -220,27 +220,10 @@ function shortDisciplineLabel(discipline: Discipline): string {
 
 function formatOperatorSelectOption(
   op: MaintenanceOperator,
-  load?: OperatorWorkload,
-  scheduleTag?: { isOnDutyNow: boolean; shortTag: string } | null,
+  _load?: OperatorWorkload,
+  _scheduleTag?: { isOnDutyNow: boolean; shortTag: string } | null,
 ): string {
-  const shiftPrefix = scheduleTag
-    ? `[${scheduleTag.isOnDutyNow ? 'Vardiyada · ' : ''}${scheduleTag.shortTag}] `
-    : '';
-  const base = `${shiftPrefix}${formatShortOperatorName(op.name)} (${shortDisciplineLabel(op.discipline)})`;
-  if (!load) return base;
-  const minsSuffix = load.todayMinutes > 0 ? ` · ${formatTrDuration(load.todayMinutes)}` : '';
-  if (load.totalOpenCount === 0) {
-    return `${base} — Boşta${minsSuffix}`;
-  }
-  const activeCount = load.activeFaults.length;
-  const queuedCount = load.queuedFaults.length;
-  if (activeCount > 0 && queuedCount > 0) {
-    return `${base} — ${load.totalOpenCount} iş (${activeCount} aktif, ${queuedCount} atanan)`;
-  }
-  if (activeCount > 0) {
-    return `${base} — ${activeCount} aktif${minsSuffix}`;
-  }
-  return `${base} — ${queuedCount} atanan${minsSuffix}`;
+  return formatShortOperatorName(op.name);
 }
 
 function normalizeTrSearchChar(ch: string): string {
@@ -1574,7 +1557,7 @@ export function AdminPanelView({
                   Açık Arızalara Görevli Ata
                 </h3>
                 <p className="text-[11px] text-zinc-400">
-                  İş türüne dokunarak açın; listede boşta olan operatörler üstte ve iş yüküyle görünür.
+                  İş türüne dokunarak açın; tekli veya "+ Ortak" ile çoklu görevli atayabilirsiniz.
                 </p>
               </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400 shrink-0">
