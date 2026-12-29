@@ -847,8 +847,8 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 8-column grid on desktop */}
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:grid sm:grid-cols-4 lg:grid-cols-8 sm:gap-1 print:hidden">
+      {/* Segmented Admin Sub-Navigation — 2x4 grid fits ALL 8 buttons on phones, 8-column row on desktop */}
+      <div className="grid grid-cols-4 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:gap-1.5 lg:grid-cols-8 print:hidden">
         {(
           [
             {
@@ -857,6 +857,10 @@ export function AdminPanelView({
                 pendingMachineRequests.length + pendingCloseApprovals.length > 0
                   ? `Görev & Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
                   : 'Görev Ata',
+              shortLabel:
+                pendingMachineRequests.length + pendingCloseApprovals.length > 0
+                  ? `Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
+                  : 'Görev',
               icon: UserCheck,
               alert: pendingMachineRequests.length + pendingCloseApprovals.length > 0,
             },
@@ -866,17 +870,22 @@ export function AdminPanelView({
                 shiftWorkloadConfig.overtimeEntries.length > 0
                   ? `İş Yükü (${shiftWorkloadConfig.overtimeEntries.length}M)`
                   : 'İş Yükü',
+              shortLabel:
+                shiftWorkloadConfig.overtimeEntries.length > 0
+                  ? `Yük (${shiftWorkloadConfig.overtimeEntries.length}M)`
+                  : 'İş Yükü',
               icon: Clock,
-              alert: faults.some(
-                (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
-              ) && shiftWorkloadConfig.overtimeEntries.length > 0,
+              alert:
+                faults.some(
+                  (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
+                ) && shiftWorkloadConfig.overtimeEntries.length > 0,
             },
-            { id: 'schedule', label: 'Vardiya Planı', icon: CalendarDays, alert: false },
-            { id: 'operators', label: `Operatör (${operators.length})`, icon: Users, alert: false },
-            { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, icon: QrCode, alert: false },
-            { id: 'performance', label: 'Log Süre', icon: BarChart3, alert: false },
-            { id: 'messages', label: `Mesaj & Sheets`, icon: MessageSquare, alert: false },
-            { id: 'quota', label: 'Kota', icon: Gauge, alert: hasQuotaAlert },
+            { id: 'schedule', label: 'Vardiya Planı', shortLabel: 'Vardiya', icon: CalendarDays, alert: false },
+            { id: 'operators', label: `Operatör (${operators.length})`, shortLabel: `Ekip (${operators.length})`, icon: Users, alert: false },
+            { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, shortLabel: 'Makine QR', icon: QrCode, alert: false },
+            { id: 'performance', label: 'Log Süre', shortLabel: 'Log Süre', icon: BarChart3, alert: false },
+            { id: 'messages', label: 'Mesaj & Sheets', shortLabel: 'Sheets', icon: MessageSquare, alert: false },
+            { id: 'quota', label: 'Kota', shortLabel: 'Kota', icon: Gauge, alert: hasQuotaAlert },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -885,7 +894,7 @@ export function AdminPanelView({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 sm:px-2 text-xs font-bold tracking-tight transition-colors whitespace-nowrap ${
+              className={`flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-[10px] font-bold leading-tight tracking-tight transition-colors sm:min-h-[42px] sm:flex-row sm:gap-1.5 sm:px-2 sm:text-xs ${
                 subTab === tab.id
                   ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
                   : tab.alert
@@ -893,8 +902,9 @@ export function AdminPanelView({
                     : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
               }`}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{tab.label}</span>
+              <Icon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              <span className="max-w-full truncate sm:hidden">{tab.shortLabel}</span>
+              <span className="hidden truncate sm:inline">{tab.label}</span>
             </button>
           );
         })}

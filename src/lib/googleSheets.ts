@@ -1515,8 +1515,8 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     return;
   }
 
-  // 2) AUTOMATIC SHIFT-END REPORT EXPORT & RESET (08:00-08:04, 16:00-16:04, 00:00-00:04 Turkey time)
-  var isEndWindow = (minute >= 0 && minute <= 4) && (hour === 8 || hour === 16 || hour === 0);
+  // 2) AUTOMATIC SHIFT-END REPORT EXPORT & RESET (08:00-08:07, 16:00-16:07, 00:00-00:07 Turkey time — 8-min window guarantees hit on 5-min trigger)
+  var isEndWindow = (minute >= 0 && minute <= 7) && (hour === 8 || hour === 16 || hour === 0);
   if (!isEndWindow) return;
 
   var endedRefDate = hour === 0 ? new Date(now.getTime() - 2 * 60 * 60 * 1000) : now;
@@ -2333,7 +2333,7 @@ function kurulumBildirimTetikleyici() {
     }
   }
   // Google Apps Script everyMinutes() yalnızca 1, 5, 10, 15, 30 değerlerini kabul eder;
-  // 1 dk saat tetikleyicisi kurulup checkNewFaultsAndPush başında 2 dk (TRIGGER_INTERVAL_MINUTES) kotası uygulanır.
+  // 1 dk saat tetikleyicisi kurulup checkNewFaultsAndPush başında 5 dk (TRIGGER_INTERVAL_MINUTES) kotası uygulanır.
   ScriptApp.newTrigger('checkNewFaultsAndPush')
     .timeBased()
     .everyMinutes(1)

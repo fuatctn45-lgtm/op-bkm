@@ -85,67 +85,65 @@ export function AdminQuotaPanel({
   const deviceWrites = clientStats?.writes ?? 0;
   const deviceDeletes = clientStats?.deletes ?? 0;
 
-  // Estimate Apps Script background reads today (real value if Apps Script updated, else estimate)
+  // Real Apps Script background reads today (exact if updated, else 5-min trigger estimate)
   const effectiveOpenSample = Math.max(1, Math.min(5, openFaultsCount || 5));
+  const appsScriptDailyMax = 288 * 5; // 1,440 reads/day max with 5-min limit:5 query
   const appsScriptReadsToday = liveResult?.appsScriptQuota
     ? liveResult.appsScriptQuota.reads
-    : Math.min(7_200, Math.round(resetInfo.elapsedMinutesToday * effectiveOpenSample));
+    : Math.min(
+        appsScriptDailyMax,
+        Math.round((resetInfo.elapsedMinutesToday / 5) * effectiveOpenSample),
+      );
 
-  const appsScriptDailyMax = 1_440 * 5; // 7,200 reads/day max with 1-min limit:5 query
   const activeOpsEstimate = Math.max(1, operatorsCount || 7);
   const otherOpsEstimate = Math.max(0, activeOpsEstimate - 1);
+  const dayProgress = Math.max(0.05, resetInfo.elapsedMinutesToday / 1440);
 
-  // 1) Read Quota (50,000 / day)
+  // Do NOT multiply an Admin/test phone's heavy reload count by all operators.
+  // Primary headline values reflect ACTUAL measured counts on this device (+ bridge for reads).
+  const measuredReadsTotal = deviceReads + appsScriptReadsToday;
+  const typicalPerOpReadsSoFar = Math.min(
+    deviceReads,
+    Math.round(dayProgress * 650),
+  );
   const estimatedTeamReadsSoFar =
-    appsScriptReadsToday +
-    deviceReads +
-    otherOpsEstimate * Math.max(deviceReads, Math.round((resetInfo.elapsedMinutesToday / 1440) * 180));
+    appsScriptReadsToday + deviceReads + otherOpsEstimate * typicalPerOpReadsSoFar;
   const projectedFullDayReads = Math.min(
     SPARK_DAILY_READ_LIMIT * 2,
-    appsScriptDailyMax + Math.max(250, deviceReads * 1.5) * activeOpsEstimate,
+    Math.round(appsScriptDailyMax + (deviceReads + otherOpsEstimate * typicalPerOpReadsSoFar) / dayProgress),
   );
   const readUsedPercent = Math.min(
     100,
-    Math.round((estimatedTeamReadsSoFar / SPARK_DAILY_READ_LIMIT) * 1000) / 10,
+    Math.round((measuredReadsTotal / SPARK_DAILY_READ_LIMIT) * 1000) / 10,
   );
   const readProjectedPercent = Math.min(
     100,
-    Math.round((projectedFullDayReads / SPARK_DAILY_READ_LIMIT) * 1000) / 10,
+    Math.round((estimatedTeamReadsSoFar / SPARK_DAILY_READ_LIMIT) * 1000) / 10,
   );
+  void projectedFullDayReads;
 
   // 2) Write Quota (20,000 / day)
-  const estimatedTeamWritesSoFar =
-    deviceWrites +
-    otherOpsEstimate * Math.max(deviceWrites, Math.round((resetInfo.elapsedMinutesToday / 1440) * 20));
-  const projectedFullDayWrites = Math.min(
-    SPARK_DAILY_WRITE_LIMIT * 2,
-    Math.max(25, deviceWrites * 1.5) * activeOpsEstimate,
-  );
+  const typicalPerOpWritesSoFar = Math.min(deviceWrites, Math.round(dayProgress * 30));
+  const estimatedTeamWritesSoFar = deviceWrites + otherOpsEstimate * typicalPerOpWritesSoFar;
   const writeUsedPercent = Math.min(
     100,
-    Math.round((estimatedTeamWritesSoFar / SPARK_DAILY_WRITE_LIMIT) * 1000) / 10,
+    Math.round((deviceWrites / SPARK_DAILY_WRITE_LIMIT) * 1000) / 10,
   );
   const writeProjectedPercent = Math.min(
     100,
-    Math.round((projectedFullDayWrites / SPARK_DAILY_WRITE_LIMIT) * 1000) / 10,
+    Math.round((estimatedTeamWritesSoFar / SPARK_DAILY_WRITE_LIMIT) * 1000) / 10,
   );
 
   // 3) Delete Quota (20,000 / day)
-  const estimatedTeamDeletesSoFar =
-    deviceDeletes +
-    otherOpsEstimate *
-      Math.max(Math.floor(deviceDeletes * 0.5), Math.round((resetInfo.elapsedMinutesToday / 1440) * 2));
-  const projectedFullDayDeletes = Math.min(
-    SPARK_DAILY_DELETE_LIMIT * 2,
-    Math.max(4, deviceDeletes * 1.5) * activeOpsEstimate,
-  );
+  const typicalPerOpDeletesSoFar = Math.min(deviceDeletes, Math.round(dayProgress * 5));
+  const estimatedTeamDeletesSoFar = deviceDeletes + otherOpsEstimate * typicalPerOpDeletesSoFar;
   const deleteUsedPercent = Math.min(
     100,
-    Math.round((estimatedTeamDeletesSoFar / SPARK_DAILY_DELETE_LIMIT) * 1000) / 10,
+    Math.round((deviceDeletes / SPARK_DAILY_DELETE_LIMIT) * 1000) / 10,
   );
   const deleteProjectedPercent = Math.min(
     100,
-    Math.round((projectedFullDayDeletes / SPARK_DAILY_DELETE_LIMIT) * 1000) / 10,
+    Math.round((estimatedTeamDeletesSoFar / SPARK_DAILY_DELETE_LIMIT) * 1000) / 10,
   );
 
   const getMeterLevel = (usedPct: number, projPct: number): 'ok' | 'warn' | 'danger' =>
@@ -171,12 +169,13 @@ export function AdminQuotaPanel({
     {
       id: 'reads',
       title: 'Okuma Kotası',
-      subtitle: `${activeOpsEstimate} op + köprü tahmini`,
-      used: estimatedTeamReadsSoFar,
+      subtitle: 'Bu cihaz + köprü (gerçek)',
+      used: measuredReadsTotal,
       limit: SPARK_DAILY_READ_LIMIT,
       usedPct: readUsedPercent,
       projectedPct: readProjectedPercent,
-      deviceValue: deviceReads,
+      deviceValue: estimatedTeamReadsSoFar,
+      deviceLabel: `Ekip tahmini (${activeOpsEstimate} op):`,
       level: isQuotaExceeded ? ('danger' as const) : getMeterLevel(readUsedPercent, readProjectedPercent),
       accentText: 'text-emerald-400',
       accentBar: 'bg-emerald-400',
@@ -184,12 +183,13 @@ export function AdminQuotaPanel({
     {
       id: 'writes',
       title: 'Yazma Kotası',
-      subtitle: `${activeOpsEstimate} op tahmini`,
-      used: estimatedTeamWritesSoFar,
+      subtitle: 'Bu cihaz (gerçek)',
+      used: deviceWrites,
       limit: SPARK_DAILY_WRITE_LIMIT,
       usedPct: writeUsedPercent,
       projectedPct: writeProjectedPercent,
-      deviceValue: deviceWrites,
+      deviceValue: estimatedTeamWritesSoFar,
+      deviceLabel: `Ekip tahmini (${activeOpsEstimate} op):`,
       level: isQuotaExceeded ? ('danger' as const) : getMeterLevel(writeUsedPercent, writeProjectedPercent),
       accentText: 'text-[#22D3EE]',
       accentBar: 'bg-[#22D3EE]',
@@ -197,12 +197,13 @@ export function AdminQuotaPanel({
     {
       id: 'deletes',
       title: 'Silme Kotası',
-      subtitle: `${activeOpsEstimate} op tahmini`,
-      used: estimatedTeamDeletesSoFar,
+      subtitle: 'Bu cihaz (gerçek)',
+      used: deviceDeletes,
       limit: SPARK_DAILY_DELETE_LIMIT,
       usedPct: deleteUsedPercent,
       projectedPct: deleteProjectedPercent,
-      deviceValue: deviceDeletes,
+      deviceValue: estimatedTeamDeletesSoFar,
+      deviceLabel: `Ekip tahmini (${activeOpsEstimate} op):`,
       level: isQuotaExceeded ? ('danger' as const) : getMeterLevel(deleteUsedPercent, deleteProjectedPercent),
       accentText: 'text-violet-400',
       accentBar: 'bg-violet-400',
@@ -315,14 +316,14 @@ export function AdminQuotaPanel({
                         %{meter.usedPct.toFixed(1)}
                       </div>
                       <div className="text-[10px] text-zinc-500">
-                        Gün sonu: ~%{meter.projectedPct.toFixed(0)}
+                        Tahmini: ~%{meter.projectedPct.toFixed(1)}
                       </div>
                     </div>
                   </div>
 
                   <div className="flex items-baseline gap-1.5">
                     <span className="font-mono text-base font-bold text-white">
-                      ~{formatNumberTr(meter.used)}
+                      {formatNumberTr(meter.used)}
                     </span>
                     <span className="font-mono text-xs text-zinc-500">
                       / {formatNumberTr(meter.limit)}
@@ -337,9 +338,9 @@ export function AdminQuotaPanel({
                   </div>
 
                   <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                    <span>Bu cihaz (gerçek):</span>
+                    <span>{meter.deviceLabel}</span>
                     <span className="font-mono font-semibold text-zinc-200">
-                      {formatNumberTr(meter.deviceValue)}
+                      ~{formatNumberTr(meter.deviceValue)}
                     </span>
                   </div>
                 </div>

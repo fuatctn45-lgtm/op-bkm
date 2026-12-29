@@ -1159,7 +1159,7 @@ export function subscribeFaults(
 }
 
 const OPERATORS_CACHE_KEY = 'bakim_cache_operators_v1';
-const OPERATORS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min
+const OPERATORS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min (updated immediately on admin save/sync)
 const operatorSubscribers = new Set<(operators: MaintenanceOperator[]) => void>();
 let cachedOperatorsInMemory: MaintenanceOperator[] | null = null;
 let operatorsFetchInFlight: Promise<MaintenanceOperator[]> | null = null;
