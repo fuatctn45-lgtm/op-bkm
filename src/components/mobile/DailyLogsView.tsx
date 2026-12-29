@@ -524,7 +524,7 @@ export function DailyLogsView({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
                             className="truncate text-[15px] font-bold leading-tight tracking-tight"
-                            style={{ color: '#D7E8A5' }}
+                            style={{ color: item.jobTypeColor }}
                           >
                             {item.machine}
                           </span>
