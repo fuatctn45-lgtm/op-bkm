@@ -668,7 +668,11 @@ export function AdminPanelView({
             continue;
           }
         }
-        if (sameOperatorName(f.preAssignedTo, op.name) && !activeIds.has(f.id)) {
+        if (
+          (sameOperatorName(f.preAssignedTo, op.name) ||
+            Boolean(f.preAssignedTeam?.some((n) => sameOperatorName(n, op.name)))) &&
+          !activeIds.has(f.id)
+        ) {
           queuedFaults.push(f);
         }
       }
@@ -821,7 +825,42 @@ export function AdminPanelView({
   }, [faults, currentAdmin.discipline]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 print:hidden">
+        <div>
+          <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-white">
+            <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
+            <span>
+              Admin <span className="text-[#22D3EE]">Yönetim Paneli</span>
+            </span>
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Yönetici: <span className="text-zinc-200">{formatShortOperatorName(currentAdmin.name)}</span> · Görevli atama, vardiya planı, iş yükü ve Sheets bağlantısı
+          </p>
+        </div>
+      </div>
+
+      {!sheetsWebhookUrl && subTab !== 'messages' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-950/40 px-4 py-3 text-xs text-amber-100 print:hidden">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <div>
+              <strong className="text-white">Google Sheets (ariza-giris) yazma adresi henüz bağlanmadı.</strong>{' '}
+              {pendingArchiveCount > 0
+                ? `Kapatılan ${pendingArchiveCount} arıza arşivde bekliyor; adresi bağlayınca hepsi otomatik tabloya düşer.`
+                : 'Operatörler şifreyle arıza kapattığında tabloya otomatik düşmesi için 1 kez kurulum yapın.'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubTab('messages')}
+            className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
+          >
+            Sheets Bağlantısını Kur
+          </button>
+        </div>
+      )}
+
       {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 8-column grid on desktop */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-4 lg:grid-cols-8 sm:gap-1 print:hidden">
         {(
@@ -874,27 +913,6 @@ export function AdminPanelView({
           );
         })}
       </div>
-
-      {!sheetsWebhookUrl && subTab !== 'messages' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-950/40 px-4 py-3 text-xs text-amber-100 print:hidden">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-            <div>
-              <strong className="text-white">Google Sheets (ariza-giris) yazma adresi henüz bağlanmadı.</strong>{' '}
-              {pendingArchiveCount > 0
-                ? `Kapatılan ${pendingArchiveCount} arıza arşivde bekliyor; adresi bağlayınca hepsi otomatik tabloya düşer.`
-                : 'Operatörler şifreyle arıza kapattığında tabloya otomatik düşmesi için 1 kez kurulum yapın.'}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSubTab('messages')}
-            className="min-h-[38px] shrink-0 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#070A0D] hover:bg-amber-300"
-          >
-            Sheets Bağlantısını Kur
-          </button>
-        </div>
-      )}
 
       {panelError && (
         <div
@@ -1135,42 +1153,45 @@ export function AdminPanelView({
                   <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
                     {filteredTeamWorkloads.map((w) => {
                       const isSelected = selectedWorkloadOpKey === w.key;
-                      const loadRatio =
-                        w.totalOpenCount === 0 ? 0 : w.totalOpenCount / workloadStats.maxOpenLoad;
-                      const barWidthClass =
-                        loadRatio <= 0
-                          ? 'w-0'
-                          : loadRatio <= 0.25
-                            ? 'w-1/4'
-                            : loadRatio <= 0.45
-                              ? 'w-2/5'
-                              : loadRatio <= 0.65
-                                ? 'w-3/5'
-                                : loadRatio <= 0.85
-                                  ? 'w-4/5'
-                                  : 'w-full';
-                      const barColor =
-                        w.totalOpenCount >= 3
-                          ? 'bg-rose-400'
-                          : w.totalOpenCount === 2
-                            ? 'bg-amber-400'
-                            : 'bg-[#22D3EE]';
                       const dotColor =
                         w.status === 'busy'
                           ? 'bg-[#22D3EE]'
                           : w.status === 'assigned'
                             ? 'bg-amber-400'
                             : 'bg-emerald-400';
-                      const badgeClass =
-                        w.totalOpenCount >= 3
-                          ? 'bg-rose-500/20 text-rose-200'
-                          : w.status === 'busy'
-                            ? 'bg-cyan-500/20 text-cyan-200'
-                            : w.status === 'assigned'
-                              ? 'bg-amber-500/20 text-amber-200'
-                              : 'bg-emerald-500/15 text-emerald-300';
+                      const totalBadgeClass =
+                        w.totalOpenCount === 0
+                          ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                          : w.totalOpenCount >= 5
+                            ? 'border-rose-400/55 bg-rose-500/20 text-rose-200'
+                            : w.status === 'busy'
+                              ? 'border-cyan-400/45 bg-cyan-500/20 text-cyan-200'
+                              : 'border-amber-400/45 bg-amber-500/20 text-amber-200';
 
-                      const schedTag = todayScheduleTagByOpId.get(w.operator.id);
+                      const bucketMap = new Map<string, { label: string; count: number; order: number; cls: string }>();
+                      const allAssignedFaults = [
+                        ...w.activeFaults.map((af) => af.fault),
+                        ...w.queuedFaults,
+                      ];
+                      for (const f of allAssignedFaults) {
+                        const up = (f.jobType || '').trim().toLocaleUpperCase('tr-TR');
+                        let bucket: { key: string; label: string; order: number; cls: string };
+                        if (up.includes('PLANLI')) {
+                          bucket = { key: 'PLN', label: 'PLN', order: 0, cls: 'border-amber-400/40 bg-amber-500/10 text-amber-200' };
+                        } else if (up.includes('MEKAN') || up.includes('HİDROL') || up.includes('HIDROL') || up.includes('PNÖMAT') || up.includes('PNOMAT')) {
+                          bucket = { key: 'MEK', label: 'MEK', order: 1, cls: 'border-cyan-400/40 bg-cyan-500/10 text-cyan-200' };
+                        } else if (up.includes('ELEKTR') || up.includes('OTOMASYON') || up.includes('PLC')) {
+                          bucket = { key: 'ELK', label: 'ELK', order: 2, cls: 'border-yellow-400/40 bg-yellow-500/10 text-yellow-200' };
+                        } else if (up.includes('İSG') || up.includes('ISG') || up.includes('GÜVENL') || up.includes('GUVENL')) {
+                          bucket = { key: 'İSG', label: 'İSG', order: 3, cls: 'border-rose-400/40 bg-rose-500/10 text-rose-200' };
+                        } else {
+                          bucket = { key: 'DİĞ', label: 'DİĞ', order: 4, cls: 'border-zinc-500/40 bg-zinc-500/10 text-zinc-300' };
+                        }
+                        const cur = bucketMap.get(bucket.key);
+                        if (cur) cur.count += 1;
+                        else bucketMap.set(bucket.key, { label: bucket.label, count: 1, order: bucket.order, cls: bucket.cls });
+                      }
+                      const bucketItems = Array.from(bucketMap.values()).sort((a, b) => a.order - b.order);
 
                       return (
                         <button
@@ -1179,82 +1200,55 @@ export function AdminPanelView({
                           onClick={() =>
                             setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
                           }
-                          className={`flex flex-col justify-between rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                          className={`flex flex-col gap-1.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
                             isSelected
                               ? 'border-[#22D3EE] bg-[#0F1B20]'
-                              : w.totalOpenCount >= 3
-                                ? 'border-rose-500/35 bg-[#191114] hover:border-rose-400/60'
-                                : 'border-white/10 bg-[#0D1013] hover:border-white/25'
+                              : w.totalOpenCount === 0
+                                ? 'border-emerald-500/25 bg-[#0E1614] hover:border-emerald-400/45'
+                                : w.totalOpenCount >= 5
+                                  ? 'border-rose-500/35 bg-[#191114] hover:border-rose-400/60'
+                                  : 'border-white/10 bg-[#0D1013] hover:border-white/25'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-1.5">
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span
                                 className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`}
                                 aria-hidden="true"
                               />
-                              <span className="truncate text-xs font-bold text-white">
+                              <span className="truncate text-xs sm:text-sm font-bold text-white">
                                 {formatShortOperatorName(w.operator.name)}
                               </span>
                             </div>
-                            <span className="shrink-0 font-mono text-[9px] font-bold uppercase text-zinc-400">
-                              {shortDisciplineLabel(w.operator.discipline)}
-                            </span>
-                          </div>
-                          {schedTag && (
-                            <div
-                              className={`mt-0.5 font-mono text-[9px] font-semibold ${
-                                schedTag.isOvertimeNow
-                                  ? 'text-amber-300'
-                                  : schedTag.isOnDutyNow
-                                    ? 'text-[#22D3EE]'
-                                    : 'text-zinc-500'
-                              }`}
-                            >
-                              {schedTag.isOnDutyNow ? '● ' : ''}
-                              {schedTag.shortTag}
+                            <div className="flex shrink-0 items-center gap-1 font-mono">
+                              <span className="text-[9px] font-bold uppercase text-zinc-500">
+                                {shortDisciplineLabel(w.operator.discipline)}
+                              </span>
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[11px] font-black leading-none tabular-nums ${totalBadgeClass}`}
+                              >
+                                {w.totalOpenCount}
+                              </span>
                             </div>
-                          )}
+                          </div>
 
-                          <div className="mt-1.5 flex items-center justify-between gap-1">
-                            <span
-                              className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${badgeClass}`}
-                            >
-                              {w.totalOpenCount === 0
-                                ? 'Boşta'
-                                : w.activeFaults.length > 0 && w.queuedFaults.length > 0
-                                  ? `${w.activeFaults.length} akt + ${w.queuedFaults.length} atn`
-                                  : w.activeFaults.length > 0
-                                    ? `${w.activeFaults.length} aktif`
-                                    : `${w.queuedFaults.length} atanan`}
-                            </span>
-                            {w.todayMinutes > 0 && (
-                              <span className="font-mono text-[10px] font-semibold text-zinc-400 tabular-nums">
-                                {formatTrDuration(w.todayMinutes)}
+                          <div className="flex flex-wrap items-center gap-1">
+                            {bucketItems.length > 0 ? (
+                              bucketItems.map((b) => (
+                                <span
+                                  key={`${w.operator.id}-${b.label}`}
+                                  className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums ${b.cls}`}
+                                >
+                                  <span className="opacity-80">{b.label}</span>
+                                  <span>{b.count}</span>
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[10px] font-semibold text-emerald-300/90">
+                                Boşta
                               </span>
                             )}
                           </div>
-
-                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                            <div
-                              className={`h-full rounded-full transition-all ${barWidthClass} ${barColor}`}
-                            />
-                          </div>
-
-                          {w.activeFaults.length > 0 ? (
-                            <div className="mt-1 truncate text-[10px] font-medium text-cyan-200/90">
-                              {w.activeFaults[0].fault.machine}
-                            </div>
-                          ) : w.queuedFaults.length > 0 ? (
-                            <div className="mt-1 truncate text-[10px] font-medium text-amber-200/80">
-                              {w.queuedFaults[0].machine}
-                              {w.queuedFaults.length > 1 ? ` +${w.queuedFaults.length - 1}` : ''}
-                            </div>
-                          ) : (
-                            <div className="mt-1 text-[10px] text-zinc-500">
-                              Görev almaya hazır
-                            </div>
-                          )}
                         </button>
                       );
                     })}
