@@ -315,10 +315,11 @@ export function LiveFaultBoard({
     const isWaitingPartOrExternal = isWaitingPart || isWaitingExternal;
     const isArrivedReady =
       fault.status === 'Yedek Parça Geldi' || fault.status === 'Dış Servis Geldi';
+    const isUrgentSwitch = fault.status === 'Acil Geçiş / Duraklatıldı';
     const isHandoverOrUrgent =
       fault.status === 'Vardiya Devri' ||
       fault.status === 'Arıza Devri' ||
-      fault.status === 'Acil Geçiş / Duraklatıldı';
+      isUrgentSwitch;
 
     const isMyPrimary = sameOperatorName(fault.assignedTo, currentOperator.name);
     const isMyHelper = fault.helpers.some((h) => sameOperatorName(h, currentOperator.name));
@@ -360,11 +361,21 @@ export function LiveFaultBoard({
               ? `Atanan: ${formatShortOperatorName(fault.preAssignedTo)}`
               : null;
 
-    const subText = activeLeadText
-      ? fault.description
-        ? `${activeLeadText} · ${fault.description}`
-        : activeLeadText
-      : fault.description || 'Açıklama girilmemiş';
+    const leadColor = isWaitingApproval
+      ? '#F59E0B'
+      : isMeBreakPaused || isBreakPaused
+        ? '#FBBF24'
+        : isUnderIntervention
+          ? '#46D678'
+          : '#A5B4FC';
+
+    const leadBg = isWaitingApproval
+      ? 'rgba(245,158,11,0.16)'
+      : isMeBreakPaused || isBreakPaused
+        ? 'rgba(251,191,36,0.16)'
+        : isUnderIntervention
+          ? 'rgba(70,214,120,0.16)'
+          : 'rgba(165,180,252,0.14)';
 
     const rightLabel = isWaitingApproval
       ? `ONAY ${approvalApprovedCount}/${approvalTotal}`
@@ -380,13 +391,15 @@ export function LiveFaultBoard({
               ? 'SERVİS'
               : isArrivedReady
                 ? 'GELDİ'
-                : isHandoverOrUrgent
-                  ? 'DEVİR'
-                  : isLockedElsewhere
-                    ? 'DETAY'
-                    : canBypassQr
-                      ? 'BAŞLA'
-                      : 'QR';
+                : isUrgentSwitch
+                  ? 'ACİL'
+                  : isHandoverOrUrgent
+                    ? 'DEVİR'
+                    : isLockedElsewhere
+                      ? 'DETAY'
+                      : canBypassQr
+                        ? 'BAŞLA'
+                        : 'QR';
 
     const rightColor = isWaitingApproval
       ? '#F59E0B'
@@ -398,11 +411,13 @@ export function LiveFaultBoard({
           ? '#FB923C'
           : isArrivedReady
             ? '#2DD4BF'
-            : isHandoverOrUrgent
-              ? '#A5B4FC'
-              : isLockedElsewhere
-                ? '#7EA5A2'
-                : accent;
+            : isUrgentSwitch
+              ? '#FB7185'
+              : isHandoverOrUrgent
+                ? '#A5B4FC'
+                : isLockedElsewhere
+                  ? '#7EA5A2'
+                  : accent;
 
     return (
       <button
@@ -441,10 +456,22 @@ export function LiveFaultBoard({
               )}
             </div>
             <div
-              className="mt-0.5 truncate text-xs leading-snug"
+              className="mt-0.5 flex items-center gap-1.5 min-w-0 text-xs leading-snug"
               style={{ color: '#7EA5A2' }}
             >
-              {subText}
+              {activeLeadText && (
+                <span
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none"
+                  style={{ color: leadColor, background: leadBg }}
+                >
+                  {activeLeadText}
+                </span>
+              )}
+              <span className="truncate">
+                {activeLeadText
+                  ? fault.description || ''
+                  : fault.description || 'Açıklama girilmemiş'}
+              </span>
             </div>
           </div>
         </div>
