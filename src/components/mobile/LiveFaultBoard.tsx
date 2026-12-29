@@ -456,12 +456,16 @@ export function LiveFaultBoard({
               )}
             </div>
             <div
-              className="mt-0.5 flex items-center gap-1.5 min-w-0 text-xs leading-snug"
+              className="mt-0.5 flex items-center gap-1.5 min-w-0 pb-1 text-xs leading-snug"
               style={{ color: '#7EA5A2' }}
             >
               {activeLeadText && (
                 <span
-                  className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none"
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                    isUnderIntervention && !isBreakPaused && !isMeBreakPaused && !isWaitingApproval
+                      ? 'active-op-blink-line'
+                      : ''
+                  }`}
                   style={{ color: leadColor, background: leadBg }}
                 >
                   {activeLeadText}
