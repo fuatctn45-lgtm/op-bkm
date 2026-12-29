@@ -58,20 +58,20 @@ type FilterMode = FaultListMode | 'liveTeam';
 
 function getGroupAccentHex(jobType: string | null | undefined): string {
   const norm = (jobType ?? '').trim().toLocaleUpperCase('tr-TR');
-  if (norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK')) return '#E2D86A';
-  if (norm.includes('MEKANİK') || norm.includes('MEKANIK')) return '#67CCD6';
+  if (norm.includes('ELEKTRİK') || norm.includes('ELEKTRIK')) return '#FFFF00';
+  if (norm.includes('MEKANİK') || norm.includes('MEKANIK')) return '#4CB8C4';
   if (
     norm.includes('GÜVENL') ||
     norm.includes('GUVENL') ||
     norm.includes('İSG') ||
     norm.includes('ISG')
   ) {
-    return '#E06C6C';
+    return '#FB7185';
   }
-  if (norm.includes('PLANLI')) return '#E2A85C';
-  if (norm.includes('TEKRAR') || norm.includes('EKRAR')) return '#D698D6';
+  if (norm.includes('PLANLI')) return '#F59E0B';
+  if (norm.includes('TEKRAR') || norm.includes('EKRAR')) return '#C084FC';
   if (norm.includes('HAKKINDA') || norm.includes('BAKIM HAK')) return '#CBD2D9';
-  return '#22D3EE';
+  return '#94A3B8';
 }
 
 function formatHm(date: Date | null | undefined): string {
@@ -437,7 +437,7 @@ export function LiveFaultBoard({
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className="truncate text-[15px] sm:text-base font-bold leading-tight"
-                style={{ color: '#D7E8A5' }}
+                style={{ color: accent }}
               >
                 {fault.machine}
               </span>
