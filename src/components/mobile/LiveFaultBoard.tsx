@@ -892,13 +892,13 @@ export function LiveFaultBoard({
                 color: '#E2EFEA',
               }}
             >
-              {/* Top Job-Type Header */}
+              {/* Top Job-Type Header (Centered) */}
               <div
-                className="flex items-center justify-between gap-2 border-b px-4 py-3"
-                style={{ borderColor: 'rgba(126,165,162,0.18)' }}
+                className="relative flex items-center justify-center border-b px-12 py-3.5"
+                style={{ borderColor: 'rgba(126,165,162,0.2)' }}
               >
                 <span
-                  className="truncate font-mono text-xs font-bold tracking-wide uppercase"
+                  className="truncate text-center font-mono text-xs sm:text-sm font-bold tracking-wider uppercase"
                   style={{
                     color: isBreakPaused
                       ? '#FBBF24'
@@ -918,9 +918,9 @@ export function LiveFaultBoard({
                   type="button"
                   onClick={() => setSelectedFaultId(null)}
                   aria-label="Listeye dön"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors"
+                  className="absolute right-3 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg border transition-colors"
                   style={{
-                    borderColor: 'rgba(126,165,162,0.3)',
+                    borderColor: 'rgba(126,165,162,0.32)',
                     color: '#7EA5A2',
                   }}
                 >
@@ -928,83 +928,130 @@ export function LiveFaultBoard({
                 </button>
               </div>
 
-              {/* Machine Title */}
-              <div className="px-4 pt-3.5 pb-1">
-                <h2
-                  id="fault-detail-modal-title"
-                  className="text-lg sm:text-xl font-bold leading-snug break-words"
-                  style={{ color: '#D7E8A5' }}
-                >
-                  {fault.machine}
-                </h2>
-                {isBreakPaused ? (
-                  <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs font-bold text-amber-300">
-                    <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      {myBreakInfo?.reason || fault.breakReason || 'Mola'} ·{' '}
-                      {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
-                      {getShortBreakTag(fault, fault.assignedTo)}
-                      {fault.helpers.length > 0
-                        ? ` (+${fault.helpers.map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`).join(', ')})`
-                        : ''}
-                    </span>
-                  </div>
-                ) : isUnderIntervention ? (
-                  <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                    <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
-                      {getShortBreakTag(fault, fault.assignedTo)}
-                      {fault.helpers.length > 0
-                        ? ` (+${fault.helpers.map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`).join(', ')})`
-                        : ''}
-                    </span>
-                    {isMeBreakPaused && myBreakInfo && (
-                      <span className="rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black text-[#070A0D]">
-                        MOLADASINIZ · {myBreakInfo.reason}
-                      </span>
-                    )}
-                  </div>
-                ) : (
-                  fault.status !== 'Açık' && (
-                    <div className="mt-1 font-mono text-xs font-bold" style={{ color: accent }}>
-                      {fault.status}
-                    </div>
-                  )
-                )}
-              </div>
+              {/* Centered Body — Enlarged typography, Ana Bakımcı / Yardımcı Bakımcı, big buttons */}
+              <div className="flex flex-1 flex-col gap-4 p-5 text-center sm:p-6">
+                {/* Machine Title & Operator Roles */}
+                <div className="space-y-2.5">
+                  <h2
+                    id="fault-detail-modal-title"
+                    className="text-2xl sm:text-[28px] font-bold leading-tight tracking-tight break-words"
+                    style={{ color: '#D7E8A5' }}
+                  >
+                    {fault.machine}
+                  </h2>
 
-              {/* Fault Details Body (NO department/costCenter line) */}
-              <div className="flex flex-1 flex-col gap-3 p-4 text-xs">
-                <div
-                  className="rounded-lg border px-3 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap"
-                  style={{
-                    borderColor: 'rgba(126,165,162,0.2)',
-                    background: '#081A1E',
-                    color: '#E2EFEA',
-                  }}
-                >
-                  {fault.description || 'Açıklama girilmemiş'}
+                  {isBreakPaused ? (
+                    <div className="flex flex-col items-center gap-1.5">
+                      <div className="inline-flex flex-wrap items-center justify-center gap-1.5 text-sm sm:text-base font-bold text-amber-300">
+                        <PauseCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          Ana Bakımcı:{' '}
+                          <span className="text-amber-100">
+                            {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                          </span>
+                          {getShortBreakTag(fault, fault.assignedTo)}
+                        </span>
+                      </div>
+                      {fault.helpers.length > 0 && (
+                        <div className="text-sm sm:text-base font-bold" style={{ color: '#38BDF8' }}>
+                          <span className="opacity-85">Yardımcı Bakımcı:</span>{' '}
+                          <span className="text-sky-100">
+                            {fault.helpers
+                              .map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`)
+                              .join(', ')}
+                          </span>
+                        </div>
+                      )}
+                      <div className="font-mono text-xs font-bold text-amber-300/90">
+                        {myBreakInfo?.reason || fault.breakReason || 'Mola'}
+                      </div>
+                    </div>
+                  ) : isUnderIntervention ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <div
+                        className="text-base sm:text-lg font-bold"
+                        style={{ color: '#46D678' }}
+                      >
+                        <span className="opacity-85">Ana Bakımcı:</span>{' '}
+                        <span
+                          className={`inline-block ${!isMeBreakPaused ? 'active-op-blink-line' : ''}`}
+                          style={{ color: '#D7E8A5' }}
+                        >
+                          {formatShortOperatorName(fault.assignedTo) || 'Operatör'}
+                          {getShortBreakTag(fault, fault.assignedTo)}
+                        </span>
+                      </div>
+                      {fault.helpers.length > 0 && (
+                        <div
+                          className="text-sm sm:text-base font-bold"
+                          style={{ color: '#38BDF8' }}
+                        >
+                          <span className="opacity-85">Yardımcı Bakımcı:</span>{' '}
+                          <span style={{ color: '#E0F2FE' }}>
+                            {fault.helpers
+                              .map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`)
+                              .join(', ')}
+                          </span>
+                        </div>
+                      )}
+                      {isMeBreakPaused && myBreakInfo && (
+                        <span className="rounded bg-amber-400 px-2 py-0.5 font-mono text-[11px] font-black text-[#070A0D]">
+                          MOLADASINIZ · {myBreakInfo.reason}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    fault.status !== 'Açık' && (
+                      <div className="font-mono text-sm font-bold" style={{ color: accent }}>
+                        {fault.status}
+                      </div>
+                    )
+                  )}
                 </div>
 
+                {/* Enlarged Centered Description Box */}
                 <div
-                  className="space-y-1 rounded-lg border px-3 py-2 text-[11px]"
+                  className="rounded-xl border px-4 py-4"
                   style={{
-                    borderColor: 'rgba(126,165,162,0.18)',
-                    background: 'rgba(8,26,30,0.6)',
+                    borderColor: 'rgba(126,165,162,0.24)',
+                    background: '#081A1E',
+                  }}
+                >
+                  <p
+                    className="text-lg sm:text-xl font-bold leading-snug break-words whitespace-pre-wrap"
+                    style={{ color: '#F1F8F5' }}
+                  >
+                    {fault.description || 'Açıklama girilmemiş'}
+                  </p>
+                </div>
+
+                {/* Centered Opening Time / Shift / Reporter (NO department line) */}
+                <div
+                  className="space-y-1.5 rounded-xl border px-4 py-3.5"
+                  style={{
+                    borderColor: 'rgba(126,165,162,0.2)',
+                    background: 'rgba(8,26,30,0.65)',
                     color: '#7EA5A2',
                   }}
                 >
                   {fault.createdAt && (
-                    <div className="flex items-center gap-1.5 font-mono font-semibold tabular-nums" style={{ color: '#BFEAE3' }}>
-                      <Clock className="h-3.5 w-3.5 shrink-0" style={{ color: '#22D3EE' }} aria-hidden="true" />
+                    <div
+                      className="flex items-center justify-center gap-1.5 font-mono text-sm sm:text-base font-bold tabular-nums"
+                      style={{ color: '#BFEAE3' }}
+                    >
+                      <Clock className="h-4 w-4 shrink-0" style={{ color: '#22D3EE' }} aria-hidden="true" />
                       <span>Açılış: {formatTrDateAndTime(fault.createdAt)}</span>
                     </div>
                   )}
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-xs sm:text-sm font-semibold">
                     {fault.shift && <span>{fault.shift}</span>}
                     {fault.userName && (
-                      <span>· Açan: {formatShortOperatorName(fault.userName)}</span>
+                      <span>
+                        · Açan:{' '}
+                        <strong style={{ color: '#D7E8A5' }}>
+                          {formatShortOperatorName(fault.userName)}
+                        </strong>
+                      </span>
                     )}
                     {fault.preAssignedTo && (
                       <span className="font-semibold text-amber-300">
@@ -1015,18 +1062,18 @@ export function LiveFaultBoard({
                 </div>
 
                 {fault.handoverNote && (
-                  <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-200">
+                  <div className="rounded-xl border border-white/10 bg-black/30 px-4 py-2.5 text-sm text-zinc-200">
                     <span className="text-zinc-400">Devir Notu: </span>
-                    <span className="font-medium text-white">{fault.handoverNote}</span>
+                    <span className="font-semibold text-white">{fault.handoverNote}</span>
                   </div>
                 )}
 
                 {fault.machineChangeRequest && (
-                  <div className="rounded-lg border border-amber-400/45 bg-amber-950/45 px-3 py-2 text-xs text-amber-100">
+                  <div className="rounded-xl border border-amber-400/45 bg-amber-950/45 px-4 py-2.5 text-xs sm:text-sm text-amber-100">
                     <div className="font-bold text-amber-300">
                       Yanlış Makine Talebi Admin Onayı Bekliyor
                     </div>
-                    <div className="mt-0.5 text-[11px] text-amber-100/90">
+                    <div className="mt-0.5 text-xs text-amber-100/90">
                       <span className="line-through opacity-75">
                         {fault.machineChangeRequest.currentMachine}
                       </span>{' '}
@@ -1041,7 +1088,7 @@ export function LiveFaultBoard({
                     type="button"
                     disabled={busyId === fault.id}
                     onClick={() => void handleArrived(fault, 'part-arrived')}
-                    className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-teal-400/35 bg-teal-950/60 px-3 text-xs font-semibold text-teal-200 hover:bg-teal-900/60 disabled:opacity-50"
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-teal-400/35 bg-teal-950/60 px-4 text-sm font-semibold text-teal-200 hover:bg-teal-900/60 disabled:opacity-50"
                   >
                     <PackageCheck className="h-4 w-4" aria-hidden="true" />
                     <span>
@@ -1055,7 +1102,7 @@ export function LiveFaultBoard({
                     type="button"
                     disabled={busyId === fault.id}
                     onClick={() => void handleArrived(fault, 'external-arrived')}
-                    className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#0D1E24] px-3 text-xs font-semibold text-[#22D3EE] hover:bg-[#122931] disabled:opacity-50"
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/35 bg-[#0D1E24] px-4 text-sm font-semibold text-[#22D3EE] hover:bg-[#122931] disabled:opacity-50"
                   >
                     <PackageCheck className="h-4 w-4" aria-hidden="true" />
                     <span>
@@ -1064,8 +1111,8 @@ export function LiveFaultBoard({
                   </button>
                 )}
 
-                {/* Balanced Action Buttons */}
-                <div className="flex items-center gap-2 pt-1">
+                {/* Full-Width Oversized Primary CTA Button */}
+                <div className="pt-0.5">
                   {isMyActiveJob && isMeBreakPaused ? (
                     <button
                       type="button"
@@ -1073,16 +1120,16 @@ export function LiveFaultBoard({
                         setSelectedFaultId(null);
                         onRequestBreakResume(fault);
                       }}
-                      className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs sm:text-sm font-extrabold text-[#070A0D] hover:bg-amber-300"
+                      className="flex min-h-[60px] w-full items-center justify-center gap-2.5 rounded-xl bg-amber-400 px-4 text-lg sm:text-xl font-bold text-[#070A0D] shadow-md transition-opacity active:opacity-80"
                     >
                       {canBypassQr ? (
                         <>
-                          <Play className="h-4 w-4" aria-hidden="true" />
+                          <Play className="h-5 w-5" aria-hidden="true" />
                           <span>Devam Et</span>
                         </>
                       ) : (
                         <>
-                          <QrCode className="h-4 w-4" aria-hidden="true" />
+                          <QrCode className="h-5 w-5" aria-hidden="true" />
                           <span>QR Okut &amp; Devam Et</span>
                         </>
                       )}
@@ -1094,16 +1141,16 @@ export function LiveFaultBoard({
                         setSelectedFaultId(null);
                         onOpenActiveFault(fault);
                       }}
-                      className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#46D678] px-3 text-xs sm:text-sm font-bold text-[#061A14] hover:opacity-90"
+                      className="flex min-h-[60px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#46D678] px-4 text-lg sm:text-xl font-bold text-[#061A14] shadow-md transition-opacity active:opacity-80"
                     >
                       {!canBypassQr && secondQrUnlockedFaultId !== fault.id ? (
                         <>
-                          <QrCode className="h-4 w-4" aria-hidden="true" />
-                          <span>{isMyHelper ? '2. QR · Çık' : '2. QR · Yönet'}</span>
+                          <QrCode className="h-5 w-5" aria-hidden="true" />
+                          <span>{isMyHelper ? '2. QR · Çık' : '2. QR · İşi Yönet'}</span>
                         </>
                       ) : (
                         <>
-                          <Wrench className="h-4 w-4" aria-hidden="true" />
+                          <Wrench className="h-5 w-5" aria-hidden="true" />
                           <span>{isMyHelper ? 'Yönet / Çık' : 'İşi Yönet'}</span>
                         </>
                       )}
@@ -1116,19 +1163,22 @@ export function LiveFaultBoard({
                         setSelectedFaultId(null);
                         onRequestQrStart(fault);
                       }}
-                      className={`flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-xs sm:text-sm font-bold disabled:opacity-45 ${
+                      className={`flex min-h-[60px] w-full items-center justify-center gap-2.5 rounded-xl px-4 text-lg sm:text-xl font-bold shadow-md transition-opacity active:opacity-80 disabled:opacity-45 ${
                         isPausedBySomeoneElse
                           ? 'border border-amber-400/40 bg-amber-950/60 text-amber-200'
-                          : isUnderIntervention
-                            ? 'border border-emerald-400/40 bg-emerald-950/70 text-emerald-100 hover:bg-emerald-900/70'
-                            : isSomeoneElseWorking
-                              ? theme.helperButtonClass
-                              : theme.primaryButtonClass
+                          : isUnderIntervention || isSomeoneElseWorking
+                            ? ''
+                            : theme.primaryButtonClass
                       }`}
+                      style={
+                        !isPausedBySomeoneElse && (isUnderIntervention || isSomeoneElseWorking)
+                          ? { background: '#38BDF8', color: '#061A24' }
+                          : undefined
+                      }
                     >
                       {isLockedElsewhere ? (
                         <>
-                          <Lock className="h-4 w-4" aria-hidden="true" />
+                          <Lock className="h-5 w-5" aria-hidden="true" />
                           <span>
                             {otherLockedFault &&
                             isOperatorBreakPausedOnFault(otherLockedFault, currentOperator.name)
@@ -1138,94 +1188,92 @@ export function LiveFaultBoard({
                         </>
                       ) : isPausedBySomeoneElse ? (
                         <>
-                          <PauseCircle className="h-4 w-4" aria-hidden="true" />
+                          <PauseCircle className="h-5 w-5" aria-hidden="true" />
                           <span>Molada</span>
                         </>
                       ) : isSomeoneElseWorking ? (
                         <>
-                          <Users className="h-4 w-4" aria-hidden="true" />
+                          <Users className="h-5 w-5" aria-hidden="true" />
                           <span>{canBypassQr ? 'Yardımcı Gir' : 'QR Yardımcı'}</span>
                         </>
                       ) : canBypassQr ? (
                         <>
-                          <Wrench className="h-4 w-4" aria-hidden="true" />
+                          <Wrench className="h-5 w-5" aria-hidden="true" />
                           <span>{fault.interventions.length > 0 ? 'Devam Et' : 'Başlat'}</span>
                         </>
                       ) : (
                         <>
-                          <QrCode className="h-4 w-4" aria-hidden="true" />
+                          <QrCode className="h-5 w-5" aria-hidden="true" />
                           <span>QR / Başla</span>
                         </>
                       )}
                     </button>
                   )}
+                </div>
 
+                {/* Bottom Row: Mesaj + Makine Değiş side-by-side & BIGGER */}
+                <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedFaultId(null);
                       onOpenFaultChat(fault);
                     }}
-                    aria-label="Bu arıza hakkında ekip sohbetine yaz"
-                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border px-2.5 text-xs font-bold"
+                    className="flex min-h-[54px] items-center justify-center gap-2 rounded-xl border px-3 text-base font-bold transition-opacity active:opacity-80"
                     style={{
-                      borderColor: 'rgba(191,234,227,0.35)',
+                      borderColor: 'rgba(191,234,227,0.45)',
                       color: '#BFEAE3',
-                      background: 'rgba(191,234,227,0.06)',
+                      background: 'rgba(191,234,227,0.08)',
                     }}
                   >
-                    <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                    <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Mesaj</span>
                   </button>
 
-                  {fault.photoUrl && fault.photoUrl.startsWith('http') && (
-                    <button
-                      type="button"
-                      onClick={() => setPhotoPreviewUrl(fault.photoUrl)}
-                      aria-label="Arıza fotoğrafını gör"
-                      className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border px-2.5"
-                      style={{
-                        borderColor: 'rgba(126,165,162,0.35)',
-                        color: '#BFEAE3',
-                        background: 'rgba(126,165,162,0.08)',
-                      }}
-                    >
-                      <ImageIcon className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                {/* Compact Secondary Footer: Wrong Machine + Return to List */}
-                <div
-                  className="mt-auto flex items-center justify-between gap-2 border-t pt-3"
-                  style={{ borderColor: 'rgba(126,165,162,0.16)' }}
-                >
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedFaultId(null);
                       onOpenMachineChange(fault);
                     }}
-                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-opacity active:opacity-75"
+                    className="flex min-h-[54px] items-center justify-center gap-2 rounded-xl border px-3 text-base font-bold transition-opacity active:opacity-80"
                     style={{
-                      borderColor: 'rgba(251,191,36,0.45)',
-                      background: 'rgba(251,191,36,0.08)',
+                      borderColor: 'rgba(251,191,36,0.5)',
+                      background: 'rgba(251,191,36,0.1)',
                       color: '#FBBF24',
                     }}
                   >
-                    <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>{isAdmin ? 'Makine Değiştir' : 'Makine Değiş'}</span>
                   </button>
+                </div>
 
+                {fault.photoUrl && fault.photoUrl.startsWith('http') && (
                   <button
                     type="button"
-                    onClick={() => setSelectedFaultId(null)}
-                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-opacity active:opacity-75"
-                    style={{ color: '#7EA5A2' }}
+                    onClick={() => setPhotoPreviewUrl(fault.photoUrl)}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border px-3 text-sm font-bold transition-opacity active:opacity-80"
+                    style={{
+                      borderColor: 'rgba(126,165,162,0.35)',
+                      color: '#BFEAE3',
+                      background: 'rgba(126,165,162,0.08)',
+                    }}
                   >
-                    <ArrowLeft className="h-3 w-3" aria-hidden="true" />
-                    <span>Listeye Dön</span>
+                    <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                    <span>Arıza Fotoğrafını Gör</span>
                   </button>
-                </div>
+                )}
+
+                {/* Centered Return Link */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedFaultId(null)}
+                  className="mt-auto inline-flex min-h-[38px] items-center justify-center gap-1.5 pt-1 text-sm font-bold transition-opacity active:opacity-75"
+                  style={{ color: '#7EA5A2' }}
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <span>Listeye Dön</span>
+                </button>
               </div>
             </div>
           </div>
