@@ -104,26 +104,57 @@ test('multi-approval activates only when 2+ unique operators are assigned', () =
   assert.equal(needsMultiApproval(['Ahmet Yılmaz', 'Admin']), true);
 });
 
-function splitShiftExtension(startMs, endMs, shiftStartMs, shiftEndMs, graceMs) {
-  if (startMs < shiftEndMs - graceMs && startMs >= shiftStartMs && endMs > shiftEndMs) {
-    return {
-      normalMinutes: Math.max(1, Math.round((shiftEndMs - startMs) / 60000)),
-      overtimeMinutes: Math.max(1, Math.round((endMs - shiftEndMs) / 60000)),
-    };
-  }
-  return null;
+function splitAtShiftBoundary(startMs, endMs, prevShiftStartMs, prevShiftEndMs, nextShiftEndMs, graceMs) {
+  const prevEnd = Math.min(endMs, prevShiftEndMs);
+  const prevStart = Math.max(startMs, prevShiftStartMs);
+  const prevMins =
+    startMs < prevShiftEndMs - graceMs && prevEnd > prevStart
+      ? Math.max(1, Math.round((prevEnd - prevStart) / 60000))
+      : 0;
+  const nextStart = Math.max(startMs, prevShiftEndMs);
+  const nextEnd = Math.min(endMs, nextShiftEndMs);
+  const nextMins = nextEnd > nextStart ? Math.max(1, Math.round((nextEnd - nextStart) / 60000)) : 0;
+  const isNextOvertime = startMs < prevShiftEndMs - graceMs && endMs > prevShiftEndMs;
+  return { prevMins, nextMins, isNextOvertime };
 }
 
-test('continuous shift extension splits normal + [MESAİ] cleanly on own shift', () => {
-  const sStart = new Date(2026, 11, 28, 8, 0, 0).getTime();
-  const sEnd = new Date(2026, 11, 28, 16, 0, 0).getTime();
-  const jobStart = new Date(2026, 11, 28, 12, 31, 0).getTime();
-  const jobEnd = new Date(2026, 11, 28, 18, 0, 0).getTime();
+test('shift-boundary auto split records normal minutes at 16:00 and counts overtime without closing fault', () => {
+  const v2Start = new Date(2026, 11, 28, 8, 0, 0).getTime();
+  const v2End = new Date(2026, 11, 28, 16, 0, 0).getTime();
+  const v3End = new Date(2026, 11, 29, 0, 0, 0).getTime();
   const grace = 15 * 60 * 1000;
 
-  const res = splitShiftExtension(jobStart, jobEnd, sStart, sEnd, grace);
-  assert.deepEqual(res, { normalMinutes: 209, overtimeMinutes: 120 });
+  // Engin Vardar (Ana Operatör): 12:31 -> 17:46
+  const engin = splitAtShiftBoundary(
+    new Date(2026, 11, 28, 12, 31, 0).getTime(),
+    new Date(2026, 11, 28, 17, 46, 0).getTime(),
+    v2Start,
+    v2End,
+    v3End,
+    grace,
+  );
+  assert.deepEqual(engin, { prevMins: 209, nextMins: 106, isNextOvertime: true });
 
-  const earlyStart = new Date(2026, 11, 28, 15, 55, 0).getTime();
-  assert.equal(splitShiftExtension(earlyStart, jobEnd, sStart, sEnd, grace), null);
+  // Helper (Yardımcı): 14:00 -> 17:00
+  const helper = splitAtShiftBoundary(
+    new Date(2026, 11, 28, 14, 0, 0).getTime(),
+    new Date(2026, 11, 28, 17, 0, 0).getTime(),
+    v2Start,
+    v2End,
+    v3End,
+    grace,
+  );
+  assert.deepEqual(helper, { prevMins: 120, nextMins: 60, isNextOvertime: true });
+
+  // Early start for incoming 3. Vardiya (15:55 -> 16:25): NOT split into 2. Vardiya, NOT overtime
+  const early = splitAtShiftBoundary(
+    new Date(2026, 11, 28, 15, 55, 0).getTime(),
+    new Date(2026, 11, 28, 16, 25, 0).getTime(),
+    v2Start,
+    v2End,
+    v3End,
+    grace,
+  );
+  assert.equal(early.prevMins, 0);
+  assert.equal(early.isNextOvertime, false);
 });

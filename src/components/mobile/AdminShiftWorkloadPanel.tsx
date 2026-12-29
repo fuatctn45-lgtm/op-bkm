@@ -381,7 +381,7 @@ export function AdminShiftWorkloadPanel({
         rows: rowsToSend,
         shift: report.shift,
         recordType,
-        includeLiveMinutes: report.isCurrentShift,
+        includeLiveMinutes: !report.isFutureShift,
         exportedAt,
         ...buildFlowExportContext(exportedAt),
       });
@@ -931,7 +931,7 @@ export function AdminShiftWorkloadPanel({
                             <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/40">
                               <Clock className="h-2.5 w-2.5" aria-hidden="true" />
                               {r.overtimeExtensionMinutes > 0
-                                ? `MESAİ (+${r.overtimeExtensionMinutes} dk)`
+                                ? `MESAİ (${r.overtimeExtensionMinutes} dk)`
                                 : 'MESAİ'}
                             </span>
                           )}
@@ -962,7 +962,7 @@ export function AdminShiftWorkloadPanel({
                           )}
                           {r.overtimeSource === 'shift_extension' && (
                             <span className="ml-1.5 text-amber-300/90">
-                              • Vardiya Uzatması (+{r.overtimeExtensionMinutes} dk)
+                              • Vardiya Uzatması ({r.overtimeExtensionMinutes} dk)
                             </span>
                           )}
                           {r.overtimeSource === 'manual_tag' && (

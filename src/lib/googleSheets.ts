@@ -1402,6 +1402,11 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
       action: ev.action,
       note: ev.note || '',
       isLive: Boolean(ev.isLive),
+      boundaryCut: Boolean(ev.boundaryCut),
+      isContinuationFromPrev: Boolean(
+        isWorkEv &&
+        (ev.isContinuationFromPrevShift || (sMs < (winStartMs - graceMs) && effEndMs > winStartMs))
+      ),
       clippedFromEnd: clippedFromEnd,
       clipStartMs: cStart,
       clipEndMs: cEnd,
@@ -1419,7 +1424,7 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
   for (var k = 0; k < clipped.length; k++) {
     var item = clipped[k];
     var startTxt = Utilities.formatDate(new Date(item.clipStartMs), tz, 'HH:mm');
-    var endTxt = (item.isLive && !item.clippedFromEnd)
+    var endTxt = (item.isLive && !item.clippedFromEnd && !item.boundaryCut)
       ? 'Devam'
       : Utilities.formatDate(new Date(item.clipEndMs), tz, 'HH:mm');
     var mins = Math.max(0, Math.round(item.clippedMinutes));
@@ -1431,21 +1436,18 @@ function buildOperatorShiftFlowLogTr_(rawEvents, winStartMs, winEndMs, tz, early
     } else {
       var macName = String(item.machine || 'Makine').trim() || 'Makine';
       var isHelper = item.kind === 'work-helper';
-      var actLabel = formatFlowActionLabelTr_(item.action, isHelper, item.isLive);
-      if (item.clippedFromEnd && item.fullEndMs && item.fullEndMs > winEndMs) {
-        var shiftEndTxt = Utilities.formatDate(new Date(winEndMs), tz, 'HH:mm');
-        var fullEndTxt = item.isLive ? 'Devam' : Utilities.formatDate(new Date(item.fullEndMs), tz, 'HH:mm');
-        var extMins = Math.max(1, Math.round((item.fullEndMs - winEndMs) / 60000));
-        var roleTag = isHelper ? ' [Yardımcı]' : '';
-        lines.push(startTxt + ' - ' + shiftEndTxt + ' | ' + macName + ' (' + mins + ' dk)' + roleTag + ' - Normal Vardiya');
-        lines.push(shiftEndTxt + ' - ' + fullEndTxt + ' | ' + macName + ' (' + extMins + ' dk)' + roleTag + ' [MESAİ] - ' + actLabel);
-      } else if (isHelper) {
-        var helperNote = !item.isLive ? extractHelperActionNoteTr_(item.action, item.note) : '';
+      var roleTag = isHelper ? ' [Yardımcı]' : '';
+      var otTag = item.isContinuationFromPrev ? ' [MESAİ]' : '';
+      var actLabel = item.boundaryCut
+        ? 'Vardiya Sınırı'
+        : formatFlowActionLabelTr_(item.action, isHelper, item.isLive);
+      if (isHelper) {
+        var helperNote = (!item.isLive && !item.boundaryCut) ? extractHelperActionNoteTr_(item.action, item.note) : '';
         var noteSuffix = helperNote ? (' (' + helperNote.slice(0, 80) + ')') : '';
         var durTxt = (mins <= 0 && !item.isLive) ? '<1 dk' : (mins + ' dk');
-        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + durTxt + ') [Yardımcı] - ' + actLabel + noteSuffix);
+        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + durTxt + ')' + roleTag + otTag + ' - ' + actLabel + noteSuffix);
       } else {
-        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk) - ' + actLabel);
+        lines.push(startTxt + ' - ' + endTxt + ' | ' + macName + ' (' + mins + ' dk)' + otTag + ' - ' + actLabel);
       }
     }
   }
@@ -1750,7 +1752,8 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       closedCount: 0,
       closedMachines: {},
       movements: {},
-      workedOtherShiftRecently: false
+      workedOtherShiftRecently: false,
+      isShiftBoundaryOvertime: false
     };
   }
 
@@ -1975,15 +1978,26 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       }
     }
 
-    // Currently active live MUDAHALEDE work (paused operator = 0 dk work, handled by breakLogs above)
-    // Skip jobs started within 15 min before shift end (early start for incoming shift)
+    // Currently active live MUDAHALEDE work (paused operator = 0 dk work, handled by breakLogs above).
+    // At shift end, record exact minutes up to endedShiftEndMs into opSummary.minutes for BOTH primary and helper
+    // operators WITHOUT closing or modifying the fault, and close the flow line cleanly as "Vardiya Sınırı".
+    // Skip jobs started within 15 min before shift end (early start for incoming shift) or abandoned > 12h before shift start.
+    var liveStaleCutoffMs = endedShiftStartMs - 12 * 60 * 60 * 1000;
     if (fStNorm === 'MUDAHALEDE') {
       var livePrimaryStartMs = readFsTsMs_(fFields.activeStartedAt) || readFsTsMs_(fFields.startedAt) || readFsTsMs_(fFields.createdAt);
-      if (fAssignedKey && !pausedOpsByKey[fAssignedKey] && livePrimaryStartMs && livePrimaryStartMs >= flowLookbackMs && livePrimaryStartMs < earlyGraceEndCutoffMs) {
+      if (fAssignedKey && !pausedOpsByKey[fAssignedKey] && livePrimaryStartMs && livePrimaryStartMs >= liveStaleCutoffMs && livePrimaryStartMs < earlyGraceEndCutoffMs) {
         var lpWinStart = (livePrimaryStartMs >= earlyGraceStartMs && livePrimaryStartMs < endedShiftStartMs)
           ? livePrimaryStartMs
           : endedShiftStartMs;
         var lpMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(livePrimaryStartMs, lpWinStart)) / 60000));
+        var lpContFromPrev = livePrimaryStartMs < earlyGraceStartMs;
+        if (!opSummary[fAssignedKey]) {
+          opSummary[fAssignedKey] = { id: '', name: fAssigned, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false, isShiftBoundaryOvertime: false };
+        }
+        opSummary[fAssignedKey].minutes += lpMins;
+        if (lpContFromPrev) {
+          opSummary[fAssignedKey].isShiftBoundaryOvertime = true;
+        }
         pushOpFlowEvent_(fAssignedKey, {
           id: 'live-primary::' + ffIdx,
           source: 'live',
@@ -1993,7 +2007,9 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           minutes: lpMins,
           startMs: livePrimaryStartMs,
           endMs: endedShiftEndMs,
-          isLive: true
+          isLive: true,
+          boundaryCut: true,
+          isContinuationFromPrevShift: lpContFromPrev
         });
       }
       var hjFields = fFields.helperJoinedAt && fFields.helperJoinedAt.mapValue && fFields.helperJoinedAt.mapValue.fields;
@@ -2012,11 +2028,19 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
           }
         }
         if (!lhStartMs) lhStartMs = livePrimaryStartMs;
-        if (lhStartMs && lhStartMs >= flowLookbackMs && lhStartMs < earlyGraceEndCutoffMs) {
+        if (lhStartMs && lhStartMs >= liveStaleCutoffMs && lhStartMs < earlyGraceEndCutoffMs) {
           var lhWinStart = (lhStartMs >= earlyGraceStartMs && lhStartMs < endedShiftStartMs)
             ? lhStartMs
             : endedShiftStartMs;
           var lhMins = Math.max(1, Math.round((endedShiftEndMs - Math.max(lhStartMs, lhWinStart)) / 60000));
+          var lhContFromPrev = lhStartMs < earlyGraceStartMs;
+          if (!opSummary[lhKey]) {
+            opSummary[lhKey] = { id: '', name: lhName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false, isShiftBoundaryOvertime: false };
+          }
+          opSummary[lhKey].minutes += lhMins;
+          if (lhContFromPrev) {
+            opSummary[lhKey].isShiftBoundaryOvertime = true;
+          }
           pushOpFlowEvent_(lhKey, {
             id: 'live-helper::' + ffIdx + '::' + lh,
             source: 'live',
@@ -2026,7 +2050,9 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
             minutes: lhMins,
             startMs: lhStartMs,
             endMs: endedShiftEndMs,
-            isLive: true
+            isLive: true,
+            boundaryCut: true,
+            isContinuationFromPrevShift: lhContFromPrev
           });
         }
       }
@@ -2069,7 +2095,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     }
 
     if (!opSummary[lKey]) {
-      opSummary[lKey] = { id: '', name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
+      opSummary[lKey] = { id: '', name: lOp, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false, isShiftBoundaryOvertime: false };
     }
 
     var segStartMs = logMs - rawMins * 60000;
@@ -2120,6 +2146,9 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     var endedInWindow = (logMs >= endedShiftStartMs && logMs < endedShiftEndMs) || (lEarlyForEnded && logMs < endedShiftStartMs);
     if (!endedInWindow && mins <= 0) continue;
     opSummary[lKey].minutes += mins;
+    if (mins > 0 && segStartMs < earlyGraceStartMs && logMs > endedShiftStartMs) {
+      opSummary[lKey].isShiftBoundaryOvertime = true;
+    }
     if (endedInWindow) {
       if (isClosureActionTr_(act)) {
         opSummary[lKey].closedCount += 1;
@@ -2144,7 +2173,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       var iKey = normTr(iOpName);
       if (!iKey) continue;
       if (!opSummary[iKey]) {
-        opSummary[iKey] = { id: '', name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false };
+        opSummary[iKey] = { id: '', name: iOpName, discipline: 'Teknisyen', minutes: 0, closedCount: 0, closedMachines: {}, movements: {}, workedOtherShiftRecently: false, isShiftBoundaryOvertime: false };
       }
       var iRawMins = Math.max(0, Math.round(readFsNum_(im.minutes)));
       var iStartMs = readFsTsMs_(im.startedAt) || (endMs - iRawMins * 60000);
@@ -2175,6 +2204,9 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       var iEndedInWindow = (endMs >= endedShiftStartMs && endMs < endedShiftEndMs) || (iEarlyForEnded && endMs < endedShiftStartMs);
       if (!iEndedInWindow && iMins <= 0) continue;
       opSummary[iKey].minutes += iMins;
+      if (iMins > 0 && iStartMs < earlyGraceStartMs && endMs > endedShiftStartMs) {
+        opSummary[iKey].isShiftBoundaryOvertime = true;
+      }
       if (iEndedInWindow) {
         var iLab = classifyMovementTr_(readFsStr(im, ['action']));
         opSummary[iKey].movements[iLab] = (opSummary[iKey].movements[iLab] || 0) + 1;
@@ -2217,6 +2249,7 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     var isOvertime = !isForcedNormal && (
       Boolean(overtimeByName[opKey]) ||
       Boolean(s.id && manualOvertimeOpIds[s.id]) ||
+      Boolean(s.isShiftBoundaryOvertime) ||
       isScheduledOvertime ||
       isOffPlannedShift ||
       Boolean(s.workedOtherShiftRecently)

@@ -104,7 +104,7 @@ export interface OperatorShiftSummaryRow {
   isMarkedOvertime: boolean;
   /** True when this operator's work in this shift should be labeled MESAİ (planned overtime, off-shift, multi-shift, active overtime, shift extension, or manual Admin tag) */
   isOvertimeForShift: boolean;
-  /** Exact minutes extended past this shift's end on a continuous job belonging to this shift (e.g. 16:00 -> 18:00 = 120 dk) */
+  /** Exact minutes from a continuous job crossing from the previous shift into this shift (e.g. 16:00 -> 17:46 = 106 dk) */
   overtimeExtensionMinutes: number;
   overtimeSource: OvertimeDetectionSource;
   overtimeEntry: OvertimeOperatorEntry | null;
@@ -517,25 +517,11 @@ export function buildShiftWorkloadReport(input: {
     let genelJobCount = 0;
     let genelMinutes = 0;
 
-    // Continuous overtime extension belonging to the operator's OWN previous shift (e.g. v2 guy working 12:31-18:00 -> skip in v3 so it never splits across shifts)
-    const isExtensionOwnedByPrevShift = (segStartMs: number, segEndMs: number): boolean => {
-      return (
-        isPlannedForPrevShift &&
-        !isPlannedForThisShift &&
-        segStartMs < shiftEarlyGraceStartMs &&
-        segEndMs > shiftStartMs
-      );
-    };
-
-    // Continuous overtime extension belonging to THIS shift (e.g. v2 guy working 12:31-18:00 -> keep full 209 + 120 [MESAİ] in v2)
-    const isExtensionOwnedByThisShift = (segStartMs: number, segEndMs: number): boolean => {
-      return (
-        isPlannedForThisShift &&
-        !isPlannedForNextShift &&
-        segStartMs < shiftEarlyGraceEndCutoffMs &&
-        segStartMs >= shiftStartMs &&
-        segEndMs > shiftEndMs
-      );
+    // Continuous work segment started in the PREVIOUS shift (before 15-min early grace)
+    // and crossing into THIS shift (e.g. 2. Vardiya 12:31 -> 17:46 viewed inside 3. Vardiya -> 16:00 -> 17:46 = 106 dk [MESAİ]).
+    // Applied identically to ALL primary and helper operators without closing or modifying the fault.
+    const isContinuationFromPrevShift = (segStartMs: number, segEndMs: number): boolean => {
+      return segStartMs < shiftEarlyGraceStartMs && segEndMs > shiftStartMs;
     };
 
     // 1. Completed performance logs inside target shift window (+ multi-shift lookback check)
@@ -567,31 +553,22 @@ export function buildShiftWorkloadReport(input: {
         continue;
       }
 
-      // Skip continuous overtime extensions already credited to the operator's previous own shift
-      if (isExtensionOwnedByPrevShift(segStartMs, logMs)) {
-        continue;
-      }
-
       const belongsEarlyToThisShift = isEarlyStartBelongingToThisShift(segStartMs, logMs);
-      const belongsExtToThisShift = isExtensionOwnedByThisShift(segStartMs, logMs);
       const effectiveSegWinStartMs = belongsEarlyToThisShift
         ? Math.min(opWindowStartMs, Math.max(segStartMs, shiftEarlyGraceStartMs))
         : opWindowStartMs;
-      const effectiveSegWinEndMs = belongsExtToThisShift ? logMs : shiftEndMs;
 
-      // Compute overlap with target shift window so cross-shift work credits properly
-      // while continuous shift extensions stay intact inside the operator's own shift row.
+      // Clean shift-boundary clipping: work up to shiftEnd stays in this shift,
+      // and any continuous overflow past shiftEnd is recorded in the next shift as [MESAİ].
       const mins =
         rawMins > 0
-          ? overlapMinutes(segStartMs, logMs, effectiveSegWinStartMs, effectiveSegWinEndMs)
+          ? overlapMinutes(segStartMs, logMs, effectiveSegWinStartMs, shiftEndMs)
           : 0;
-      const extMins = belongsExtToThisShift
-        ? Math.max(0, Math.round((logMs - shiftEndMs) / 60000))
-        : 0;
+      const extMins =
+        rawMins > 0 && isContinuationFromPrevShift(segStartMs, logMs) ? mins : 0;
       const endedInWindow =
         (logMs >= opWindowStartMs && logMs < shiftEndMs) ||
-        (belongsEarlyToThisShift && logMs < shiftStartMs) ||
-        belongsExtToThisShift;
+        (belongsEarlyToThisShift && logMs < shiftStartMs);
       if (!endedInWindow && mins <= 0) continue;
 
       completedMinutes += mins;
@@ -637,28 +614,20 @@ export function buildShiftWorkloadReport(input: {
           continue;
         }
 
-        if (isExtensionOwnedByPrevShift(startMs, endMs)) {
-          continue;
-        }
-
         const belongsEarlyToThisShift = isEarlyStartBelongingToThisShift(startMs, endMs);
-        const belongsExtToThisShift = isExtensionOwnedByThisShift(startMs, endMs);
         const effectiveSegWinStartMs = belongsEarlyToThisShift
           ? Math.min(opWindowStartMs, Math.max(startMs, shiftEarlyGraceStartMs))
           : opWindowStartMs;
-        const effectiveSegWinEndMs = belongsExtToThisShift ? endMs : shiftEndMs;
 
         const mins =
           rawMins > 0
-            ? overlapMinutes(startMs, endMs, effectiveSegWinStartMs, effectiveSegWinEndMs)
+            ? overlapMinutes(startMs, endMs, effectiveSegWinStartMs, shiftEndMs)
             : 0;
-        const extMins = belongsExtToThisShift
-          ? Math.max(0, Math.round((endMs - shiftEndMs) / 60000))
-          : 0;
+        const extMins =
+          rawMins > 0 && isContinuationFromPrevShift(startMs, endMs) ? mins : 0;
         const endedInWindow =
           (endMs >= opWindowStartMs && endMs < shiftEndMs) ||
-          (belongsEarlyToThisShift && endMs < shiftStartMs) ||
-          belongsExtToThisShift;
+          (belongsEarlyToThisShift && endMs < shiftStartMs);
         if (!endedInWindow && mins <= 0) continue;
 
         completedMinutes += mins;
@@ -708,8 +677,17 @@ export function buildShiftWorkloadReport(input: {
       }
     }
 
-    const liveMinutes = isCurrentShift && activeJob ? activeJob.liveMinutes : 0;
-    if (isCurrentShift && activeJob && isGenelMachineName(activeJob.fault.machine)) {
+    // Credit live active work up to shiftEndMs for BOTH current and past shifts (never future shifts)
+    // so shift-boundary records always include e.g. 12:31 -> 16:00 (209 dk) without closing the fault.
+    const liveMinutes = !isFutureShift && activeJob ? activeJob.liveMinutes : 0;
+    if (
+      liveMinutes > 0 &&
+      rawActiveStartMs > 0 &&
+      isContinuationFromPrevShift(rawActiveStartMs, Math.min(nowMs, shiftEndMs))
+    ) {
+      overtimeExtensionMinutes += liveMinutes;
+    }
+    if (!isFutureShift && activeJob && liveMinutes > 0 && isGenelMachineName(activeJob.fault.machine)) {
       genelJobCount += 1;
       genelMinutes += liveMinutes;
     }
@@ -974,28 +952,48 @@ export function buildOperatorShiftFlowLogText(input: {
       continue;
     }
 
-    // Include continuous overtime extension past shift end inside the operator's OWN shift log
-    // Split clearly into Normal Vardiya (start - shiftEnd) + [MESAİ] (shiftEnd - actualEnd)
-    if (
+    const isContinuationFromPrev =
       isWork &&
-      bar.clippedFromEnd &&
       evStartMs !== null &&
       evEndMs !== null &&
-      evStartMs < shiftEndMs - EARLY_SHIFT_GRACE_MS &&
-      evEndMs > shiftEndMs
-    ) {
-      const normalMins = Math.max(1, Math.round((shiftEndMs - bar.clippedStart.getTime()) / 60000));
-      const extMins = Math.max(1, Math.round((evEndMs - shiftEndMs) / 60000));
+      evStartMs < shiftStartMs - EARLY_SHIFT_GRACE_MS &&
+      evEndMs > shiftStartMs;
+
+    const isCutAtShiftBoundary =
+      isWork &&
+      bar.event.isLive &&
+      (bar.clippedFromEnd || refNow.getTime() >= shiftEndMs);
+
+    if (isCutAtShiftBoundary || isContinuationFromPrev) {
       const machine = (bar.event.machine || 'Makine').trim() || 'Makine';
       const isHelper = bar.event.kind === 'work-helper';
       const roleSuffix = isHelper ? ' [Yardımcı]' : '';
-      const endTxt = bar.event.isLive ? 'Devam' : formatFlowHHmm(new Date(evEndMs));
-      const actLabel = formatFlowActionLabel(bar.event.action, isHelper, bar.event.isLive);
-      lines.push(
-        `${formatFlowHHmm(bar.clippedStart)} - ${formatFlowHHmm(input.shift.end)} | ${machine} (${normalMins} dk)${roleSuffix} - Normal Vardiya`,
+      const otSuffix = isContinuationFromPrev ? ' [MESAİ]' : '';
+      const startTxt = formatFlowHHmm(bar.clippedStart);
+      const endTxt = isCutAtShiftBoundary
+        ? formatFlowHHmm(input.shift.end)
+        : bar.event.isLive && !bar.clippedFromEnd
+          ? 'Devam'
+          : formatFlowHHmm(bar.clippedEnd);
+      const mins = Math.max(
+        1,
+        Math.round(((isCutAtShiftBoundary ? shiftEndMs : bar.clippedEnd.getTime()) - bar.clippedStart.getTime()) / 60000),
       );
+      const actLabel = isCutAtShiftBoundary
+        ? 'Vardiya Sınırı'
+        : formatFlowActionLabel(bar.event.action, isHelper, bar.event.isLive);
+      const helperNote =
+        isHelper && !bar.event.isLive
+          ? (
+              extractHelperActionNote(bar.event.action) ||
+              (bar.event.id.startsWith('open-seg::') ? (bar.event.note || '').trim() : '')
+            )
+              .replace(/\s+/g, ' ')
+              .trim()
+          : '';
+      const noteSuffix = helperNote ? ` (${helperNote.slice(0, 80)})` : '';
       lines.push(
-        `${formatFlowHHmm(input.shift.end)} - ${endTxt} | ${machine} (${extMins} dk)${roleSuffix} [MESAİ] - ${actLabel}`,
+        `${startTxt} - ${endTxt} | ${machine} (${mins} dk)${roleSuffix}${otSuffix} - ${actLabel}${noteSuffix}`,
       );
       continue;
     }
@@ -1045,7 +1043,8 @@ export function formatShiftWorkloadSheetRows(input: {
       r.closedMachines.length > 0 ? r.closedMachines.join(', ') : '-';
 
     const extraMovements = [...r.movementLabels];
-    if (input.includeLiveMinutes && r.activeJob) {
+    const isShiftStillOpen = input.shift.end.getTime() > exportedAt.getTime();
+    if (input.includeLiveMinutes && isShiftStillOpen && r.activeJob) {
       extraMovements.push(`Açık İş: ${r.activeJob.fault.machine} (${r.liveMinutes} dk)`);
     } else if (r.forgottenOpenMachine) {
       extraMovements.push(`Açık Unutuldu: ${r.forgottenOpenMachine}`);
@@ -1053,9 +1052,7 @@ export function formatShiftWorkloadSheetRows(input: {
     const movementsCell = extraMovements.length > 0 ? extraMovements.join(', ') : '-';
 
     let rowType: string = input.recordType;
-    if (r.overtimeExtensionMinutes > 0) {
-      rowType = `Mesai (${r.overtimeExtensionMinutes} dk)`;
-    } else if (r.isOvertimeForShift || input.recordType === 'Mesai') {
+    if (r.isOvertimeForShift || input.recordType === 'Mesai') {
       rowType = 'Mesai';
     } else if (r.forgottenOpenMachine) {
       rowType = 'Kontrol Gerekli (Açık Unutuldu)';
