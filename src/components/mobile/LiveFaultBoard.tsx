@@ -548,7 +548,7 @@ export function LiveFaultBoard({
               </div>
               <div
                 className="truncate text-base sm:text-lg font-bold leading-snug"
-                style={{ color: '#D7E8A5' }}
+                style={{ color: getGroupAccentHex(myActiveFault.jobType) }}
               >
                 {myActiveFault.machine}
               </div>
@@ -935,7 +935,7 @@ export function LiveFaultBoard({
                   <h2
                     id="fault-detail-modal-title"
                     className="text-2xl sm:text-[28px] font-bold leading-tight tracking-tight break-words"
-                    style={{ color: '#D7E8A5' }}
+                    style={{ color: accent }}
                   >
                     {fault.machine}
                   </h2>

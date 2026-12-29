@@ -326,7 +326,7 @@ export function ActiveJobView({
             </div>
             <h2
               className="mt-1.5 text-xl sm:text-2xl font-bold leading-tight break-words"
-              style={{ color: '#D7E8A5' }}
+              style={{ color: jobAccent }}
             >
               {activeFault.machine}
             </h2>
