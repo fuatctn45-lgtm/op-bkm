@@ -1466,12 +1466,13 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
   var nowIso = now.toISOString();
   var props = PropertiesService.getScriptProperties();
 
-  // 1) AUTOMATIC 2-MINUTE PRE-SHIFT WARNING (07:58-07:59, 15:58-15:59, 23:58-23:59 Turkey time)
-  var isWarnMinute = (minute === 58 || minute === 59) && (hour === 7 || hour === 15 || hour === 23);
+  // 1) AUTOMATIC PRE-SHIFT WARNING (07:54-07:59, 15:54-15:59, 23:54-23:59 Turkey time — 6-min window guarantees hit on 5-min trigger)
+  var isWarnMinute = (minute >= 54 && minute <= 59) && (hour === 7 || hour === 15 || hour === 23);
   if (isWarnMinute) {
     var warnShiftId = hour === 7 ? 'v1' : (hour === 15 ? 'v2' : 'v3');
     var warnShiftLabel = hour === 7 ? '1. Vardiya (00:00 - 08:00)' : (hour === 15 ? '2. Vardiya (08:00 - 16:00)' : '3. Vardiya (16:00 - 24:00)');
     var warnShiftKey = todayIso + '_' + warnShiftId;
+    var remWarnMins = Math.max(1, 60 - minute);
 
     var warnLock = LockService.getScriptLock();
     warnLock.waitLock(10000);
@@ -1486,12 +1487,12 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     }
 
     if (shouldWarn) {
-      var warnMsg = 'VARDİYA SONU UYARISI (' + warnShiftLabel + '): Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde vardiyanızı devredin veya işinizi kapatın.';
+      var warnMsg = 'VARDİYA SONU UYARISI (' + warnShiftLabel + '): Vardiya sonu raporu çıkartılacak — lütfen ' + remWarnMins + ' dk içinde vardiyanızı devredin veya işinizi kapatın.';
       if (tokens && tokens.length) {
         sendFcmPushToRecords(
           tokens,
           'Vardiya Sonu Uyarısı',
-          warnShiftLabel + ': Vardiya sonu raporu çıkartılacak — lütfen 2 dk içinde vardiyanızı devredin veya işinizi kapatın.',
+          warnShiftLabel + ': Vardiya sonu raporu çıkartılacak — lütfen ' + remWarnMins + ' dk içinde vardiyanızı devredin veya işinizi kapatın.',
           { faultId: '', tag: 'vardiya-sonu-uyari-' + warnShiftKey, type: 'shift_warning', tab: 'active' }
         );
       }
@@ -1713,8 +1714,10 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
     }
   }
 
-  // Always notify Admin if anyone forgot an active job, while STILL exporting the shift cleanly
+  // Always notify Admin AND post to team chat (mesajlar) if anyone left an active job at shift end, while STILL exporting the shift cleanly
   if (unhandedList.length > 0) {
+    var unhandedSummaryText = unhandedList.slice(0, 6).join(', ') + (unhandedList.length > 6 ? (' +' + (unhandedList.length - 6) + ' kişi') : '');
+    var adminWarnText = 'VARDİYA SONU KONTROL (' + endedShiftLabel + '): ' + unhandedSummaryText + ' vardiya sonunda işini açık bıraktı — normal süre vardiya sonuna kadar kaydedildi, devam eden süre mesai sayılacak. Admin → İş Yükü’nden kontrol edebilirsiniz.';
     var adminTokens = (tokens || []).filter(function(r) {
       return normTr(r.role) === 'ADMIN' || normTr(r.discipline) === 'ADMIN';
     });
@@ -1723,10 +1726,19 @@ function checkAndRunAutoShiftAutomation_(projectId, accessToken, tokens) {
       sendFcmPushToRecords(
         notifyTargets,
         'Vardiya Sonu Kontrol Gerekli',
-        unhandedList.slice(0, 3).join(', ') + ' vardiya sonunda işini açık bıraktı — diğer operatörler E-Tablo’ya aktarıldı. Admin → İş Yükü’nden kontrol edebilirsiniz.',
+        unhandedSummaryText + ' vardiya sonunda işini açık bıraktı — normal süre kaydedildi, devamı mesai sayılacak.',
         { faultId: '', tag: 'vardiya-kontrol-' + endedShiftKey, type: 'shift_warning', tab: 'admin' }
       );
     }
+    firestoreCreateDoc_(projectId, accessToken, 'mesajlar', {
+      senderName: { stringValue: 'SİSTEM' },
+      senderDiscipline: { stringValue: 'Admin' },
+      senderUid: { stringValue: 'system-auto-shift' },
+      text: { stringValue: adminWarnText },
+      machine: { nullValue: null },
+      faultId: { nullValue: null },
+      createdAt: { timestampValue: nowIso }
+    });
   }
 
   function getTrShiftIdFromMs_(ms) {
