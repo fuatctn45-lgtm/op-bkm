@@ -2172,17 +2172,18 @@ export default function App() {
               </button>
             )}
 
-            {/* Last Updated Time (desktop/tablet) + Manual Refresh Icon Button */}
-            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#14171A] p-0.5 sm:pl-2 sm:pr-1 sm:py-0.5 shrink-0">
-              <div className="hidden sm:flex flex-col leading-none">
-                <span className="text-[8px] font-semibold uppercase tracking-wider text-zinc-500">
+            {/* Last Updated Time (always visible on mobile & desktop) + Manual Refresh Icon Button */}
+            <div className="flex items-center gap-1 rounded-lg border border-[#17363C] bg-[#071417] pl-2 pr-0.5 py-0.5 sm:gap-1.5 sm:pr-1 shrink-0">
+              <div className="flex flex-col leading-none">
+                <span className="text-[8px] font-mono font-bold uppercase tracking-wider text-[#7EA5A2]">
                   Son Günc.
                 </span>
                 <span
-                  className="font-mono text-xs font-bold tabular-nums text-zinc-100"
+                  className="font-mono text-[11px] sm:text-xs font-bold tabular-nums text-[#D7E8A5]"
                   title={`Son güncelleme: ${formatTrTimeWithSeconds(lastUpdatedAt)}`}
                 >
-                  {formatTrTimeWithSeconds(lastUpdatedAt)}
+                  <span className="sm:hidden">{formatTrTimeWithSeconds(lastUpdatedAt).slice(0, 5)}</span>
+                  <span className="hidden sm:inline">{formatTrTimeWithSeconds(lastUpdatedAt)}</span>
                 </span>
               </div>
               <button
@@ -2191,7 +2192,7 @@ export default function App() {
                 disabled={isRefreshing}
                 aria-label="Sistemi manuel güncelle"
                 title={`Sistemi manuel güncelle (Son: ${formatTrTimeWithSeconds(lastUpdatedAt)})`}
-                className="flex h-8 w-8 items-center justify-center rounded-md bg-[#22D3EE]/15 text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/25 active:scale-95 disabled:opacity-60"
+                className="flex h-8 w-8 items-center justify-center rounded-md border border-[#46D678]/35 bg-[#0B2A1E] text-[#46D678] transition-colors hover:bg-[#0F3A29] active:scale-95 disabled:opacity-60"
               >
                 <RefreshCw
                   className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
