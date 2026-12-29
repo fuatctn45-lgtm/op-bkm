@@ -583,23 +583,23 @@ export function ActiveJobView({
             <button
               type="button"
               onClick={() => onRequestSecondQr(activeFault)}
-              className="flex min-h-[50px] items-center justify-center gap-2 rounded-xl px-4 text-xs sm:text-sm font-bold transition-opacity active:opacity-80"
-              style={{ background: '#46D678', color: '#061A14' }}
+              className="flex min-h-[60px] items-center justify-center gap-2.5 rounded-xl px-4 py-2.5 text-center text-sm sm:text-base font-extrabold leading-tight transition-opacity active:opacity-80"
+              style={{ background: '#FACC15', color: '#061A14' }}
             >
-              <QrCode className="h-4 w-4" aria-hidden="true" />
-              <span>{isHelper ? '2. QR · Çıkış Yap' : '2. QR · Seçenekleri Aç'}</span>
+              <QrCode className="h-7 w-7 shrink-0" aria-hidden="true" />
+              <span>{isHelper ? '2. QR · Çıkış Yap' : 'Kapatma ve Devir Seçenekleri'}</span>
             </button>
             <button
               type="button"
               onClick={() => setShowBreakPicker(true)}
-              className="flex min-h-[50px] items-center justify-center gap-2 rounded-xl border px-4 text-xs sm:text-sm font-bold transition-opacity active:opacity-80"
+              className="flex min-h-[60px] items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-bold transition-opacity active:opacity-80"
               style={{
                 borderColor: 'rgba(251,191,36,0.55)',
                 background: 'rgba(251,191,36,0.12)',
                 color: '#FBBF24',
               }}
             >
-              <Coffee className="h-4 w-4" aria-hidden="true" />
+              <Coffee className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Çay / Yemek Molası</span>
             </button>
           </div>
