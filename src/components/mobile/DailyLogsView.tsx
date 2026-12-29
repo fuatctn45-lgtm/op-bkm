@@ -132,7 +132,7 @@ function getShiftSortRank(shift: string): number {
 function getJobTypeAccent(jobType: string): string {
   const up = (jobType || '').toLocaleUpperCase('tr-TR');
   if (up.includes('ELEKTRİK') || up.includes('ELEKTRIK') || up.includes('OTOMASYON') || up.includes('PLC')) {
-    return '#FACC15';
+    return '#FFFF00';
   }
   if (up.includes('MEKANİK') || up.includes('MEKANIK') || up.includes('HİDROLİK') || up.includes('PNÖMATİK')) {
     return '#4CB8C4';
@@ -732,7 +732,7 @@ export function DailyLogsView({
           {(
             [
               { id: 'ALL', label: 'Hepsi', color: '#D7E8A5' },
-              { id: 'ELK', label: 'ELK', color: '#FACC15' },
+              { id: 'ELK', label: 'ELK', color: '#FFFF00' },
               { id: 'MEK', label: 'MEK', color: '#4CB8C4' },
               { id: 'PLN', label: 'PLN', color: '#F59E0B' },
               { id: 'ISG', label: 'İSG', color: '#FB7185' },
