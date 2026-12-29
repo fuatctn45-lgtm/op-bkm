@@ -646,7 +646,7 @@ export function LiveFaultBoard({
     <div className="flex flex-1 flex-col space-y-3 sm:space-y-4">
       {/* 4-Tab Filter Controls: Bugün Gelenler · Sarkanlar · Görevlerim · Canlı Ekip */}
       <div className="flex items-center justify-between">
-        <div className="grid w-full grid-cols-4 gap-1 rounded-xl border border-white/10 bg-[#14171A] p-1 sm:w-auto">
+        <div className="grid w-full grid-cols-4 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:w-auto">
           {(
             [
               {
@@ -678,26 +678,26 @@ export function LiveFaultBoard({
                 key={item.id}
                 type="button"
                 onClick={() => setFilterMode(item.id)}
-                className={`relative flex min-h-[42px] items-center justify-center gap-1 rounded-lg px-1 sm:px-3 text-[10px] min-[390px]:text-[11px] sm:text-xs font-semibold leading-tight transition-colors ${
+                className={`relative flex min-h-[40px] items-center justify-center gap-1 rounded-lg border px-1 sm:px-3 text-[10px] min-[390px]:text-[11px] sm:text-xs font-bold leading-tight tracking-tight transition-colors ${
                   isActive
                     ? item.id === 'liveTeam'
-                      ? 'bg-[#46D678] text-[#061A14]'
-                      : 'bg-[#22D3EE] text-[#070A0D]'
+                      ? 'border-[#46D678]/50 bg-[#0B2A1E] text-[#46D678]'
+                      : 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
                     : hasAssignedAlert
-                      ? 'animate-pulse border border-amber-400/80 bg-amber-500/25 font-bold text-amber-200 shadow-[0_0_16px_rgba(251,191,36,0.45)] hover:bg-amber-500/35'
-                      : 'text-zinc-400 hover:text-white'
+                      ? 'animate-pulse border-amber-400/70 bg-amber-500/15 font-bold text-amber-200 hover:bg-amber-500/25'
+                      : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
                 }`}
               >
                 {hasAssignedAlert && (
                   <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
                     <span
                       className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${
-                        isActive ? 'bg-[#070A0D]' : 'bg-amber-300'
+                        isActive ? 'bg-[#D7E8A5]' : 'bg-amber-300'
                       }`}
                     />
                     <span
                       className={`relative inline-flex h-2 w-2 rounded-full ${
-                        isActive ? 'bg-[#070A0D]' : 'bg-amber-400'
+                        isActive ? 'bg-[#D7E8A5]' : 'bg-amber-400'
                       }`}
                     />
                   </span>

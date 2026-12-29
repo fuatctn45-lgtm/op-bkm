@@ -848,7 +848,7 @@ export function AdminPanelView({
       )}
 
       {/* Segmented Admin Sub-Navigation — single swipeable row on phones, 8-column grid on desktop */}
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-white/10 bg-[#14171A] p-1 sm:grid sm:grid-cols-4 lg:grid-cols-8 sm:gap-1 print:hidden">
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:grid sm:grid-cols-4 lg:grid-cols-8 sm:gap-1 print:hidden">
         {(
           [
             {
@@ -885,12 +885,12 @@ export function AdminPanelView({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 sm:px-2 text-xs font-bold tracking-tight transition-colors whitespace-nowrap ${
                 subTab === tab.id
-                  ? 'bg-[#22D3EE] text-[#070A0D]'
+                  ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
                   : tab.alert
-                    ? 'animate-pulse border border-amber-400/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                    : 'text-zinc-400 hover:text-white'
+                    ? 'animate-pulse border-amber-400/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
               }`}
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

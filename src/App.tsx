@@ -2099,7 +2099,7 @@ export default function App() {
   return (
     <div className="flex min-h-[100dvh] w-full flex-col bg-[#070A0D] text-zinc-100 print:min-h-0 print:bg-white print:text-slate-900">
       {/* Compact Sticky Top App Bar with Notch Safe-Area */}
-      <header className="sticky top-0 z-30 w-full border-b border-white/10 bg-[#070A0D]/95 backdrop-blur-md pt-safe print:hidden">
+      <header className="sticky top-0 z-30 w-full border-b border-[#17363C] bg-[#061114]/95 backdrop-blur-md pt-safe print:hidden">
         <div className="mx-auto flex h-13 sm:h-14 w-full max-w-6xl items-center justify-between gap-1.5 sm:gap-2.5 px-2 sm:px-4 md:gap-6 md:px-6">
           {/* Zone 1: Home Icon Button */}
           <button
@@ -2109,8 +2109,8 @@ export default function App() {
             title="Ana Sayfa"
             className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
               activeTab === 'faults'
-                ? 'border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE]'
-                : 'border-white/15 bg-[#14171A] text-zinc-200 hover:border-white/30 hover:text-white'
+                ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
+                : 'border-[#17363C] bg-[#071417] text-[#7EA5A2] hover:border-[#22D3EE]/35 hover:text-[#D7E8A5]'
             }`}
           >
             <Home className="h-5 w-5" aria-hidden="true" />
@@ -2119,7 +2119,7 @@ export default function App() {
           {/* Zone 2: Desktop Single-line Navigation Links */}
           <nav
             aria-label="Ana menü"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-400"
+            className="hidden md:flex items-center gap-6 font-mono text-sm font-bold text-[#7EA5A2]"
           >
             {navItems.map((item) => (
               <button
@@ -2128,10 +2128,10 @@ export default function App() {
                 onClick={() => setActiveTab(item.id)}
                 className={`relative inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === item.id
-                    ? 'font-semibold text-[#22D3EE] underline decoration-2 underline-offset-8'
+                    ? 'text-[#D7E8A5] underline decoration-[#46D678] decoration-2 underline-offset-8'
                     : item.alert
-                      ? 'font-semibold text-red-400 hover:text-red-300'
-                      : 'hover:text-white'
+                      ? 'text-red-400 hover:text-red-300'
+                      : 'hover:text-[#D7E8A5]'
                 }`}
               >
                 {item.alert && (
@@ -2997,7 +2997,7 @@ export default function App() {
       {/* Mobile Fixed Bottom Thumb-Zone Navigation Bar */}
       <nav
         aria-label="Mobil gezinme"
-        className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 bg-[#0A0D10]/95 backdrop-blur-md pb-safe md:hidden print:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#17363C] bg-[#061114]/95 font-mono backdrop-blur-md pb-safe md:hidden print:hidden"
       >
         <div
           className={`grid h-[62px] items-stretch ${
@@ -3019,15 +3019,15 @@ export default function App() {
                 onClick={() => setActiveTab(item.id)}
                 className={`relative flex min-h-[52px] flex-col items-center justify-center gap-1 transition-colors active:bg-white/5 ${
                   isActive
-                    ? 'text-[#22D3EE]'
+                    ? 'text-[#D7E8A5]'
                     : isAlert
                       ? 'text-red-400'
-                      : 'text-zinc-500 hover:text-zinc-300'
+                      : 'text-[#638A87] hover:text-[#D7E8A5]'
                 }`}
               >
                 {isActive && (
                   <span
-                    className="absolute top-0 left-1/2 h-[2.5px] w-10 -translate-x-1/2 rounded-b-full bg-[#22D3EE]"
+                    className="absolute top-0 left-1/2 h-[2.5px] w-10 -translate-x-1/2 rounded-b-full bg-[#46D678]"
                     aria-hidden="true"
                   />
                 )}
