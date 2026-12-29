@@ -1,18 +1,9 @@
-import {
-  CheckCircle2,
-  ChevronDown,
-  ClipboardList,
-  Clock,
-  PauseCircle,
-} from 'lucide-react';
+import { ClipboardList } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatTrDateAndTime, formatTrDuration, formatTrTime } from '../../lib/googleSheets';
-import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   formatShortOperatorName,
-  getJobTypeSortRank,
   isJobTypeVisibleForDiscipline,
-  isOwnDisciplineJobType,
   sameOperatorName,
 } from '../../lib/maintenanceService';
 import type {
@@ -20,7 +11,6 @@ import type {
   MaintenanceOperator,
   PerformanceLogRecord,
 } from '../../types/app';
-import { JobTypeIcon } from './JobTypeIcon';
 
 interface DailyLogsViewProps {
   currentOperator: MaintenanceOperator;
@@ -30,6 +20,12 @@ interface DailyLogsViewProps {
 
 type DayScope = 'today' | 'yesterday';
 
+type ActionBadgeMeta = {
+  label: string;
+  color: string;
+  bg: string;
+};
+
 interface UnifiedDailyLogItem {
   id: string;
   kind: 'closed' | 'pause';
@@ -38,8 +34,13 @@ interface UnifiedDailyLogItem {
   shift: string;
   jobType: string;
   timeRange: string;
+  shortTime: string;
   durationText: string;
+  operatorBadge: string;
+  detailLine: string;
   summaryText: string;
+  actionMeta: ActionBadgeMeta;
+  jobTypeColor: string;
   openedAtText: string;
   openedBy: string;
   description: string;
@@ -64,28 +65,13 @@ function normalizeShiftLabel(rawShift: string | null | undefined, refDate: Date 
   const upper = cleaned.toLocaleUpperCase('tr-TR');
 
   if (upper && upper !== '-') {
-    if (
-      upper.includes('1. VARD') ||
-      upper.includes('1.VARD') ||
-      upper === '1' ||
-      upper === 'V1'
-    ) {
+    if (upper.includes('1. VARD') || upper.includes('1.VARD') || upper === '1' || upper === 'V1') {
       return '1. Vardiya';
     }
-    if (
-      upper.includes('2. VARD') ||
-      upper.includes('2.VARD') ||
-      upper === '2' ||
-      upper === 'V2'
-    ) {
+    if (upper.includes('2. VARD') || upper.includes('2.VARD') || upper === '2' || upper === 'V2') {
       return '2. Vardiya';
     }
-    if (
-      upper.includes('3. VARD') ||
-      upper.includes('3.VARD') ||
-      upper === '3' ||
-      upper === 'V3'
-    ) {
+    if (upper.includes('3. VARD') || upper.includes('3.VARD') || upper === '3' || upper === 'V3') {
       return '3. Vardiya';
     }
     if (
@@ -140,6 +126,87 @@ function getShiftSortRank(shift: string): number {
   return 3;
 }
 
+function getJobTypeAccent(jobType: string): string {
+  const up = (jobType || '').toLocaleUpperCase('tr-TR');
+  if (up.includes('ELEKTRİK') || up.includes('ELEKTRIK') || up.includes('OTOMASYON') || up.includes('PLC')) {
+    return '#FACC15';
+  }
+  if (up.includes('MEKANİK') || up.includes('MEKANIK') || up.includes('HİDROLİK') || up.includes('PNÖMATİK')) {
+    return '#4CB8C4';
+  }
+  if (up.includes('GÜVENL') || up.includes('GUVENL') || up.includes('İSG') || up.includes('ISG')) {
+    return '#FB7185';
+  }
+  if (up.includes('PLANLI')) {
+    return '#F59E0B';
+  }
+  if (up.includes('TEKRAR') || up.includes('EKRAR')) {
+    return '#C084FC';
+  }
+  return '#94A3B8';
+}
+
+function getJobTypeFilterKey(jobType: string): 'ELK' | 'MEK' | 'PLN' | 'ISG' | 'DIG' {
+  const up = (jobType || '').toLocaleUpperCase('tr-TR');
+  if (up.includes('ELEKTRİK') || up.includes('ELEKTRIK') || up.includes('OTOMASYON') || up.includes('PLC')) {
+    return 'ELK';
+  }
+  if (up.includes('MEKANİK') || up.includes('MEKANIK') || up.includes('HİDROLİK') || up.includes('PNÖMATİK')) {
+    return 'MEK';
+  }
+  if (up.includes('PLANLI')) return 'PLN';
+  if (up.includes('GÜVENL') || up.includes('GUVENL') || up.includes('İSG') || up.includes('ISG')) {
+    return 'ISG';
+  }
+  return 'DIG';
+}
+
+function classifyActionBadge(action: string, isClosed: boolean, isHelper: boolean): ActionBadgeMeta {
+  if (isClosed) {
+    return { label: 'KAPATTI', color: '#46D678', bg: 'rgba(70,214,120,0.16)' };
+  }
+  const up = (action || '').toLocaleUpperCase('tr-TR');
+  if (up.includes('ACİL') || up.includes('ACIL')) {
+    return { label: 'ACİL', color: '#FB7185', bg: 'rgba(251,113,133,0.16)' };
+  }
+  if (up.includes('VARDİYA') || up.includes('VARDIYA')) {
+    return { label: 'VARDİYA', color: '#A5B4FC', bg: 'rgba(165,180,252,0.16)' };
+  }
+  if (up.includes('DEVRET') || up.includes('DEVR')) {
+    return { label: 'DEVİR', color: '#A5B4FC', bg: 'rgba(165,180,252,0.16)' };
+  }
+  if (up.includes('PARÇA') || up.includes('PARCA')) {
+    return { label: 'PARÇA', color: '#FB923C', bg: 'rgba(251,146,60,0.16)' };
+  }
+  if (up.includes('DIŞ SERVİS') || up.includes('DIS SERVIS') || up.includes('SERVİS')) {
+    return { label: 'SERVİS', color: '#FB923C', bg: 'rgba(251,146,60,0.16)' };
+  }
+  if (up.includes('MOLA') || up.includes('ÇAY') || up.includes('YEMEK')) {
+    return { label: 'MOLA', color: '#FBBF24', bg: 'rgba(251,191,36,0.16)' };
+  }
+  if (isHelper || up.includes('YARDIMCI')) {
+    return { label: 'YARDIMCI', color: '#2DD4BF', bg: 'rgba(45,212,191,0.16)' };
+  }
+  if (up.includes('ONAY')) {
+    return { label: 'ONAY', color: '#F59E0B', bg: 'rgba(245,158,11,0.16)' };
+  }
+  return { label: 'MÜDAHALE', color: '#4CB8C4', bg: 'rgba(76,184,196,0.16)' };
+}
+
+function extractHelperNote(action: string): string {
+  const m = String(action || '').match(/YARDIMCI\s+OLDU\s*:\s*(.+)$/i);
+  return m && m[1] ? m[1].trim() : '';
+}
+
+function shortJobTypeTag(jobType: string): string {
+  const key = getJobTypeFilterKey(jobType);
+  if (key === 'ELK') return 'ELK';
+  if (key === 'MEK') return 'MEK';
+  if (key === 'PLN') return 'PLN';
+  if (key === 'ISG') return 'İSG';
+  return 'DİĞ';
+}
+
 export function DailyLogsView({
   currentOperator,
   archivedFaults,
@@ -147,7 +214,7 @@ export function DailyLogsView({
 }: DailyLogsViewProps) {
   const [dayScope, setDayScope] = useState<DayScope>('today');
   const [selectedShift, setSelectedShift] = useState<string>('ALL');
-  const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
+  const [selectedJobFilter, setSelectedJobFilter] = useState<'ALL' | 'ELK' | 'MEK' | 'PLN' | 'ISG'>('ALL');
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
 
   const targetDate = useMemo(() => {
@@ -162,7 +229,7 @@ export function DailyLogsView({
     const items: UnifiedDailyLogItem[] = [];
     const closedMachineKeys = new Set<string>();
 
-    // 1. Closed faults archived on the target day (primary source of complete daily logs)
+    // 1. Closed faults archived on the target day
     for (const rec of archivedFaults) {
       if (!isSameCalendarDay(rec.closedAt, targetDate)) continue;
       const row = rec.row ?? [];
@@ -183,6 +250,16 @@ export function DailyLogsView({
           : `${formatShortOperatorName(rec.closedBy)} - ARIZAYI KAPATTI`
       ).trim();
 
+      const helperLines = bakimLogu
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.toLocaleUpperCase('tr-TR').includes('KAPATTI'));
+      const operatorBadge = `${formatShortOperatorName(rec.closedBy)}${
+        helperLines.length > 0 ? ` +${helperLines.length}` : ''
+      }`;
+      const workDone = (row[14] && row[14] !== '-' ? row[14] : '').trim();
+      const description = (row[6] && row[6] !== '-' ? row[6] : '').trim();
+
       closedMachineKeys.add(`${machine.toLocaleUpperCase('tr-TR')}::${shift}`);
 
       items.push({
@@ -193,31 +270,34 @@ export function DailyLogsView({
         shift,
         jobType,
         timeRange: (row[10] && row[10] !== '-' ? row[10] : rec.closedAt ? formatTrTime(rec.closedAt) : '-').trim(),
+        shortTime: rec.closedAt ? formatTrTime(rec.closedAt) : '-',
         durationText: (row[11] && row[11] !== '-' ? row[11] : '0 dk').trim(),
+        operatorBadge,
+        detailLine: workDone || description || '',
         summaryText: bakimLogu,
+        actionMeta: classifyActionBadge('KAPATTI', true, false),
+        jobTypeColor: getJobTypeAccent(jobType),
         openedAtText: (row[0] && row[0] !== '-' ? row[0] : '-').trim(),
         openedBy: (row[1] && row[1] !== '-' ? row[1] : '-').trim(),
-        description: (row[6] && row[6] !== '-' ? row[6] : '').trim(),
+        description,
         downtimeReason: (row[12] && row[12] !== '-' ? row[12] : '-').trim(),
         faultReason: (row[13] && row[13] !== '-' ? row[13] : '-').trim(),
-        workDone: (row[14] && row[14] !== '-' ? row[14] : '').trim(),
+        workDone,
         replacedParts: (row[15] && row[15] !== '-' ? row[15] : '-').trim(),
         timestampMs: rec.closedAt?.getTime() ?? 0,
       });
     }
 
-    // 2. Non-closing pause / handover duration logs from the target day (so in-progress shift handovers are also visible)
+    // 2. Non-closing pause / handover / emergency-switch / helper duration logs
     for (const log of performanceLogs) {
       if (log.role === 'Mola') continue;
       if (!isSameCalendarDay(log.createdAt, targetDate)) continue;
       const upperAction = log.action.trim().toLocaleUpperCase('tr-TR');
-      if (
-        upperAction === 'ARIZAYI KAPATTI' ||
-        upperAction === 'YARDIMI TAMAMLADI' ||
-        log.minutes <= 0
-      ) {
+      if (upperAction === 'ARIZAYI KAPATTI' || upperAction === 'YARDIMI TAMAMLADI') {
         continue;
       }
+      const helperNote = extractHelperNote(log.action);
+      if (log.minutes <= 0 && !helperNote) continue;
 
       const jobType = (log.jobType || 'GENEL ARIZA').trim();
       if (
@@ -229,13 +309,17 @@ export function DailyLogsView({
 
       const shift = normalizeShiftLabel(log.shift, log.createdAt);
       const machine = (log.machine || 'Bilinmeyen Makine').trim();
+      const isHelper = log.role === 'Yardımcı';
 
       // Avoid duplicating entries for faults already closed & summarized in the same shift
       if (closedMachineKeys.has(`${machine.toLocaleUpperCase('tr-TR')}::${shift}`)) {
         continue;
       }
 
-      const labelAction = log.role === 'Yardımcı' ? 'YARDIMCI OLDU' : upperAction;
+      const actionMeta = classifyActionBadge(upperAction, false, isHelper);
+      const labelAction = isHelper ? 'YARDIMCI OLDU' : upperAction;
+      const durText = log.minutes <= 0 ? '<1 dk' : formatTrDuration(log.minutes);
+
       items.push({
         id: `perf-${log.id}`,
         kind: 'pause',
@@ -244,23 +328,30 @@ export function DailyLogsView({
         shift,
         jobType,
         timeRange: log.createdAt ? formatTrTime(log.createdAt) : '-',
-        durationText: formatTrDuration(log.minutes),
-        summaryText: `${formatShortOperatorName(log.operator)} - ${labelAction} (${Math.round(log.minutes)} dk)`,
+        shortTime: log.createdAt ? formatTrTime(log.createdAt) : '-',
+        durationText: durText,
+        operatorBadge: formatShortOperatorName(log.operator),
+        detailLine: helperNote || labelAction,
+        summaryText: `${formatShortOperatorName(log.operator)} - ${
+          helperNote ? `YARDIMCI OLDU: ${helperNote}` : labelAction
+        } (${durText})`,
+        actionMeta,
+        jobTypeColor: getJobTypeAccent(jobType),
         openedAtText: formatTrDateAndTime(log.createdAt),
         openedBy: '-',
         description: '',
         downtimeReason: '-',
         faultReason: '-',
-        workDone: '',
+        workDone: helperNote,
         replacedParts: '-',
         timestampMs: log.createdAt?.getTime() ?? 0,
       });
     }
 
+    // Strict newest-first order
     return items.sort((a, b) => b.timestampMs - a.timestampMs);
   }, [archivedFaults, performanceLogs, targetDate, currentOperator.discipline, currentOperator.name]);
 
-  // Available shifts (always show 1., 2., 3. Vardiya + any custom shift present)
   const shiftCounts = useMemo(() => {
     const counts = new Map<string, number>([
       ['1. Vardiya', 0],
@@ -275,71 +366,35 @@ export function DailyLogsView({
     );
   }, [dailyItems]);
 
-  // Group filtered logs by Shift -> Job Type (in operator's specialty priority order)
-  const groupedByShiftAndJobType = useMemo(() => {
-    const filtered =
-      selectedShift === 'ALL'
-        ? dailyItems
-        : dailyItems.filter((item) => item.shift === selectedShift);
-
-    const shiftMap = new Map<string, Map<string, UnifiedDailyLogItem[]>>();
-    for (const item of filtered) {
-      const jtKey = (item.jobType || 'DİĞER ARIZA').trim().toLocaleUpperCase('tr-TR');
-      let jtMap = shiftMap.get(item.shift);
-      if (!jtMap) {
-        jtMap = new Map<string, UnifiedDailyLogItem[]>();
-        shiftMap.set(item.shift, jtMap);
+  const filteredItems = useMemo(() => {
+    return dailyItems.filter((item) => {
+      if (selectedShift !== 'ALL' && item.shift !== selectedShift) return false;
+      if (selectedJobFilter !== 'ALL' && getJobTypeFilterKey(item.jobType) !== selectedJobFilter) {
+        return false;
       }
-      const list = jtMap.get(jtKey) ?? [];
-      list.push(item);
-      jtMap.set(jtKey, list);
-    }
-
-    return Array.from(shiftMap.entries())
-      .sort(
-        (a, b) => getShiftSortRank(a[0]) - getShiftSortRank(b[0]) || a[0].localeCompare(b[0], 'tr'),
-      )
-      .map(([shiftName, jtMap]) => {
-        const jobTypeGroups = Array.from(jtMap.entries()).sort((a, b) => {
-          const rankA = getJobTypeSortRank(a[0], currentOperator.discipline);
-          const rankB = getJobTypeSortRank(b[0], currentOperator.discipline);
-          if (rankA !== rankB) return rankA - rankB;
-          if (b[1].length !== a[1].length) return b[1].length - a[1].length;
-          return a[0].localeCompare(b[0], 'tr');
-        });
-        const totalInShift = jobTypeGroups.reduce((acc, [, list]) => acc + list.length, 0);
-        return { shiftName, totalInShift, jobTypeGroups };
-      });
-  }, [dailyItems, selectedShift, currentOperator.discipline]);
+      return true;
+    });
+  }, [dailyItems, selectedShift, selectedJobFilter]);
 
   const toggleRow = (id: string) => {
     setExpandedRowIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const scopeLabel =
-    currentOperator.discipline === 'Elektrik'
-      ? 'Tüm İş Türleri · Öncelik: Elektrik'
-      : currentOperator.discipline === 'Mekanik'
-        ? 'Tüm İş Türleri · Öncelik: Mekanik'
-        : 'Tüm İş Türleri';
-
   return (
-    <div className="space-y-4 sm:space-y-5">
+    <div className="space-y-3 sm:space-y-4">
       {/* Header + Day Switch (Bugün / Dün) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div>
-          <h2 className="flex items-center gap-2 text-base font-bold tracking-tight text-white">
-            <span className="inline-block h-2 w-2 rounded-[2px] bg-[#22D3EE]" aria-hidden="true" />
-            <span>
-              Günlük <span className="text-[#22D3EE]">Loglar</span>
-            </span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-mono">
+          <span className="inline-block h-2 w-2 rounded-full bg-[#46D678]" aria-hidden="true" />
+          <h2 className="text-sm sm:text-base font-bold tracking-[0.04em] uppercase text-[#D7E8A5]">
+            GÜNLÜK LOGLAR
           </h2>
-          <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
-            {scopeLabel} · {dailyItems.length} kayıt
-          </div>
+          <span className="rounded bg-[#0D2B31] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[#7EA5A2]">
+            {filteredItems.length}
+          </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#14171A] p-1">
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono">
           {(
             [
               { id: 'today', label: 'Bugün' },
@@ -349,14 +404,11 @@ export function DailyLogsView({
             <button
               key={day.id}
               type="button"
-              onClick={() => {
-                setDayScope(day.id);
-                setOpenGroupKey(null);
-              }}
-              className={`min-h-[38px] rounded-lg px-3 text-xs font-semibold transition-colors ${
+              onClick={() => setDayScope(day.id)}
+              className={`min-h-[34px] rounded-lg border px-3 text-xs font-bold transition-colors ${
                 dayScope === day.id
-                  ? 'bg-[#22D3EE] text-[#070A0D]'
-                  : 'text-zinc-400 hover:text-white'
+                  ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
+                  : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
               }`}
             >
               {day.label}
@@ -365,315 +417,209 @@ export function DailyLogsView({
         </div>
       </div>
 
-      {/* Shift Filter Bar (Vardiya Vardiya Ayır) */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedShift('ALL');
-            setOpenGroupKey(null);
-          }}
-          className={`shrink-0 min-h-[40px] rounded-xl border px-3 text-xs font-semibold transition-colors ${
-            selectedShift === 'ALL'
-              ? 'border-[#22D3EE] bg-[#22D3EE] text-[#070A0D]'
-              : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25 hover:text-white'
-          }`}
-        >
-          Tüm Vardiyalar ({dailyItems.length})
-        </button>
-        {shiftCounts.map(([shiftName, count]) => (
+      {/* Compact Shift + Job Type Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1 overflow-x-auto no-scrollbar rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono">
           <button
-            key={shiftName}
             type="button"
-            onClick={() => {
-              setSelectedShift(shiftName);
-              setOpenGroupKey(null);
-            }}
-            className={`shrink-0 min-h-[40px] rounded-xl border px-3 text-xs font-semibold transition-colors ${
-              selectedShift === shiftName
-                ? 'border-[#22D3EE] bg-[#22D3EE] text-[#070A0D]'
-                : 'border-white/10 bg-[#14171A] text-zinc-300 hover:border-white/25 hover:text-white'
+            onClick={() => setSelectedShift('ALL')}
+            className={`shrink-0 min-h-[34px] rounded-lg border px-2.5 text-[11px] font-bold transition-colors ${
+              selectedShift === 'ALL'
+                ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
+                : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
             }`}
           >
-            {shiftName} ({count})
+            Tümü ({dailyItems.length})
           </button>
-        ))}
+          {shiftCounts.map(([shiftName, count]) => (
+            <button
+              key={shiftName}
+              type="button"
+              onClick={() => setSelectedShift(shiftName)}
+              className={`shrink-0 min-h-[34px] rounded-lg border px-2.5 text-[11px] font-bold transition-colors ${
+                selectedShift === shiftName
+                  ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
+                  : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
+              }`}
+            >
+              {shiftName.replace('. Vardiya', '. Vrd')} ({count})
+            </button>
+          ))}
+        </div>
+
+        <div className="flex gap-1 overflow-x-auto no-scrollbar font-mono">
+          {(
+            [
+              { id: 'ALL', label: 'Hepsi', color: '#D7E8A5' },
+              { id: 'ELK', label: 'ELK', color: '#FACC15' },
+              { id: 'MEK', label: 'MEK', color: '#4CB8C4' },
+              { id: 'PLN', label: 'PLN', color: '#F59E0B' },
+              { id: 'ISG', label: 'İSG', color: '#FB7185' },
+            ] as const
+          ).map((jf) => {
+            const on = selectedJobFilter === jf.id;
+            return (
+              <button
+                key={jf.id}
+                type="button"
+                onClick={() => setSelectedJobFilter(jf.id)}
+                className="shrink-0 min-h-[32px] rounded-lg border px-2.5 text-[11px] font-bold transition-colors"
+                style={{
+                  borderColor: on ? `${jf.color}88` : '#17363C',
+                  background: on ? `${jf.color}20` : '#071417',
+                  color: on ? jf.color : '#7EA5A2',
+                }}
+              >
+                {jf.id !== 'ALL' && (
+                  <span
+                    className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
+                    style={{ background: jf.color }}
+                    aria-hidden="true"
+                  />
+                )}
+                {jf.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Shift-by-Shift & Job-Type Grouped Daily Logs */}
-      {groupedByShiftAndJobType.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-white/15 bg-[#14171A] p-7 text-center">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-[#0D1013] text-zinc-400">
+      {/* Newest-First Compact Row List matching LiveFaultBoard style */}
+      {filteredItems.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#17363C] bg-[#071417] p-7 text-center">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-[#17363C] bg-[#061114] text-[#7EA5A2]">
             <ClipboardList className="h-5 w-5" aria-hidden="true" />
           </div>
-          <p className="mt-3 text-sm font-medium text-zinc-300">
+          <p className="mt-2.5 font-mono text-xs text-[#7EA5A2]">
             {dayScope === 'today'
-              ? 'Bugün için bu branşta kaydedilmiş bakım logu bulunmuyor.'
-              : 'Dün için bu branşta kaydedilmiş bakım logu bulunmuyor.'}
+              ? 'Bugün için bu filtrede log kaydı bulunmuyor.'
+              : 'Dün için bu filtrede log kaydı bulunmuyor.'}
           </p>
         </div>
       ) : (
-        <div className="space-y-5">
-          {groupedByShiftAndJobType.map(({ shiftName, totalInShift, jobTypeGroups }) => {
-            const focusedEntry = openGroupKey
-              ? jobTypeGroups.find(([jt]) => `${shiftName}::${jt}` === openGroupKey) ?? null
-              : null;
-            const remainingEntries = focusedEntry
-              ? jobTypeGroups.filter(([jt]) => `${shiftName}::${jt}` !== openGroupKey)
-              : jobTypeGroups;
-
-            return (
-              <section key={shiftName} className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-block h-2 w-2 rounded-full bg-[#22D3EE]" aria-hidden="true" />
-                    <h3 className="font-mono text-xs sm:text-sm font-bold tracking-[0.06em] uppercase text-white">
-                      {shiftName}
-                    </h3>
-                  </div>
-                  <span className="font-mono text-xs font-semibold tabular-nums text-zinc-400">
-                    {totalInShift} kayıt
-                  </span>
-                </div>
-
-                {/* Focused opened job-type inside this shift */}
-                {focusedEntry && (() => {
-                  const [jobTypeKey, list] = focusedEntry;
-                  const groupTheme = getJobTypeCardTheme(jobTypeKey);
-                  const fullKey = `${shiftName}::${jobTypeKey}`;
-                  return (
-                    <div
-                      key={fullKey}
-                      className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
-                    >
-                      <button
-                        type="button"
-                        aria-expanded="true"
-                        onClick={() => setOpenGroupKey(null)}
-                        className={`flex min-h-[46px] sm:min-h-[50px] w-full items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <ChevronDown
-                            className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
-                            aria-hidden="true"
-                          />
+        <div className="overflow-hidden rounded-2xl border border-[#17363C] bg-[#071417]">
+          <div className="divide-y divide-[#17363C]/80">
+            {filteredItems.map((item) => {
+              const isRowOpen = !!expandedRowIds[item.id];
+              return (
+                <div key={item.id} className="px-3.5 py-2.5 sm:px-4 transition-colors hover:bg-[#0B1E23]/60">
+                  <button
+                    type="button"
+                    aria-expanded={isRowOpen}
+                    onClick={() => toggleRow(item.id)}
+                    className="flex w-full items-center justify-between gap-3 text-left"
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      {/* Hollow colored ring dot matching job type */}
+                      <span
+                        className="mt-1.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full border-2"
+                        style={{
+                          borderColor: item.jobTypeColor,
+                          backgroundColor: item.kind === 'closed' ? `${item.jobTypeColor}33` : 'transparent',
+                        }}
+                        title={item.jobType}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span
-                            className={`truncate font-sans text-base sm:text-lg font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
+                            className="truncate text-[15px] font-bold leading-tight tracking-tight"
+                            style={{ color: '#D7E8A5' }}
                           >
-                            {jobTypeKey}
+                            {item.machine}
+                          </span>
+                          <span
+                            className="rounded px-1 py-0.5 font-mono text-[9px] font-bold leading-none"
+                            style={{
+                              color: item.jobTypeColor,
+                              background: `${item.jobTypeColor}1F`,
+                            }}
+                          >
+                            {shortJobTypeTag(item.jobType)}
                           </span>
                         </div>
-                        <div className="flex min-w-[62px] sm:min-w-[68px] shrink-0 flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2.5 py-1 shadow-sm">
+                        <div className="mt-1 flex items-center gap-1.5 min-w-0 text-xs leading-snug text-[#7EA5A2]">
                           <span
-                            className={`font-mono text-xl font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none"
+                            style={{
+                              color: item.actionMeta.color,
+                              background: item.actionMeta.bg,
+                            }}
                           >
-                            {list.length}
+                            {item.operatorBadge}
                           </span>
-                          <span className="mt-0.5 text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                            kayıt
-                          </span>
+                          {item.detailLine && (
+                            <span className="truncate">{item.detailLine}</span>
+                          )}
                         </div>
-                      </button>
-
-                      <div className="divide-y divide-white/10 border-t border-white/15">
-                        {list.map((item) => {
-                          const isRowOpen = !!expandedRowIds[item.id];
-                          return (
-                            <div key={item.id} className={`px-3.5 py-3 sm:px-4 ${groupTheme.rowBgClass}`}>
-                              <button
-                                type="button"
-                                aria-expanded={isRowOpen}
-                                onClick={() => toggleRow(item.id)}
-                                className="flex w-full items-start justify-between gap-2.5 text-left"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                    {item.kind === 'closed' ? (
-                                      <CheckCircle2
-                                        className="h-3.5 w-3.5 shrink-0 text-emerald-400"
-                                        aria-hidden="true"
-                                      />
-                                    ) : (
-                                      <PauseCircle
-                                        className="h-3.5 w-3.5 shrink-0 text-amber-400"
-                                        aria-hidden="true"
-                                      />
-                                    )}
-                                    <span className="truncate text-sm font-bold text-white">
-                                      {item.machine}
-                                    </span>
-                                  </div>
-                                  <pre className="mt-1 whitespace-pre-wrap pl-5 font-mono text-[11px] leading-relaxed text-zinc-200">
-                                    {item.summaryText}
-                                  </pre>
-                                </div>
-
-                                <div className="flex shrink-0 flex-col items-end gap-1">
-                                  <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums text-[#22D3EE]">
-                                    <Clock className="h-3 w-3" aria-hidden="true" />
-                                    <span>{item.durationText}</span>
-                                  </span>
-                                  <span className="font-mono text-[10px] tabular-nums text-zinc-400">
-                                    {item.timeRange}
-                                  </span>
-                                </div>
-                              </button>
-
-                              {isRowOpen && (
-                                <div className="mt-2.5 space-y-1.5 border-t border-white/10 pt-2.5 text-xs text-zinc-300">
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-400">
-                                    <span className="font-mono font-semibold text-zinc-200 tabular-nums">
-                                      Açılış: {item.openedAtText}
-                                    </span>
-                                    {item.costCenter && (
-                                      <span className="font-mono">· {item.costCenter}</span>
-                                    )}
-                                    {item.openedBy !== '-' && (
-                                      <span>· Açan: {formatShortOperatorName(item.openedBy)}</span>
-                                    )}
-                                  </div>
-                                  {item.description && (
-                                    <div className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-xs text-zinc-200">
-                                      <span className="text-zinc-400">Talep: </span>
-                                      {item.description}
-                                    </div>
-                                  )}
-                                  {item.kind === 'closed' && (
-                                    <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 text-[11px]">
-                                      <div>
-                                        <span className="text-zinc-400">Arıza Nedeni: </span>
-                                        <span className="font-medium text-white">{item.faultReason}</span>
-                                      </div>
-                                      <div>
-                                        <span className="text-zinc-400">Duruş Nedeni: </span>
-                                        <span className="font-medium text-white">{item.downtimeReason}</span>
-                                      </div>
-                                      {item.workDone && (
-                                        <div className="sm:col-span-2">
-                                          <span className="text-zinc-400">Yapılan İş: </span>
-                                          <span className="text-zinc-100">{item.workDone}</span>
-                                        </div>
-                                      )}
-                                      {item.replacedParts !== '-' && (
-                                        <div className="sm:col-span-2">
-                                          <span className="text-zinc-400">Değişen Parça: </span>
-                                          <span className="text-zinc-100">{item.replacedParts}</span>
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
                       </div>
                     </div>
-                  );
-                })()}
 
-                {/* Remaining job-type tiles (Metro-style tile grid matching reference image) */}
-                {remainingEntries.length > 0 && (
-                  <div
-                    className={
-                      focusedEntry
-                        ? 'grid grid-cols-2 gap-1.5 pt-1.5 sm:grid-cols-3'
-                        : 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5'
-                    }
-                  >
-                    {remainingEntries.map(([jobTypeKey, list]) => {
-                      const groupTheme = getJobTypeCardTheme(jobTypeKey);
-                      const isOwnType = isOwnDisciplineJobType(
-                        jobTypeKey,
-                        currentOperator.discipline,
-                      );
-                      const fullKey = `${shiftName}::${jobTypeKey}`;
+                    <div className="flex shrink-0 flex-col items-end leading-tight font-mono">
+                      <span
+                        className="text-[11px] font-extrabold tracking-wide"
+                        style={{ color: item.actionMeta.color }}
+                      >
+                        {item.actionMeta.label}
+                      </span>
+                      <span className="mt-0.5 text-[11px] tabular-nums text-[#7EA5A2]">
+                        {item.shortTime} · {item.durationText}
+                      </span>
+                    </div>
+                  </button>
 
-                      if (focusedEntry) {
-                        return (
-                          <button
-                            key={fullKey}
-                            type="button"
-                            aria-expanded="false"
-                            onClick={() => setOpenGroupKey(fullKey)}
-                            className={`flex flex-col justify-between rounded-lg p-2.5 text-left shadow transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
-                              isOwnType
-                                ? 'col-span-2 min-h-[76px] ring-2 ring-white/30 sm:col-span-1'
-                                : 'min-h-[72px]'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-1.5">
-                              <JobTypeIcon
-                                jobType={jobTypeKey}
-                                className={`h-5 w-5 shrink-0 ${groupTheme.headerTextClass}`}
-                              />
-                              <span
-                                className={`rounded-md bg-[#070A0D]/90 px-2 py-0.5 font-mono text-sm font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
-                              >
-                                {list.length}
-                              </span>
-                            </div>
-                            <span
-                              className={`mt-2 line-clamp-2 font-sans text-xs font-extrabold uppercase leading-tight tracking-tight ${groupTheme.headerTextClass}`}
-                            >
-                              {jobTypeKey}
-                            </span>
-                          </button>
-                        );
-                      }
-
-                      return (
-                        <button
-                          key={fullKey}
-                          type="button"
-                          aria-expanded="false"
-                          onClick={() => setOpenGroupKey(fullKey)}
-                          className={`flex flex-col justify-between rounded-xl p-3.5 sm:p-4 text-left shadow-md transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
-                            isOwnType
-                              ? 'col-span-2 min-h-[122px] sm:min-h-[138px] ring-2 ring-white/35 shadow-lg'
-                              : 'min-h-[114px] sm:min-h-[132px]'
-                          }`}
-                        >
-                          <div className="flex w-full items-start justify-between gap-2">
-                            <JobTypeIcon
-                              jobType={jobTypeKey}
-                              className={`shrink-0 ${groupTheme.headerTextClass} ${
-                                isOwnType ? 'h-9 w-9 sm:h-10 sm:w-10' : 'h-7 w-7 sm:h-8 sm:w-8'
-                              }`}
-                            />
-                            <div className="flex items-baseline gap-1 rounded-lg bg-[#070A0D]/90 px-2.5 py-1 shadow-sm">
-                              <span
-                                className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
-                                  isOwnType ? 'text-2xl sm:text-[28px]' : 'text-xl sm:text-2xl'
-                                }`}
-                              >
-                                {list.length}
-                              </span>
-                              <span className="text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                                kayıt
-                              </span>
-                            </div>
+                  {isRowOpen && (
+                    <div className="mt-2.5 space-y-1.5 border-t border-[#17363C]/80 pt-2.5 pl-5 text-xs text-[#A9C7C4]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[#7EA5A2]">
+                        <span className="font-semibold text-[#D7E8A5] tabular-nums">
+                          Saat: {item.timeRange}
+                        </span>
+                        <span>· {item.shift}</span>
+                        <span>· {item.jobType}</span>
+                        {item.costCenter && <span>· {item.costCenter}</span>}
+                        {item.openedBy !== '-' && (
+                          <span>· Açan: {formatShortOperatorName(item.openedBy)}</span>
+                        )}
+                      </div>
+                      <pre className="whitespace-pre-wrap rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[#D7E8A5]/90">
+                        {item.summaryText}
+                      </pre>
+                      {item.description && (
+                        <div className="text-[11px]">
+                          <span className="text-[#7EA5A2]">Talep: </span>
+                          <span className="text-zinc-200">{item.description}</span>
+                        </div>
+                      )}
+                      {item.kind === 'closed' && (
+                        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 text-[11px]">
+                          <div>
+                            <span className="text-[#7EA5A2]">Arıza Nedeni: </span>
+                            <span className="font-medium text-white">{item.faultReason}</span>
                           </div>
-
-                          <div className="mt-3 w-full">
-                            <span
-                              className={`block line-clamp-2 font-sans uppercase leading-tight tracking-tight ${groupTheme.headerTextClass} ${
-                                isOwnType
-                                  ? 'text-base sm:text-lg font-black'
-                                  : 'text-[13px] sm:text-[15px] font-extrabold'
-                              }`}
-                            >
-                              {jobTypeKey}
-                            </span>
+                          <div>
+                            <span className="text-[#7EA5A2]">Duruş Nedeni: </span>
+                            <span className="font-medium text-white">{item.downtimeReason}</span>
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            );
-          })}
+                          {item.workDone && (
+                            <div className="sm:col-span-2">
+                              <span className="text-[#7EA5A2]">Yapılan İş: </span>
+                              <span className="text-zinc-100">{item.workDone}</span>
+                            </div>
+                          )}
+                          {item.replacedParts !== '-' && (
+                            <div className="sm:col-span-2">
+                              <span className="text-[#7EA5A2]">Değişen Parça: </span>
+                              <span className="text-zinc-100">{item.replacedParts}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
