@@ -21,21 +21,52 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { ActiveJobView } from './components/mobile/ActiveJobView';
-import { AdminPanelView } from './components/mobile/AdminPanelView';
-import { CloseFaultSheet } from './components/mobile/CloseFaultSheet';
-import { DailyLogsView } from './components/mobile/DailyLogsView';
 import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
-import { MachineChangeModal, type MachineOption } from './components/mobile/MachineChangeModal';
-import { QrScannerModal } from './components/mobile/QrScannerModal';
-import { ShiftMovementView } from './components/mobile/ShiftMovementView';
+import type { MachineOption } from './components/mobile/MachineChangeModal';
 import { SplashOverlay } from './components/mobile/SplashOverlay';
-import { TeamChatView } from './components/mobile/TeamChatView';
-import { WelcomeTasksModal } from './components/mobile/WelcomeTasksModal';
+
+const ActiveJobView = lazy(() =>
+  import('./components/mobile/ActiveJobView').then((m) => ({ default: m.ActiveJobView })),
+);
+const AdminPanelView = lazy(() =>
+  import('./components/mobile/AdminPanelView').then((m) => ({ default: m.AdminPanelView })),
+);
+const CloseFaultSheet = lazy(() =>
+  import('./components/mobile/CloseFaultSheet').then((m) => ({ default: m.CloseFaultSheet })),
+);
+const DailyLogsView = lazy(() =>
+  import('./components/mobile/DailyLogsView').then((m) => ({ default: m.DailyLogsView })),
+);
+const MachineChangeModal = lazy(() =>
+  import('./components/mobile/MachineChangeModal').then((m) => ({ default: m.MachineChangeModal })),
+);
+const QrScannerModal = lazy(() =>
+  import('./components/mobile/QrScannerModal').then((m) => ({ default: m.QrScannerModal })),
+);
+const ShiftMovementView = lazy(() =>
+  import('./components/mobile/ShiftMovementView').then((m) => ({ default: m.ShiftMovementView })),
+);
+const TeamChatView = lazy(() =>
+  import('./components/mobile/TeamChatView').then((m) => ({ default: m.TeamChatView })),
+);
+const WelcomeTasksModal = lazy(() =>
+  import('./components/mobile/WelcomeTasksModal').then((m) => ({ default: m.WelcomeTasksModal })),
+);
+
+function LazyViewFallback() {
+  return (
+    <div className="flex min-h-[160px] w-full items-center justify-center">
+      <div
+        className="h-6 w-6 animate-spin rounded-full border-2 border-[#17363C] border-t-[#46D678]"
+        aria-label="Yükleniyor"
+      />
+    </div>
+  );
+}
 import { DOWNTIME_REASONS, FAULT_REASONS } from './data/defaultPlan';
 import { hashPin } from './lib/firebase';
 import {
@@ -2583,7 +2614,8 @@ export default function App() {
         )}
 
         {activeTab === 'active' && (
-          <ActiveJobView
+          <Suspense fallback={<LazyViewFallback />}>
+            <ActiveJobView
             currentOperator={currentOperator}
             activeFault={activeFaultForCurrentOp}
             canBypassQr={canBypassQr}
@@ -2604,10 +2636,12 @@ export default function App() {
             onLeaveAsHelper={handleLeaveAsHelper}
             onGoToFaults={() => setActiveTab('faults')}
           />
+          </Suspense>
         )}
 
         {activeTab === 'shift' && (
-          <ShiftMovementView
+          <Suspense fallback={<LazyViewFallback />}>
+            <ShiftMovementView
             currentOperator={currentOperator}
             activeFault={activeFaultForCurrentOp}
             archivedFaults={archivedFaults}
@@ -2616,19 +2650,23 @@ export default function App() {
             onRequestBreakResume={handleRequestBreakResume}
             onGoHome={() => setActiveTab('faults')}
           />
+          </Suspense>
         )}
 
         {activeTab === 'logs' && (
-          <DailyLogsView
+          <Suspense fallback={<LazyViewFallback />}>
+            <DailyLogsView
             currentOperator={currentOperator}
             operators={operators}
             archivedFaults={archivedFaults}
             performanceLogs={performanceLogs}
           />
+          </Suspense>
         )}
 
         {activeTab === 'chat' && (
-          <TeamChatView
+          <Suspense fallback={<LazyViewFallback />}>
+            <TeamChatView
             messages={messages}
             currentOperator={currentOperator}
             isAdmin={isAdmin}
@@ -2665,10 +2703,12 @@ export default function App() {
               );
             }}
           />
+          </Suspense>
         )}
 
         {activeTab === 'admin' && isAdmin && (
-          <AdminPanelView
+          <Suspense fallback={<LazyViewFallback />}>
+            <AdminPanelView
             currentAdmin={currentOperator}
             faults={faults}
             operators={operators}
@@ -3006,6 +3046,7 @@ export default function App() {
               return true;
             }}
           />
+          </Suspense>
         )}
       </main>
 
@@ -3145,7 +3186,8 @@ export default function App() {
                 : undefined;
 
         return (
-          <QrScannerModal
+          <Suspense fallback={<LazyViewFallback />}>
+            <QrScannerModal
             machine={target.machine}
             costCenter={target.costCenter}
             modeLabel={modeLabel}
@@ -3186,6 +3228,7 @@ export default function App() {
             }}
             onClose={() => setQrScanIntent(null)}
           />
+          </Suspense>
         );
       })()}
 
@@ -3196,7 +3239,8 @@ export default function App() {
           ? getEffectiveAssignedTeam(liveClosingFault)
           : undefined;
         return (
-          <CloseFaultSheet
+          <Suspense fallback={<LazyViewFallback />}>
+            <CloseFaultSheet
             fault={liveClosingFault}
             operator={currentOperator}
             referenceLists={referenceLists}
@@ -3207,6 +3251,7 @@ export default function App() {
             onConfirmClose={handleConfirmCloseFault}
             onCancel={() => setClosingFault(null)}
           />
+          </Suspense>
         );
       })()}
 
@@ -3273,7 +3318,8 @@ export default function App() {
 
       {/* Wrong Machine Report (Operator) / Direct Machine Rename (Admin) Modal */}
       {machineChangeTargetFault && (
-        <MachineChangeModal
+        <Suspense fallback={<LazyViewFallback />}>
+          <MachineChangeModal
           fault={machineChangeTargetFault}
           machines={knownMachines}
           isAdmin={isAdmin}
@@ -3306,19 +3352,22 @@ export default function App() {
           }}
           onClose={() => setMachineChangeTargetFault(null)}
         />
+        </Suspense>
       )}
 
       {welcomeAssignedTasks && welcomeAssignedTasks.length > 0 && currentOperator && (
-        <WelcomeTasksModal
-          operator={currentOperator}
-          tasks={welcomeAssignedTasks}
-          durationSeconds={10}
-          onGoToTasks={() => {
-            setWelcomeAssignedTasks(null);
-            setActiveTab('faults');
-          }}
-          onClose={() => setWelcomeAssignedTasks(null)}
-        />
+        <Suspense fallback={null}>
+          <WelcomeTasksModal
+            operator={currentOperator}
+            tasks={welcomeAssignedTasks}
+            durationSeconds={10}
+            onGoToTasks={() => {
+              setWelcomeAssignedTasks(null);
+              setActiveTab('faults');
+            }}
+            onClose={() => setWelcomeAssignedTasks(null)}
+          />
+        </Suspense>
       )}
 
       {splashOperator && (
