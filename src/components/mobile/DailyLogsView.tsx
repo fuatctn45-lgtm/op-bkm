@@ -126,13 +126,6 @@ function normalizeShiftLabel(rawShift: string | null | undefined, refDate: Date 
   return 'Diğer Vardiya';
 }
 
-function getShiftSortRank(shift: string): number {
-  if (shift === '1. Vardiya') return 0;
-  if (shift === '2. Vardiya') return 1;
-  if (shift === '3. Vardiya') return 2;
-  return 3;
-}
-
 function getJobTypeAccent(jobType: string): string {
   const up = (jobType || '').toLocaleUpperCase('tr-TR');
   if (up.includes('ELEKTRİK') || up.includes('ELEKTRIK') || up.includes('OTOMASYON') || up.includes('PLC')) {
@@ -251,7 +244,6 @@ export function DailyLogsView({
   const isAdmin =
     currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
   const [dayScope, setDayScope] = useState<DayScope>('today');
-  const [selectedShift, setSelectedShift] = useState<string>('ALL');
   const [opFilter, setOpFilter] = useState<OperatorFilter>('ALL');
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
 
@@ -271,22 +263,6 @@ export function DailyLogsView({
     }
     return d;
   }, [dayScope]);
-
-  const shiftCounts = useMemo(() => {
-    const counts = new Map<string, number>([
-      ['1. Vardiya', 0],
-      ['2. Vardiya', 0],
-      ['3. Vardiya', 0],
-    ]);
-    for (const log of performanceLogs) {
-      if (!isSameCalendarDay(log.createdAt, targetDate)) continue;
-      const shift = normalizeShiftLabel(log.shift, log.createdAt);
-      counts.set(shift, (counts.get(shift) ?? 0) + 1);
-    }
-    return Array.from(counts.entries()).sort(
-      (a, b) => getShiftSortRank(a[0]) - getShiftSortRank(b[0]) || a[0].localeCompare(b[0], 'tr'),
-    );
-  }, [performanceLogs, targetDate]);
 
   // Flat per-operator chronological day movement groups (always open)
   const operatorMovements = useMemo(() => {
@@ -321,7 +297,6 @@ export function DailyLogsView({
       }
 
       const shift = normalizeShiftLabel(log.shift, log.createdAt);
-      if (selectedShift !== 'ALL' && shift !== selectedShift) continue;
 
       const opName = (log.operator || 'Operatör').trim();
       if (opFilter === 'ME' && !sameOperatorName(opName, currentOperator.name)) continue;
@@ -408,7 +383,6 @@ export function DailyLogsView({
     archivedFaults,
     performanceLogs,
     targetDate,
-    selectedShift,
     opFilter,
     operators,
     currentOperator.discipline,
@@ -424,7 +398,7 @@ export function DailyLogsView({
 
   return (
     <div className="space-y-2.5 sm:space-y-3 font-mono">
-      {/* Top Header: Title + Op Count on left, Date ONLY on right */}
+      {/* Top Header: Title + Op Count on left, Bugün/Dün + Date on right */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#46D678]" aria-hidden="true" />
@@ -435,9 +409,32 @@ export function DailyLogsView({
             {operatorMovements.length} op
           </span>
         </div>
-        <span className="shrink-0 text-xs font-bold tabular-nums text-[#7EA5A2]">
-          {formatDateDot(targetDate)}
-        </span>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="hidden sm:inline text-xs font-bold tabular-nums text-[#7EA5A2]">
+            {formatDateDot(targetDate)}
+          </span>
+          <div className="grid grid-cols-2 gap-0.5 rounded-lg border border-[#17363C] bg-[#071417] p-0.5">
+            {(
+              [
+                { id: 'today', label: 'Bugün' },
+                { id: 'yesterday', label: 'Dün' },
+              ] as const
+            ).map((day) => (
+              <button
+                key={day.id}
+                type="button"
+                onClick={() => setDayScope(day.id)}
+                className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-bold transition-colors ${
+                  dayScope === day.id
+                    ? 'bg-[#0D2B31] text-[#D7E8A5]'
+                    : 'text-[#7EA5A2] hover:text-[#D7E8A5]'
+                }`}
+              >
+                {day.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Full-width 4-Button Operator Filter: Hepsi | Ben | ELK | MEK */}
@@ -488,59 +485,6 @@ export function DailyLogsView({
             </button>
           );
         })}
-      </div>
-
-      {/* Compact Day + Shift Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex gap-1 overflow-x-auto no-scrollbar rounded-xl border border-[#17363C] bg-[#071417] p-1">
-          <button
-            type="button"
-            onClick={() => setSelectedShift('ALL')}
-            className={`shrink-0 min-h-[30px] rounded-lg border px-2 text-[11px] font-bold transition-colors ${
-              selectedShift === 'ALL'
-                ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
-                : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
-            }`}
-          >
-            Tümü
-          </button>
-          {shiftCounts.map(([shiftName, count]) => (
-            <button
-              key={shiftName}
-              type="button"
-              onClick={() => setSelectedShift(shiftName)}
-              className={`shrink-0 min-h-[30px] rounded-lg border px-2 text-[11px] font-bold transition-colors ${
-                selectedShift === shiftName
-                  ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
-                  : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
-              }`}
-            >
-              {shiftName.replace('. Vardiya', '. Vrd')} ({count})
-            </button>
-          ))}
-        </div>
-
-        <div className="grid shrink-0 grid-cols-2 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1">
-          {(
-            [
-              { id: 'today', label: 'Bugün' },
-              { id: 'yesterday', label: 'Dün' },
-            ] as const
-          ).map((day) => (
-            <button
-              key={day.id}
-              type="button"
-              onClick={() => setDayScope(day.id)}
-              className={`min-h-[30px] rounded-lg border px-2 text-[11px] font-bold transition-colors ${
-                dayScope === day.id
-                  ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
-                  : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
-              }`}
-            >
-              {day.label}
-            </button>
-          ))}
-        </div>
       </div>
 
       {/* Single Flat Edge-to-Edge Table — ALL Operators Always Open */}
