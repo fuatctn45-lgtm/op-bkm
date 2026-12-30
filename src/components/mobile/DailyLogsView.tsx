@@ -39,7 +39,10 @@ interface UnifiedDailyLogItem {
   timeRange: string;
   shortTime: string;
   durationMinutes: number;
+  rawDurationMinutes: number;
   durationText: string;
+  startMs: number;
+  endMs: number;
   detailLine: string;
   summaryText: string;
   actionMeta: ActionBadgeMeta;
@@ -316,11 +319,10 @@ export function DailyLogsView({
           : helperNote || urgentNote;
       const desc = isClosed && archRow[6] && archRow[6] !== '-' ? archRow[6].trim() : '';
       const mins = Math.max(0, Math.round(log.minutes || 0));
+      const endMs = log.createdAt?.getTime() ?? 0;
+      const startMs = endMs > 0 && mins > 0 ? endMs - mins * 60000 : endMs;
       const durText = mins <= 0 ? '<1 dk' : formatTrDuration(mins);
-      const startDate =
-        log.createdAt && mins > 0
-          ? new Date(log.createdAt.getTime() - mins * 60000)
-          : log.createdAt;
+      const startDate = startMs > 0 ? new Date(startMs) : log.createdAt;
       const timeRange =
         log.createdAt && startDate && mins > 0
           ? `${formatTrTime(startDate)} – ${formatTrTime(log.createdAt)}`
@@ -343,7 +345,10 @@ export function DailyLogsView({
         timeRange,
         shortTime: log.createdAt ? formatTrTime(log.createdAt) : '-',
         durationMinutes: isBreak ? 0 : mins,
+        rawDurationMinutes: mins,
         durationText: durText,
+        startMs,
+        endMs,
         detailLine: isBreak
           ? log.machine || ''
           : workDone || desc || (isHelper ? 'Yardımcı Destek' : upperAction),
@@ -376,7 +381,10 @@ export function DailyLogsView({
     return Array.from(byOp.values())
       .map((group) => ({
         ...group,
-        items: group.items.sort((a, b) => a.timestampMs - b.timestampMs),
+        // Match İş Yükü (operatorBreakdown.ts): sort chronologically by true interval startMs
+        items: group.items.sort(
+          (a, b) => a.startMs - b.startMs || a.endMs - b.endMs,
+        ),
       }))
       .sort((a, b) => b.lastTs - a.lastTs);
   }, [
@@ -553,27 +561,30 @@ export function DailyLogsView({
 
                 {/* Movement Rows underneath (clean dark #071417, dotted grey arrow + #FFFF00 gap durations) */}
                 <div className="px-1.5 py-0.5">
-                  {group.items.map((item, idx) => {
-                    const prev = idx > 0 ? group.items[idx - 1] : null;
-                    const next = idx < group.items.length - 1 ? group.items[idx + 1] : null;
-                    const isRowOpen = !!expandedRowIds[item.id];
-                    let gapLabel = '';
-                    if (prev) {
-                      const prevEndMs = prev.timestampMs;
-                      const curStartMs =
-                        item.kind === 'break' || item.durationMinutes <= 0
-                          ? item.timestampMs
-                          : item.timestampMs - item.durationMinutes * 60000;
-                      const gapMins = Math.max(0, Math.round((curStartMs - prevEndMs) / 60000));
-                      if (gapMins > 0) {
-                        gapLabel =
-                          gapMins >= 60
-                            ? `${Math.floor(gapMins / 60)}s${gapMins % 60 > 0 ? `${gapMins % 60}d` : ''}`
-                            : `${gapMins}dk`;
+                  {(() => {
+                    let maxEndMsSoFar = 0;
+                    return group.items.map((item, idx) => {
+                      const prev = idx > 0 ? group.items[idx - 1] : null;
+                      const next = idx < group.items.length - 1 ? group.items[idx + 1] : null;
+                      const isRowOpen = !!expandedRowIds[item.id];
+                      let gapLabel = '';
+                      if (prev && maxEndMsSoFar > 0) {
+                        const gapMins = Math.max(
+                          0,
+                          Math.round((item.startMs - maxEndMsSoFar) / 60000),
+                        );
+                        if (gapMins > 0) {
+                          gapLabel =
+                            gapMins >= 60
+                              ? `${Math.floor(gapMins / 60)}s${gapMins % 60 > 0 ? `${gapMins % 60}d` : ''}`
+                              : `${gapMins}dk`;
+                        }
                       }
-                    }
+                      if (item.endMs > maxEndMsSoFar) {
+                        maxEndMsSoFar = item.endMs;
+                      }
 
-                    return (
+                      return (
                       <div key={item.id} className="relative">
                         {/* Dotted grey gap rail with enlarged #FFFF00 gap duration (visible to BOTH Admin & Operators) */}
                         {prev && (
@@ -766,7 +777,8 @@ export function DailyLogsView({
                         )}
                       </div>
                     );
-                  })}
+                    });
+                  })()}
                 </div>
               </div>
             );
