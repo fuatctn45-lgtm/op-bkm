@@ -512,86 +512,96 @@ export function ShiftMovementView({
             </button>
           ))}
 
-          {/* Layer bottom (z-[5]): Alternating RIGHT / LEFT job text with centered #FF0000 blocks behind hour spine */}
-          {jobSegments.map((seg, idx) => {
-            const isRight = idx % 2 === 0;
-            const isSelected = selectedSegId === seg.id;
-            return (
-              <button
-                key={seg.id}
-                type="button"
-                onClick={() => setSelectedSegId((prev) => (prev === seg.id ? null : seg.id))}
-                className="absolute left-0 right-0 z-[5] flex items-center text-left"
-                style={{
-                  top: topCss(seg.startMin),
-                  height: heightCss(seg.endMin - seg.startMin),
-                  minHeight: '28px',
-                }}
-              >
-                {/* Centered #FF0000 block directly underneath the center hour spine & labels */}
-                <div
-                  className={`pointer-events-none absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[18px] rounded-[2px] ${
-                    seg.isLive ? 'animate-pulse' : ''
-                  } ${isSelected ? 'opacity-95' : 'opacity-70'}`}
-                  style={{ background: '#FF0000' }}
-                />
+          {/* Layer bottom (z-[5]): Alternating RIGHT / LEFT job text with centered red/yellow blocks behind hour spine */}
+          {(() => {
+            let colorIndex = 0;
+            let prevMachineKey = '';
+            return jobSegments.map((seg, idx) => {
+              const machineKey = seg.label.trim().toLocaleUpperCase('tr-TR');
+              if (idx > 0 && machineKey !== prevMachineKey) {
+                colorIndex += 1;
+              }
+              prevMachineKey = machineKey;
+              const blockColor = colorIndex % 2 === 0 ? '#FF0000' : '#FFFF00';
+              const isRight = idx % 2 === 0;
+              const isSelected = selectedSegId === seg.id;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  onClick={() => setSelectedSegId((prev) => (prev === seg.id ? null : seg.id))}
+                  className="absolute left-0 right-0 z-[5] flex items-center text-left"
+                  style={{
+                    top: topCss(seg.startMin),
+                    height: heightCss(seg.endMin - seg.startMin),
+                    minHeight: '28px',
+                  }}
+                >
+                  {/* Centered sharp-corner #FF0000/#FFFF00 block with thin black border directly under spine */}
+                  <div
+                    className={`pointer-events-none absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[18px] rounded-none border border-black ${
+                      seg.isLive ? 'animate-pulse' : ''
+                    } ${isSelected ? 'opacity-95' : 'opacity-75'}`}
+                    style={{ background: blockColor }}
+                  />
 
-                {isRight ? (
-                  <div
-                    className={`absolute left-[calc(50%+18px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
-                      isSelected ? 'bg-[#0D2B31]/90' : ''
-                    }`}
-                  >
+                  {isRight ? (
                     <div
-                      className="truncate text-[12.5px] sm:text-[14px] font-bold"
-                      style={{ color: seg.color }}
+                      className={`absolute left-[calc(50%+18px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
+                        isSelected ? 'bg-[#0D2B31]/90' : ''
+                      }`}
                     >
-                      {seg.label}
-                    </div>
-                    <div className="flex items-center justify-between gap-1 text-[9.5px] sm:text-[10.5px]">
-                      <span className="truncate text-[#7EA5A2]">
-                        {isAdmin
-                          ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
-                          : seg.jobTypeTag}
-                      </span>
-                      <span
-                        className="shrink-0 font-extrabold"
-                        style={{ color: seg.actionColor }}
+                      <div
+                        className="truncate text-[12.5px] sm:text-[14px] font-bold"
+                        style={{ color: seg.color }}
                       >
-                        {seg.actionLabel}
-                      </span>
+                        {seg.label}
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-[9.5px] sm:text-[10.5px]">
+                        <span className="truncate text-[#7EA5A2]">
+                          {isAdmin
+                            ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
+                            : seg.jobTypeTag}
+                        </span>
+                        <span
+                          className="shrink-0 font-extrabold"
+                          style={{ color: seg.actionColor }}
+                        >
+                          {seg.actionLabel}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <div
-                    className={`absolute left-0 right-[calc(50%+18px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
-                      isSelected ? 'bg-[#0D2B31]/90' : ''
-                    }`}
-                  >
+                  ) : (
                     <div
-                      className="truncate text-[12.5px] sm:text-[14px] font-bold"
-                      style={{ color: seg.color }}
+                      className={`absolute left-0 right-[calc(50%+18px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
+                        isSelected ? 'bg-[#0D2B31]/90' : ''
+                      }`}
                     >
-                      {seg.label}
-                    </div>
-                    <div className="flex items-center justify-end gap-1.5 text-[9.5px] sm:text-[10.5px]">
-                      <span
-                        className="shrink-0 font-extrabold"
-                        style={{ color: seg.actionColor }}
+                      <div
+                        className="truncate text-[12.5px] sm:text-[14px] font-bold"
+                        style={{ color: seg.color }}
                       >
-                        {seg.actionLabel}
-                      </span>
-                      <span className="truncate text-[#7EA5A2]">
-                        {isAdmin
-                          ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
-                          : seg.jobTypeTag}
-                      </span>
+                        {seg.label}
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5 text-[9.5px] sm:text-[10.5px]">
+                        <span
+                          className="shrink-0 font-extrabold"
+                          style={{ color: seg.actionColor }}
+                        >
+                          {seg.actionLabel}
+                        </span>
+                        <span className="truncate text-[#7EA5A2]">
+                          {isAdmin
+                            ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
+                            : seg.jobTypeTag}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                )}
-              </button>
-            );
-          })}
+                  )}
+                </button>
+              );
+            });
+          })()}
 
           {/* Layer TOP (foreground z-30/z-40): Center hour spine + crisp hour labels */}
           <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-3.5 bottom-7 z-30 w-[1.5px] bg-[#5EA8A4]/80" />
