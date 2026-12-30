@@ -3448,6 +3448,12 @@ export async function applyFaultPauseVariation(
     return b;
   });
 
+  const cleanedNote = (note ?? '').trim().replace(/\s+/g, ' ');
+  const perfActionText =
+    variation === 'urgent' && cleanedNote
+      ? `${meta.actionText}: ${cleanedNote}`.slice(0, 160)
+      : meta.actionText;
+
   const primaryEntries: InterventionEntry[] = [];
   if (currentPrimaryMs > 0) {
     primaryEntries.push({
@@ -3458,7 +3464,7 @@ export async function applyFaultPauseVariation(
       startedAt: primaryStart.toISOString(),
       endedAt: nowIso,
       pendingPerformanceLog: false,
-      ...(note?.trim() ? { note: note.trim() } : {}),
+      ...(cleanedNote ? { note: cleanedNote } : {}),
     });
   }
 
@@ -3473,7 +3479,7 @@ export async function applyFaultPauseVariation(
     primarySegmentsForPerf,
     operator.name,
     'Ana Operatör',
-    meta.actionText,
+    perfActionText,
     { minOneMinute: allowSubMinutePrimaryLog },
   );
   // Guarantee sub-30s (Math.round === 0) active handover/part-wait still logs when primaryMinLogMinutes === 0,
@@ -3489,12 +3495,12 @@ export async function applyFaultPauseVariation(
       {
         operator: operator.name,
         role: 'Ana Operatör',
-        action: meta.actionText,
+        action: perfActionText,
         minutes: Math.max(1, fallbackTotalMins),
         startedAt: primaryStart.toISOString(),
         endedAt: primaryPerfEndedAt,
         pendingPerformanceLog: false,
-        ...(note?.trim() ? { note: note.trim() } : {}),
+        ...(cleanedNote ? { note: cleanedNote } : {}),
       },
     ];
   }

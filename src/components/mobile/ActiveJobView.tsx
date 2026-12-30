@@ -246,11 +246,19 @@ export function ActiveJobView({
     );
   };
 
+  const isUrgentVariation = pendingVariation === 'urgent';
+  const urgentNoteCheck = validateHelperWorkNote(variationNote);
+
   const handleConfirmVariation = async () => {
     if (!pendingVariation) return;
+    if (pendingVariation === 'urgent' && !urgentNoteCheck.valid) return;
     setBusy(true);
     try {
-      await onApplyVariation(activeFault, pendingVariation, variationNote);
+      await onApplyVariation(
+        activeFault,
+        pendingVariation,
+        pendingVariation === 'urgent' ? urgentNoteCheck.cleaned : variationNote,
+      );
       setPendingVariation(null);
       setVariationNote('');
     } finally {
@@ -920,26 +928,54 @@ export function ActiveJobView({
             )}
 
             <div className="mt-4">
-              <label
-                htmlFor="variation-note"
-                className="block text-xs font-bold"
-                style={{ color: '#7EA5A2' }}
-              >
-                Not / Parça veya Devir Açıklaması (Opsiyonel)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="variation-note"
+                  className="block text-xs font-bold"
+                  style={{ color: isUrgentVariation ? '#FB7185' : '#7EA5A2' }}
+                >
+                  {isUrgentVariation
+                    ? 'Neden acil geçiş yapıyorsunuz? (Zorunlu)'
+                    : 'Not / Parça veya Devir Açıklaması (Opsiyonel)'}
+                </label>
+                {isUrgentVariation && (
+                  <span
+                    className="font-mono text-[10px] font-bold tabular-nums"
+                    style={{ color: urgentNoteCheck.valid ? '#46D678' : '#FB7185' }}
+                  >
+                    {urgentNoteCheck.cleaned.length}/120
+                  </span>
+                )}
+              </div>
               <textarea
                 id="variation-note"
                 rows={3}
+                maxLength={120}
                 value={variationNote}
                 onChange={(e) => setVariationNote(e.target.value)}
-                placeholder="Örn: 24mm conta sipariş edildi veya sonraki vardiyaya bilgi..."
+                placeholder={
+                  isUrgentVariation
+                    ? 'Örn: SPANZET MAK-8 arızasına acil geçiliyor...'
+                    : 'Örn: 24mm conta sipariş edildi veya sonraki vardiyaya bilgi...'
+                }
                 className="mt-1.5 w-full rounded-xl border p-3 text-xs sm:text-sm outline-none"
                 style={{
                   background: '#081A1E',
-                  borderColor: 'rgba(126,165,162,0.28)',
+                  borderColor: isUrgentVariation
+                    ? urgentNoteCheck.valid
+                      ? 'rgba(70,214,120,0.5)'
+                      : 'rgba(251,113,133,0.55)'
+                    : 'rgba(126,165,162,0.28)',
                   color: '#E2EFEA',
                 }}
               />
+              {isUrgentVariation && !urgentNoteCheck.valid && (
+                <p className="mt-1 text-[11px] font-semibold" style={{ color: '#FB7185' }}>
+                  {variationNote.trim().length < MIN_HELPER_NOTE_LEN
+                    ? `Acil geçiş nedeni en az ${MIN_HELPER_NOTE_LEN} karakter olmalı (${urgentNoteCheck.cleaned.length}/${MIN_HELPER_NOTE_LEN}).`
+                    : urgentNoteCheck.reason}
+                </p>
+              )}
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-2.5 text-xs font-bold">
@@ -957,7 +993,7 @@ export function ActiveJobView({
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || (isUrgentVariation && !urgentNoteCheck.valid)}
                 onClick={() => void handleConfirmVariation()}
                 className="flex min-h-[44px] items-center justify-center rounded-xl disabled:opacity-50"
                 style={{ background: pendingMeta.color, color: '#061A14' }}
