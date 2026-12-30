@@ -50,6 +50,16 @@ const SHIFT_DEFS: Record<ShiftId, { id: ShiftId; short: string; label: string; s
   3: { id: 3, short: '3. Vrd', label: '3. Vardiya', startHour: 16 },
 };
 
+const PLANNED_BREAK_GUIDES: Partial<
+  Record<ShiftId, { startMin: number; endMin: number; label: string }[]>
+> = {
+  2: [
+    { startMin: 120, endMin: 135, label: 'Çay Molası' },   // 10:00–10:15
+    { startMin: 240, endMin: 270, label: 'Yemek Molası' }, // 12:00–12:30
+    { startMin: 360, endMin: 375, label: 'Çay Molası' },   // 14:00–14:15
+  ],
+};
+
 function getCurrentShiftId(date: Date = new Date()): ShiftId {
   const h = date.getHours();
   if (h >= 0 && h < 8) return 1;
@@ -455,6 +465,37 @@ export function ShiftMovementView({
         <div className="relative w-full" style={{ height: `${canvasHeight}px` }}>
           {/* Base vertical ruler spine */}
           <div className="absolute left-[48px] top-[10px] bottom-[10px] w-[1.5px] bg-[#2B5860]" />
+
+          {/* Planned tea/meal break yellow guide lines (2. Vardiya: 10:00, 12:00, 14:00) */}
+          {(PLANNED_BREAK_GUIDES[shiftId] ?? []).map((pb) => {
+            const overlapsRealBreak = segments.some(
+              (s) => s.isBreak && s.startMin < pb.endMin && s.endMin > pb.startMin,
+            );
+            return (
+              <div
+                key={`pb-${pb.startMin}`}
+                className="pointer-events-none absolute left-0 right-0 flex items-center"
+                style={{
+                  top: topCss(pb.startMin),
+                  height: heightCss(pb.endMin - pb.startMin),
+                  minHeight: '14px',
+                }}
+              >
+                <div
+                  className="absolute left-[46px] top-0 bottom-0 w-[4px] rounded-full"
+                  style={{
+                    background: '#FFFF00',
+                    opacity: overlapsRealBreak ? 0.15 : 0.42,
+                  }}
+                />
+                {!overlapsRealBreak && (
+                  <div className="ml-[64px] text-[10px] font-semibold text-[#FFFF00]/65">
+                    {pb.label}
+                  </div>
+                )}
+              </div>
+            );
+          })}
 
           {/* Overtime zone shading when shift extends past 8h */}
           {totalHoursCount > 8 && (
