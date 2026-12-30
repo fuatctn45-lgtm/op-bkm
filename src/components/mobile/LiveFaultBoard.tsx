@@ -825,15 +825,15 @@ export function LiveFaultBoard({
                           >
                             {f.machine}
                           </div>
-                          <div className="mt-0.5 pb-1 flex flex-wrap items-center gap-2 text-[12px]">
+                          <div className="mt-0.5 pb-1 flex flex-wrap items-center gap-2.5 text-[13.5px] sm:text-[14px]">
                             <span
-                              className="font-bold live-strip-red-blink-line"
+                              className="font-extrabold live-strip-red-blink-line"
                               style={{ color: paused ? '#FBBF24' : '#46D678' }}
                             >
                               {primaryShort}
                             </span>
                             {helpersShort && (
-                              <span className="font-bold text-[#FFFF00] live-strip-red-blink-line">
+                              <span className="font-extrabold text-[#FFFF00] live-strip-red-blink-line">
                                 +{helpersShort}
                               </span>
                             )}
