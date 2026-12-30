@@ -1354,13 +1354,7 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-    if (operator.role === 'admin' || operator.discipline === 'Admin') {
-      setActiveTab('admin');
-    } else if (operator.activeFaultId || findOperatorActiveFault(faults, operator)) {
-      setActiveTab('active');
-    } else {
-      setActiveTab('faults');
-    }
+    setActiveTab('faults');
     showToast(
       'success',
       `Hoş geldiniz, ${formatShortOperatorName(operator.name)} (${operator.discipline})`,
@@ -2621,6 +2615,7 @@ export default function App() {
             performanceLogs={performanceLogs}
             onOpenActiveFault={() => setActiveTab('active')}
             onRequestBreakResume={handleRequestBreakResume}
+            onGoHome={() => setActiveTab('faults')}
           />
         )}
 

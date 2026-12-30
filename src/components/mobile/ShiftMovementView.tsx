@@ -1,4 +1,4 @@
-import { Clock, X } from 'lucide-react';
+import { Home, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { formatTrDuration, formatTrTime } from '../../lib/googleSheets';
 import {
@@ -21,6 +21,7 @@ interface ShiftMovementViewProps {
   performanceLogs: PerformanceLogRecord[];
   onOpenActiveFault: (fault: FaultRecord) => void;
   onRequestBreakResume: (fault: FaultRecord) => void;
+  onGoHome: () => void;
 }
 
 type DayScope = 'today' | 'yesterday';
@@ -37,6 +38,7 @@ interface TimelineSegment {
   color: string;
   isBreak: boolean;
   isLive?: boolean;
+  isOvertime?: boolean;
   workMinutes: number;
   timeRangeText: string;
   shortEndText: string;
@@ -45,18 +47,19 @@ interface TimelineSegment {
 }
 
 const SHIFT_DEFS: Record<ShiftId, { id: ShiftId; short: string; label: string; startHour: number }> = {
-  1: { id: 1, short: '1. Vrd', label: '1. Vardiya', startHour: 0 },
-  2: { id: 2, short: '2. Vrd', label: '2. Vardiya', startHour: 8 },
-  3: { id: 3, short: '3. Vrd', label: '3. Vardiya', startHour: 16 },
+  1: { id: 1, short: '1', label: '1. Vardiya', startHour: 0 },
+  2: { id: 2, short: '2', label: '2. Vardiya', startHour: 8 },
+  3: { id: 3, short: '3', label: '3. Vardiya', startHour: 16 },
 };
 
+// Fixed planned break windows for 2. Vardiya (08:00–16:00)
 const PLANNED_BREAK_GUIDES: Partial<
   Record<ShiftId, { startMin: number; endMin: number; label: string }[]>
 > = {
   2: [
-    { startMin: 120, endMin: 135, label: 'Çay Molası' },   // 10:00–10:15
-    { startMin: 240, endMin: 270, label: 'Yemek Molası' }, // 12:00–12:30
-    { startMin: 360, endMin: 375, label: 'Çay Molası' },   // 14:00–14:15
+    { startMin: 120, endMin: 130, label: 'ÇAY' },   // 10:00–10:10
+    { startMin: 220, endMin: 250, label: 'YEMEK' }, // 11:40–12:10
+    { startMin: 360, endMin: 370, label: 'ÇAY' },   // 14:00–14:10
   ],
 };
 
@@ -105,8 +108,15 @@ function getShortJobTag(jobType: string): string {
   return 'DİĞ';
 }
 
-function classifyAction(action: string, isClosed: boolean, isHelper: boolean, isBreak: boolean): { label: string; color: string } {
+function classifyAction(
+  action: string,
+  isClosed: boolean,
+  isHelper: boolean,
+  isBreak: boolean,
+  isOvertime: boolean,
+): { label: string; color: string } {
   if (isBreak) return { label: 'MOLA', color: '#FFFF00' };
+  if (isOvertime && !isClosed) return { label: 'MESAİ', color: '#F59E0B' };
   if (isClosed) return { label: 'KAPATTI', color: '#46D678' };
   const up = (action || '').toLocaleUpperCase('tr-TR');
   if (up.includes('ACİL') || up.includes('ACIL')) return { label: 'ACİL', color: '#FB7185' };
@@ -124,6 +134,8 @@ function extractHelperNote(action: string): string {
   return m && m[1] ? m[1].trim() : '';
 }
 
+const HOUR_TEXT_SHADOW = '0 0 4px #071417, 0 0 8px #071417, 0 1px 2px #071417';
+
 export function ShiftMovementView({
   currentOperator,
   activeFault,
@@ -131,6 +143,7 @@ export function ShiftMovementView({
   performanceLogs,
   onOpenActiveFault,
   onRequestBreakResume,
+  onGoHome,
 }: ShiftMovementViewProps) {
   const isAdmin =
     currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
@@ -171,7 +184,7 @@ export function ShiftMovementView({
 
   const segments = useMemo<TimelineSegment[]>(() => {
     const list: TimelineSegment[] = [];
-    const allowOvertimeEndMs = shiftEndMs + 4 * 60 * 60 * 1000; // allow up to +4h visual overtime window
+    const allowOvertimeEndMs = shiftEndMs + 4 * 60 * 60 * 1000;
 
     for (const log of performanceLogs) {
       if (!sameOperatorName(log.operator, currentOperator.name)) continue;
@@ -188,32 +201,35 @@ export function ShiftMovementView({
       const durMins = Math.max(1, Math.round(log.minutes || 0));
       const startMs = endMs - durMins * 60000;
 
-      // Include log if its time overlaps this shift (or continuous overtime right after shift end)
       const isRightShiftTag =
         (log.shift || '').includes(`${shiftId}.`) ||
         (endMs > shiftStartMs && startMs < shiftEndMs);
-      if (!isSameCalendarDay(log.createdAt, targetDate) && !(startMs >= shiftStartMs && startMs < shiftEndMs)) {
+      if (
+        !isSameCalendarDay(log.createdAt, targetDate) &&
+        !(startMs >= shiftStartMs && startMs < shiftEndMs)
+      ) {
         continue;
       }
       if (!isRightShiftTag) continue;
       if (endMs <= shiftStartMs || startMs >= allowOvertimeEndMs) continue;
 
-      // Avoid double-counting logs strictly belonging to another shift day
       const rawStartMin = (startMs - shiftStartMs) / 60000;
       const rawEndMin = (endMs - shiftStartMs) / 60000;
       if (rawEndMin <= 0 || rawStartMin >= 720) continue;
 
       const clampedStartMin = Math.max(0, rawStartMin);
-      const clampedEndMin = Math.max(clampedStartMin + 2, Math.min(720, rawEndMin));
+      const clampedEndMin = Math.max(clampedStartMin + 4, Math.min(720, rawEndMin));
+      const isOvertime = clampedEndMin > 480 || upperAction.includes('MESAİ') || upperAction.includes('MESAI');
 
       const matchedArch = log.faultId ? archivedByFaultId.get(log.faultId) : undefined;
       const archRow = matchedArch?.row ?? [];
-      const workDone = isClosed && archRow[14] && archRow[14] !== '-' ? archRow[14].trim() : helperNote;
+      const workDone =
+        isClosed && archRow[14] && archRow[14] !== '-' ? archRow[14].trim() : helperNote;
       const desc = isClosed && archRow[6] && archRow[6] !== '-' ? archRow[6].trim() : '';
 
       const jobType = isBreak ? 'MOLA' : (log.jobType || 'GENEL ARIZA').trim();
-      const breakLabel = upperAction.includes('YEMEK') ? 'Yemek Molası' : 'Çay Molası';
-      const actionMeta = classifyAction(upperAction, isClosed, isHelper, isBreak);
+      const breakLabel = upperAction.includes('YEMEK') ? 'YEMEK' : 'ÇAY';
+      const actionMeta = classifyAction(upperAction, isClosed, isHelper, isBreak, isOvertime);
 
       list.push({
         id: `seg-${log.id}`,
@@ -225,15 +241,17 @@ export function ShiftMovementView({
         actionColor: actionMeta.color,
         color: getJobTypeColor(jobType, isBreak),
         isBreak,
+        isOvertime,
         workMinutes: isBreak ? 0 : Math.max(0, Math.round(log.minutes || 0)),
         timeRangeText: `${formatTrTime(new Date(startMs))}–${formatTrTime(new Date(endMs))}`,
         shortEndText: formatTrTime(new Date(endMs)),
-        note: isBreak ? (log.machine || 'Mola') : (workDone || desc || (isHelper ? 'Yardımcı destek' : upperAction)),
+        note: isBreak
+          ? (log.machine || 'Mola')
+          : workDone || desc || (isHelper ? 'Yardımcı destek' : upperAction),
         shiftLabel: shiftDef.label,
       });
     }
 
-    // Live active fault segment extending up to now (only on today's matching shift or continuous overtime)
     if (
       dayScope === 'today' &&
       activeFault &&
@@ -250,20 +268,21 @@ export function ShiftMovementView({
           if (rawEnd > 0 && rawStart < 720) {
             const myBreak = getOperatorBreakInfo(activeFault, currentOperator.name);
             const isBreakNow = Boolean(myBreak) || isFaultBreakPaused(activeFault);
-            const liveColor = isBreakNow ? '#FFFF00' : getJobTypeColor(activeFault.jobType, false);
+            const isOtNow = rawEnd > 480;
             list.push({
               id: `live-${activeFault.id}`,
               startMin: Math.max(0, rawStart),
-              endMin: Math.max(Math.max(0, rawStart) + 6, Math.min(720, rawEnd)),
+              endMin: Math.max(Math.max(0, rawStart) + 8, Math.min(720, rawEnd)),
               label: isBreakNow
-                ? `${myBreak?.reason || 'Mola'} · ${activeFault.machine}`
+                ? (myBreak?.reason?.toLocaleUpperCase('tr-TR').includes('YEMEK') ? 'YEMEK' : 'ÇAY')
                 : activeFault.machine,
               jobTypeTag: isBreakNow ? 'MOLA' : getShortJobTag(activeFault.jobType),
-              actionLabel: isBreakNow ? 'MOLA' : 'DEVAM',
-              actionColor: isBreakNow ? '#FFFF00' : '#46D678',
-              color: liveColor,
+              actionLabel: isBreakNow ? 'MOLA' : isOtNow ? 'MESAİ' : 'DEVAM',
+              actionColor: isBreakNow ? '#FFFF00' : isOtNow ? '#F59E0B' : '#46D678',
+              color: isBreakNow ? '#FFFF00' : getJobTypeColor(activeFault.jobType, false),
               isBreak: isBreakNow,
               isLive: true,
+              isOvertime: isOtNow,
               workMinutes: Math.max(0, Math.round((nowTick - startMs) / 60000)),
               timeRangeText: `${formatTrTime(refStart)}–Şimdi`,
               shortEndText: formatTrTime(new Date(nowTick)),
@@ -296,32 +315,16 @@ export function ShiftMovementView({
     return Math.min(720, Math.ceil(segMax / 60) * 60);
   }, [segments]);
 
-  const gapConnectors = useMemo(() => {
-    const list: { id: string; startMin: number; endMin: number; mins: number }[] = [];
-    for (let i = 1; i < segments.length; i++) {
-      const prev = segments[i - 1];
-      const cur = segments[i];
-      const gap = Math.round(cur.startMin - prev.endMin);
-      if (gap >= 2) {
-        list.push({
-          id: `gap-${prev.id}-${cur.id}`,
-          startMin: prev.endMin,
-          endMin: cur.startMin,
-          mins: gap,
-        });
-      }
-    }
-    return list;
-  }, [segments]);
+  const jobSegments = useMemo(() => segments.filter((s) => !s.isBreak), [segments]);
+  const breakSegments = useMemo(() => segments.filter((s) => s.isBreak), [segments]);
 
   const selectedSeg = useMemo(
     () => (selectedSegId ? segments.find((s) => s.id === selectedSegId) ?? null : null),
     [selectedSegId, segments],
   );
 
-  const canvasHeight = maxEndMin > 480 ? Math.round((maxEndMin / 480) * 440) : 440;
-  const topCss = (min: number) => `calc(10px + (100% - 20px) * ${min / maxEndMin})`;
-  const heightCss = (mins: number) => `calc((100% - 20px) * ${mins / maxEndMin})`;
+  const topCss = (min: number) => `calc(8px + (100% - 16px) * ${min / maxEndMin})`;
+  const heightCss = (mins: number) => `calc((100% - 16px) * ${mins / maxEndMin})`;
 
   const myBreakInfo = activeFault ? getOperatorBreakInfo(activeFault, currentOperator.name) : null;
   const isMePaused = Boolean(myBreakInfo);
@@ -331,26 +334,22 @@ export function ShiftMovementView({
   const ticks: number[] = [];
   for (let m = 0; m <= maxEndMin; m += 30) ticks.push(m);
 
-  const totalGapMins = gapConnectors.reduce((s, g) => s + g.mins, 0);
-
   return (
-    <div className="mx-auto w-full max-w-lg space-y-3 font-mono">
-      {/* Compact Header: Operator Name + Day Toggle + Shift Toggle */}
-      <div className="rounded-2xl border border-[#17363C] bg-[#071417] p-3 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Clock className="h-4 w-4 shrink-0 text-[#46D678]" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="truncate text-sm font-extrabold text-[#D7E8A5]">
-                {currentOperator.name}
-              </div>
-              <div className="text-[10.5px] text-[#7EA5A2]">
-                Vardiya Hareket · {shiftDef.label}
-              </div>
-            </div>
-          </div>
+    <div className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#071417] font-mono pt-safe pb-safe">
+      {/* Compact Fullscreen Top Bar: Home Icon ONLY on left, Day/Shift in middle, Op Name on right */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#17363C] bg-[#061114] px-2.5 py-2">
+        <button
+          type="button"
+          onClick={onGoHome}
+          aria-label="Ana Sayfa (Arızalar)"
+          title="Ana Sayfa (Arızalar)"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#17363C] bg-[#071417] text-[#D7E8A5] transition-colors hover:border-[#22D3EE]/50 hover:bg-[#0D2B31]"
+        >
+          <Home className="h-5 w-5" aria-hidden="true" />
+        </button>
 
-          <div className="grid shrink-0 grid-cols-2 gap-1 rounded-xl border border-[#17363C] bg-[#061114] p-0.5 text-[11px]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex rounded-lg border border-[#17363C] bg-[#071417] p-0.5 text-[10px]">
             {(
               [
                 { id: 'today', label: 'Bugün' },
@@ -364,7 +363,7 @@ export function ShiftMovementView({
                   setDayScope(d.id);
                   setSelectedSegId(null);
                 }}
-                className={`min-h-[30px] rounded-lg px-2.5 font-bold transition-colors ${
+                className={`rounded-md px-2 py-1 font-bold transition-colors ${
                   dayScope === d.id
                     ? 'bg-[#0D2B31] text-[#D7E8A5]'
                     : 'text-[#7EA5A2] hover:text-[#D7E8A5]'
@@ -374,12 +373,9 @@ export function ShiftMovementView({
               </button>
             ))}
           </div>
-        </div>
 
-        <div className="grid grid-cols-3 gap-1 text-[11px]">
-          {([1, 2, 3] as ShiftId[]).map((sid) => {
-            const on = shiftId === sid;
-            return (
+          <div className="flex rounded-lg border border-[#17363C] bg-[#071417] p-0.5 text-[10px]">
+            {([1, 2, 3] as ShiftId[]).map((sid) => (
               <button
                 key={sid}
                 type="button"
@@ -387,58 +383,54 @@ export function ShiftMovementView({
                   setShiftId(sid);
                   setSelectedSegId(null);
                 }}
-                className={`min-h-[32px] rounded-lg border font-bold transition-colors ${
-                  on
-                    ? 'border-[#46D678]/55 bg-[#0B2A1E] text-[#46D678]'
-                    : 'border-[#17363C] bg-[#061114] text-[#7EA5A2] hover:text-[#D7E8A5]'
+                className={`min-w-[24px] rounded-md px-1.5 py-1 font-bold transition-colors ${
+                  shiftId === sid
+                    ? 'bg-[#0B2A1E] text-[#46D678]'
+                    : 'text-[#7EA5A2] hover:text-[#D7E8A5]'
                 }`}
               >
                 {SHIFT_DEFS[sid].short}
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
+
+        <span className="truncate text-[11px] sm:text-xs font-bold text-[#D7E8A5] text-right">
+          {formatShortOperatorName(currentOperator.name)}
+        </span>
       </div>
 
-      {/* Compact Pinned Active Job Bar (replaces Aktif İş tab friction seamlessly) */}
+      {/* Slim Pinned Active Job Strip (only when active) */}
       {activeFault && (
         <div
-          className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 ${
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 ${
             isMePaused
-              ? 'border-amber-400/50 bg-[#1F1707]'
-              : 'border-[#46D678]/45 bg-[#092119]'
+              ? 'border-amber-400/40 bg-[#1F1707]'
+              : 'border-[#46D678]/35 bg-[#092119]'
           }`}
         >
-          <div className="min-w-0">
-            <div
-              className={`flex items-center gap-1.5 text-[10.5px] font-extrabold ${
-                isMePaused ? 'text-amber-300' : 'text-[#46D678]'
+          <div className="min-w-0 flex items-center gap-2 text-[11px]">
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full animate-pulse ${
+                isMePaused ? 'bg-amber-300' : 'bg-[#46D678]'
               }`}
-            >
-              <span
-                className={`h-2 w-2 rounded-full animate-pulse ${
-                  isMePaused ? 'bg-amber-300' : 'bg-[#46D678]'
-                }`}
-              />
-              <span>
-                {isMePaused
-                  ? `MOLADASINIZ · ${myBreakInfo?.reason || 'Mola'}`
-                  : `AKTİF İŞİM · ${isMyPrimary ? 'ANA' : 'YRD'}`}
-              </span>
-            </div>
-            <div
-              className="truncate text-sm font-bold"
+            />
+            <span
+              className="truncate font-bold"
               style={{ color: getJobTypeColor(activeFault.jobType, false) }}
             >
               {activeFault.machine}
-            </div>
+            </span>
+            <span className="shrink-0 text-[10px] font-bold text-[#7EA5A2]">
+              ({isMePaused ? 'MOLA' : isMyPrimary ? 'ANA' : 'YRD'})
+            </span>
           </div>
           <button
             type="button"
             onClick={() =>
               isMePaused ? onRequestBreakResume(activeFault) : onOpenActiveFault(activeFault)
             }
-            className={`shrink-0 rounded-xl px-3 py-2 text-xs font-black transition-opacity active:opacity-80 ${
+            className={`shrink-0 rounded-lg px-2.5 py-1 text-[10.5px] font-black ${
               isMePaused ? 'bg-amber-400 text-[#070A0D]' : 'bg-[#46D678] text-[#061A14]'
             }`}
           >
@@ -447,207 +439,216 @@ export function ShiftMovementView({
         </div>
       )}
 
-      {/* Vertical 08-16 Ruler (no :00 on full hours, :30 on half hours) */}
-      <div className="rounded-2xl border border-[#17363C] bg-[#071417] p-3">
-        <div className="mb-2 flex items-center justify-between text-[10.5px] text-[#7EA5A2]">
-          <span>{segments.length} hareket</span>
-          <div className="flex items-center gap-2.5">
-            {totalGapMins > 0 && (
-              <span className="font-bold text-[#7BA4FF]">Ara: {totalGapMins}dk</span>
-            )}
-            <span className="inline-flex items-center gap-1">
-              <span className="inline-block h-2 w-2 rounded-full bg-[#FFFF00]" />
-              Mola
-            </span>
-          </div>
-        </div>
-
-        <div className="relative w-full" style={{ height: `${canvasHeight}px` }}>
-          {/* Base vertical ruler spine */}
-          <div className="absolute left-[48px] top-[10px] bottom-[10px] w-[1.5px] bg-[#2B5860]" />
-
-          {/* Planned tea/meal break yellow guide lines (2. Vardiya: 10:00, 12:00, 14:00) */}
-          {(PLANNED_BREAK_GUIDES[shiftId] ?? []).map((pb) => {
-            const overlapsRealBreak = segments.some(
-              (s) => s.isBreak && s.startMin < pb.endMin && s.endMin > pb.startMin,
-            );
-            return (
-              <div
-                key={`pb-${pb.startMin}`}
-                className="pointer-events-none absolute left-0 right-0 flex items-center"
-                style={{
-                  top: topCss(pb.startMin),
-                  height: heightCss(pb.endMin - pb.startMin),
-                  minHeight: '14px',
-                }}
-              >
-                <div
-                  className="absolute left-[46px] top-0 bottom-0 w-[4px] rounded-full"
-                  style={{
-                    background: '#FFFF00',
-                    opacity: overlapsRealBreak ? 0.15 : 0.42,
-                  }}
-                />
-                {!overlapsRealBreak && (
-                  <div className="ml-[64px] text-[10px] font-semibold text-[#FFFF00]/65">
-                    {pb.label}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {/* Overtime zone shading when shift extends past 8h */}
+      {/* Fullscreen Center-Spine Vertical Timeline */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+        <div
+          className="relative mx-auto w-full max-w-lg"
+          style={{
+            height: totalHoursCount > 8 ? `${Math.round((totalHoursCount / 8) * 100)}%` : '100%',
+            minHeight: totalHoursCount > 8 ? '620px' : '500px',
+          }}
+        >
+          {/* Overtime zone shading below shift end */}
           {totalHoursCount > 8 && (
             <div
-              className="pointer-events-none absolute left-[48px] right-0 bottom-[10px] border-t border-dashed border-[#F59E0B]/70"
+              className="pointer-events-none absolute left-0 right-0 bottom-1 z-0 border-t border-dashed border-[#F59E0B]/70"
               style={{ top: topCss(480), background: 'rgba(245,158,11,0.05)' }}
             >
-              <span className="absolute right-1.5 top-1 text-[9px] font-extrabold text-[#F59E0B]/85">
+              <span className="absolute left-1.5 top-0.5 text-[9px] font-extrabold tracking-wider text-[#F59E0B]">
                 MESAİ
               </span>
             </div>
           )}
 
-          {/* Hour & half-hour ticks (no :00 on full hours) */}
-          {ticks.map((m) => {
-            const absHour = (shiftDef.startHour + Math.floor(m / 60)) % 24;
-            const isHalf = m % 60 === 30;
-            const label = isHalf
-              ? `${String(absHour).padStart(2, '0')}:30`
-              : String(absHour).padStart(2, '0');
-            const isBoundary = m === 480 && totalHoursCount > 8;
+          {/* Layer 1 (muted background z-10): Planned tea & meal break bars on 2. Vardiya */}
+          {(PLANNED_BREAK_GUIDES[shiftId] ?? []).map((pb) => {
+            const overlapsRealBreak = breakSegments.some(
+              (s) => s.startMin < pb.endMin && s.endMin > pb.startMin,
+            );
+            if (overlapsRealBreak) return null;
             return (
               <div
-                key={`t-${m}`}
-                className="pointer-events-none absolute left-0 flex items-center -translate-y-1/2"
-                style={{ top: topCss(m) }}
+                key={`pb-${pb.startMin}`}
+                className="pointer-events-none absolute left-0 right-0 z-10"
+                style={{
+                  top: topCss(pb.startMin),
+                  height: heightCss(pb.endMin - pb.startMin),
+                  minHeight: '10px',
+                }}
               >
-                <span
-                  className={`w-[40px] text-right tabular-nums leading-none ${
-                    isBoundary
-                      ? 'text-[11px] font-extrabold text-[#F59E0B]'
-                      : isHalf
-                        ? 'text-[9.5px] font-medium text-[#527A78]'
-                        : 'text-[11px] font-bold text-[#D7E8A5]'
-                  }`}
-                >
-                  {label}
-                </span>
-                <span
-                  className={`ml-[8px] ${
-                    isBoundary
-                      ? 'h-[2px] w-[14px] bg-[#F59E0B]'
-                      : isHalf
-                        ? 'h-[1px] w-[6px] bg-[#2B5860]'
-                        : 'h-[1.5px] w-[12px] bg-[#7EA5A2]'
-                  }`}
-                />
-              </div>
-            );
-          })}
-
-          {/* #0000FF vertical gap lines & durations between consecutive movements */}
-          {gapConnectors.map((g) => {
-            const mid = (g.startMin + g.endMin) / 2;
-            const gapPx = ((g.endMin - g.startMin) / maxEndMin) * (canvasHeight - 20);
-            return (
-              <div key={g.id} className="pointer-events-none">
                 <div
-                  className="absolute left-[48px] w-[2px] -translate-x-[0.25px]"
-                  style={{
-                    top: topCss(g.startMin),
-                    height: heightCss(g.endMin - g.startMin),
-                    background: '#0000FF',
-                  }}
+                  className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[10px] rounded-full opacity-40"
+                  style={{ background: '#FFFF00' }}
                 />
-                {gapPx >= 14 && (
-                  <span
-                    className="absolute left-[64px] -translate-y-1/2 text-[10px] font-extrabold text-[#7BA4FF] tabular-nums"
-                    style={{ top: topCss(mid) }}
-                  >
-                    {g.mins >= 60
-                      ? `${Math.floor(g.mins / 60)}s${g.mins % 60 > 0 ? `${g.mins % 60}d` : ''}`
-                      : `${g.mins}dk`}
-                  </span>
-                )}
+                <div className="absolute right-[calc(50%+22px)] top-1/2 -translate-y-1/2 text-[9.5px] font-extrabold text-[#FFFF00]/90 leading-none">
+                  {pb.label}
+                </div>
               </div>
             );
           })}
 
-          {/* Job & yellow break vertical lines directly on the ruler */}
-          {segments.map((seg) => {
+          {/* Layer 1 (background z-10): Real QR break segments */}
+          {breakSegments.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onClick={() => setSelectedSegId((prev) => (prev === b.id ? null : b.id))}
+              className="absolute left-0 right-0 z-10"
+              style={{
+                top: topCss(b.startMin),
+                height: heightCss(b.endMin - b.startMin),
+                minHeight: '10px',
+              }}
+            >
+              <div
+                className={`absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[10px] rounded-full opacity-65 ${
+                  b.isLive ? 'animate-pulse' : ''
+                }`}
+                style={{ background: '#FFFF00' }}
+              />
+              <div className="absolute right-[calc(50%+22px)] top-1/2 -translate-y-1/2 text-[9.5px] font-extrabold text-[#FFFF00] leading-none">
+                {b.label}
+              </div>
+            </button>
+          ))}
+
+          {/* Layer 1 (muted background z-10): Alternating RIGHT / LEFT job bars flush behind center spine */}
+          {jobSegments.map((seg, idx) => {
+            const isRight = idx % 2 === 0;
             const isSelected = selectedSegId === seg.id;
-            const segPx = ((seg.endMin - seg.startMin) / maxEndMin) * (canvasHeight - 20);
             return (
               <button
                 key={seg.id}
                 type="button"
                 onClick={() => setSelectedSegId((prev) => (prev === seg.id ? null : seg.id))}
-                className="group absolute left-0 right-0 flex items-center text-left"
+                className="absolute left-0 right-0 z-10 flex items-center text-left"
                 style={{
                   top: topCss(seg.startMin),
                   height: heightCss(seg.endMin - seg.startMin),
-                  minHeight: '16px',
+                  minHeight: '26px',
                 }}
               >
-                <div
-                  className={`absolute left-[46px] top-0 bottom-0 w-[5px] rounded-full transition-transform ${
-                    seg.isLive ? 'animate-pulse' : ''
-                  } ${isSelected ? 'scale-x-125' : ''}`}
-                  style={{
-                    background: seg.color,
-                    boxShadow: `0 0 ${isSelected ? '12px' : '7px'} ${seg.color}66`,
-                  }}
-                />
-                <div
-                  className={`ml-[64px] min-w-0 flex-1 flex items-center justify-between gap-2 rounded-lg px-1.5 py-0.5 leading-tight transition-colors ${
-                    isSelected ? 'bg-[#0D2B31]' : 'group-hover:bg-[#0B1E23]/70'
-                  }`}
-                >
-                  <div className="min-w-0">
+                {isRight ? (
+                  <>
                     <div
-                      className="truncate text-[11px] font-bold"
-                      style={{ color: seg.color }}
+                      className={`absolute left-[calc(50%+1px)] top-0 bottom-0 w-[6px] rounded-r-full ${
+                        seg.isLive ? 'animate-pulse' : ''
+                      } ${isSelected ? 'opacity-90' : 'opacity-45'}`}
+                      style={{ background: seg.color }}
+                    />
+                    <div
+                      className={`absolute left-[calc(50%+14px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
+                        isSelected ? 'bg-[#0D2B31]/90' : ''
+                      }`}
                     >
-                      {seg.label}
-                    </div>
-                    {segPx >= 26 && (
-                      <div className="truncate text-[9.5px] text-[#7EA5A2]">
-                        {seg.isBreak
-                          ? isAdmin
-                            ? seg.timeRangeText
-                            : 'Mola'
-                          : isAdmin
-                            ? `${seg.jobTypeTag} · ${seg.timeRangeText} · ${formatTrDuration(seg.workMinutes)}`
-                            : seg.jobTypeTag}
+                      <div
+                        className="truncate text-[10.5px] sm:text-xs font-bold"
+                        style={{ color: seg.color }}
+                      >
+                        {seg.label}
                       </div>
-                    )}
-                  </div>
-                  {!seg.isBreak && (
-                    <span
-                      className="shrink-0 text-[9.5px] font-extrabold"
-                      style={{ color: seg.actionColor }}
+                      <div className="flex items-center justify-between gap-1 text-[8.5px] sm:text-[9.5px]">
+                        <span className="truncate text-[#7EA5A2]">
+                          {isAdmin
+                            ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
+                            : seg.jobTypeTag}
+                        </span>
+                        <span
+                          className="shrink-0 font-extrabold"
+                          style={{ color: seg.actionColor }}
+                        >
+                          {seg.actionLabel}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      className={`absolute right-[calc(50%+1px)] top-0 bottom-0 w-[6px] rounded-l-full ${
+                        seg.isLive ? 'animate-pulse' : ''
+                      } ${isSelected ? 'opacity-90' : 'opacity-45'}`}
+                      style={{ background: seg.color }}
+                    />
+                    <div
+                      className={`absolute left-0 right-[calc(50%+14px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
+                        isSelected ? 'bg-[#0D2B31]/90' : ''
+                      }`}
                     >
-                      {seg.actionLabel}
-                    </span>
-                  )}
-                </div>
+                      <div
+                        className="truncate text-[10.5px] sm:text-xs font-bold"
+                        style={{ color: seg.color }}
+                      >
+                        {seg.label}
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5 text-[8.5px] sm:text-[9.5px]">
+                        <span
+                          className="shrink-0 font-extrabold"
+                          style={{ color: seg.actionColor }}
+                        >
+                          {seg.actionLabel}
+                        </span>
+                        <span className="truncate text-[#7EA5A2]">
+                          {isAdmin
+                            ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
+                            : seg.jobTypeTag}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                )}
               </button>
             );
           })}
 
+          {/* Layer TOP (foreground z-30/z-40): Center hour spine + crisp hour labels */}
+          <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-2 bottom-2 z-30 w-[1.5px] bg-[#5EA8A4]/80" />
+
+          {ticks.map((m) => {
+            const absHour = (shiftDef.startHour + Math.floor(m / 60)) % 24;
+            const isHalf = m % 60 === 30;
+            const isOt = m > 480;
+            const isBoundary = totalHoursCount > 8 && m === 480;
+            const label = isHalf
+              ? `${String(absHour).padStart(2, '0')}:30`
+              : String(absHour).padStart(2, '0');
+            return (
+              <div
+                key={`t-${m}`}
+                className="pointer-events-none absolute left-1/2 -translate-x-1/2 -translate-y-1/2 z-40 flex items-center justify-center"
+                style={{ top: topCss(m) }}
+              >
+                <span
+                  className={`px-0.5 tabular-nums leading-none ${
+                    isBoundary
+                      ? 'text-[11px] font-extrabold text-[#F59E0B]'
+                      : isOt
+                        ? isHalf
+                          ? 'text-[8.5px] text-[#F59E0B]/80'
+                          : 'text-[10.5px] font-bold text-[#F59E0B]'
+                        : isHalf
+                          ? 'text-[8.5px] text-[#9AC2BF]'
+                          : 'text-[11px] font-extrabold text-[#D7E8A5]'
+                  }`}
+                  style={{ textShadow: HOUR_TEXT_SHADOW }}
+                >
+                  {label}
+                </span>
+              </div>
+            );
+          })}
+
           {segments.length === 0 && (
-            <div className="absolute left-[64px] right-2 top-1/2 -translate-y-1/2 rounded-xl border border-dashed border-[#17363C] px-3 py-4 text-center text-[11px] text-[#7EA5A2]">
-              Bu vardiyada kayıtlı hareketiniz bulunmuyor.
+            <div className="pointer-events-none absolute inset-x-6 top-[22%] z-20 rounded-xl border border-dashed border-[#17363C] bg-[#071417]/80 px-3 py-3 text-center text-[11px] text-[#7EA5A2]">
+              Bu vardiyada kayıtlı hareketiniz yok.
             </div>
           )}
         </div>
       </div>
 
-      {/* Selected Segment Detail Drawer */}
+      {/* Selected Segment Bottom Detail Bar */}
       {selectedSeg && (
-        <div className="rounded-2xl border border-[#22D3EE]/35 bg-[#0A1B1F] p-3 space-y-1.5 text-xs">
+        <div className="shrink-0 border-t border-[#22D3EE]/35 bg-[#0A1B1F] px-3 py-2.5 space-y-1 text-xs">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="truncate text-sm font-bold" style={{ color: selectedSeg.color }}>
@@ -678,13 +679,10 @@ export function ShiftMovementView({
             </button>
           </div>
           {selectedSeg.note && (
-            <div className="rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-2 text-[11px] text-[#D7E8A5]/90">
+            <div className="rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-1.5 text-[11px] text-[#D7E8A5]/90">
               {selectedSeg.note}
             </div>
           )}
-          <div className="text-[10px] text-[#7EA5A2]">
-            {formatShortOperatorName(currentOperator.name)}
-          </div>
         </div>
       )}
     </div>
