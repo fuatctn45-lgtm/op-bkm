@@ -668,6 +668,20 @@ export function LiveFaultBoard({
   };
 
   const currentMeta = sectionMeta[filterMode];
+  const activeNowFaults = useMemo(
+    () =>
+      visibleFaults
+        .filter((f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı')
+        .sort((a, b) => {
+          const aPaused = isFaultBreakPaused(a) ? 1 : 0;
+          const bPaused = isFaultBreakPaused(b) ? 1 : 0;
+          if (aPaused !== bPaused) return aPaused - bPaused;
+          const aStart = (a.activeStartedAt ?? a.startedAt ?? a.createdAt)?.getTime() ?? 0;
+          const bStart = (b.activeStartedAt ?? b.startedAt ?? b.createdAt)?.getTime() ?? 0;
+          return bStart - aStart;
+        }),
+    [visibleFaults],
+  );
   const activeCountTotal = activeList.filter(
     (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
   ).length;
@@ -759,6 +773,78 @@ export function LiveFaultBoard({
         >
           {/* Pinned Active Job (balanced Kapat · Makine Değiş · Mesaj) */}
           {renderPinnedActiveJob()}
+
+          {/* Compact active-operations strip right above Bugün Gelen Arızalar */}
+          {filterMode === 'today' && activeNowFaults.length > 0 && (
+            <section
+              className="overflow-hidden rounded-xl border"
+              style={{
+                background: 'rgba(7,20,23,0.9)',
+                borderColor: 'rgba(70,214,120,0.32)',
+              }}
+            >
+              <div
+                className="flex items-center justify-between gap-2 border-b px-2.5 py-1 text-[10px] font-bold tracking-wider"
+                style={{
+                  borderColor: 'rgba(70,214,120,0.2)',
+                  background: 'rgba(70,214,120,0.08)',
+                  color: '#46D678',
+                }}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#46D678] animate-pulse" aria-hidden="true" />
+                  <span>MÜDAHALEDE OLANLAR</span>
+                </div>
+                <span className="tabular-nums">{activeNowFaults.length}</span>
+              </div>
+              <div className="divide-y divide-[#17363C]/70">
+                {activeNowFaults.map((f) => {
+                  const paused = isFaultBreakPaused(f);
+                  const accent = getGroupAccentHex(f.jobType);
+                  const primaryShort = formatShortOperatorName(f.assignedTo) || 'Op';
+                  const helpersShort = f.helpers.map(formatShortOperatorName).join(', ');
+                  const refTime = f.activeStartedAt ?? f.startedAt ?? f.createdAt;
+                  return (
+                    <button
+                      key={`live-strip-${f.id}`}
+                      type="button"
+                      onClick={() => setSelectedFaultId(f.id)}
+                      className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-[#0B1E23]"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            paused ? 'bg-amber-400' : 'bg-[#46D678] animate-pulse'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="truncate font-bold"
+                          style={{ color: accent }}
+                        >
+                          {f.machine}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 text-[10.5px] tabular-nums">
+                        <span
+                          className="font-bold"
+                          style={{ color: paused ? '#FBBF24' : '#46D678' }}
+                        >
+                          {primaryShort}
+                        </span>
+                        {helpersShort && (
+                          <span className="font-bold text-[#FFFF00]">+{helpersShort}</span>
+                        )}
+                        <span className="text-[10px] text-[#7EA5A2]">
+                          {paused ? 'MOLA' : formatHm(refTime)}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Minimal Header — NO discipline filter buttons, NO right-side ticking durations */}
           <div className="flex items-center justify-between gap-2 text-xs font-bold">
