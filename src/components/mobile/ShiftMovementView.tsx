@@ -469,7 +469,7 @@ export function ShiftMovementView({
             return (
               <div
                 key={`pb-${pb.startMin}`}
-                className="pointer-events-none absolute left-0 right-0 z-10"
+                className="pointer-events-none absolute left-0 right-0 z-[8]"
                 style={{
                   top: topCss(pb.startMin),
                   height: heightCss(pb.endMin - pb.startMin),
@@ -477,10 +477,10 @@ export function ShiftMovementView({
                 }}
               >
                 <div
-                  className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[10px] rounded-full opacity-40"
+                  className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[12px] rounded-full opacity-45"
                   style={{ background: '#FFFF00' }}
                 />
-                <div className="absolute right-[calc(50%+22px)] top-1/2 -translate-y-1/2 text-[9.5px] font-extrabold text-[#FFFF00]/90 leading-none">
+                <div className="absolute right-[calc(50%+24px)] top-1/2 -translate-y-1/2 text-[10px] font-extrabold text-[#FFFF00]/90 leading-none">
                   {pb.label}
                 </div>
               </div>
@@ -493,7 +493,7 @@ export function ShiftMovementView({
               key={b.id}
               type="button"
               onClick={() => setSelectedSegId((prev) => (prev === b.id ? null : b.id))}
-              className="absolute left-0 right-0 z-10"
+              className="absolute left-0 right-0 z-[8]"
               style={{
                 top: topCss(b.startMin),
                 height: heightCss(b.endMin - b.startMin),
@@ -501,18 +501,18 @@ export function ShiftMovementView({
               }}
             >
               <div
-                className={`absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[10px] rounded-full opacity-65 ${
+                className={`absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[12px] rounded-full opacity-65 ${
                   b.isLive ? 'animate-pulse' : ''
                 }`}
                 style={{ background: '#FFFF00' }}
               />
-              <div className="absolute right-[calc(50%+22px)] top-1/2 -translate-y-1/2 text-[9.5px] font-extrabold text-[#FFFF00] leading-none">
+              <div className="absolute right-[calc(50%+24px)] top-1/2 -translate-y-1/2 text-[10px] font-extrabold text-[#FFFF00] leading-none">
                 {b.label}
               </div>
             </button>
           ))}
 
-          {/* Layer 1 (muted background z-10): Alternating RIGHT / LEFT job bars flush behind center spine */}
+          {/* Layer bottom (z-[5]): Alternating RIGHT / LEFT job text with centered #FF0000 blocks behind hour spine */}
           {jobSegments.map((seg, idx) => {
             const isRight = idx % 2 === 0;
             const isSelected = selectedSegId === seg.id;
@@ -521,81 +521,73 @@ export function ShiftMovementView({
                 key={seg.id}
                 type="button"
                 onClick={() => setSelectedSegId((prev) => (prev === seg.id ? null : seg.id))}
-                className="absolute left-0 right-0 z-10 flex items-center text-left"
+                className="absolute left-0 right-0 z-[5] flex items-center text-left"
                 style={{
                   top: topCss(seg.startMin),
                   height: heightCss(seg.endMin - seg.startMin),
-                  minHeight: '26px',
+                  minHeight: '28px',
                 }}
               >
+                {/* Centered #FF0000 block directly underneath the center hour spine & labels */}
+                <div
+                  className={`pointer-events-none absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-[18px] rounded-[2px] ${
+                    seg.isLive ? 'animate-pulse' : ''
+                  } ${isSelected ? 'opacity-95' : 'opacity-70'}`}
+                  style={{ background: '#FF0000' }}
+                />
+
                 {isRight ? (
-                  <>
+                  <div
+                    className={`absolute left-[calc(50%+18px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
+                      isSelected ? 'bg-[#0D2B31]/90' : ''
+                    }`}
+                  >
                     <div
-                      className={`absolute left-[calc(50%+1px)] top-0 bottom-0 w-[10px] rounded-[2px] ${
-                        seg.isLive ? 'animate-pulse' : ''
-                      } ${isSelected ? 'opacity-95' : 'opacity-70'}`}
-                      style={{ background: '#FF0000' }}
-                    />
-                    <div
-                      className={`absolute left-[calc(50%+17px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
-                        isSelected ? 'bg-[#0D2B31]/90' : ''
-                      }`}
+                      className="truncate text-[12.5px] sm:text-[14px] font-bold"
+                      style={{ color: seg.color }}
                     >
-                      <div
-                        className="truncate text-[10.5px] sm:text-xs font-bold"
-                        style={{ color: seg.color }}
-                      >
-                        {seg.label}
-                      </div>
-                      <div className="flex items-center justify-between gap-1 text-[8.5px] sm:text-[9.5px]">
-                        <span className="truncate text-[#7EA5A2]">
-                          {isAdmin
-                            ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
-                            : seg.jobTypeTag}
-                        </span>
-                        <span
-                          className="shrink-0 font-extrabold"
-                          style={{ color: seg.actionColor }}
-                        >
-                          {seg.actionLabel}
-                        </span>
-                      </div>
+                      {seg.label}
                     </div>
-                  </>
+                    <div className="flex items-center justify-between gap-1 text-[9.5px] sm:text-[10.5px]">
+                      <span className="truncate text-[#7EA5A2]">
+                        {isAdmin
+                          ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
+                          : seg.jobTypeTag}
+                      </span>
+                      <span
+                        className="shrink-0 font-extrabold"
+                        style={{ color: seg.actionColor }}
+                      >
+                        {seg.actionLabel}
+                      </span>
+                    </div>
+                  </div>
                 ) : (
-                  <>
+                  <div
+                    className={`absolute left-0 right-[calc(50%+18px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
+                      isSelected ? 'bg-[#0D2B31]/90' : ''
+                    }`}
+                  >
                     <div
-                      className={`absolute right-[calc(50%+1px)] top-0 bottom-0 w-[10px] rounded-[2px] ${
-                        seg.isLive ? 'animate-pulse' : ''
-                      } ${isSelected ? 'opacity-95' : 'opacity-70'}`}
-                      style={{ background: '#FF0000' }}
-                    />
-                    <div
-                      className={`absolute left-0 right-[calc(50%+17px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
-                        isSelected ? 'bg-[#0D2B31]/90' : ''
-                      }`}
+                      className="truncate text-[12.5px] sm:text-[14px] font-bold"
+                      style={{ color: seg.color }}
                     >
-                      <div
-                        className="truncate text-[10.5px] sm:text-xs font-bold"
-                        style={{ color: seg.color }}
-                      >
-                        {seg.label}
-                      </div>
-                      <div className="flex items-center justify-end gap-1.5 text-[8.5px] sm:text-[9.5px]">
-                        <span
-                          className="shrink-0 font-extrabold"
-                          style={{ color: seg.actionColor }}
-                        >
-                          {seg.actionLabel}
-                        </span>
-                        <span className="truncate text-[#7EA5A2]">
-                          {isAdmin
-                            ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
-                            : seg.jobTypeTag}
-                        </span>
-                      </div>
+                      {seg.label}
                     </div>
-                  </>
+                    <div className="flex items-center justify-end gap-1.5 text-[9.5px] sm:text-[10.5px]">
+                      <span
+                        className="shrink-0 font-extrabold"
+                        style={{ color: seg.actionColor }}
+                      >
+                        {seg.actionLabel}
+                      </span>
+                      <span className="truncate text-[#7EA5A2]">
+                        {isAdmin
+                          ? `${seg.jobTypeTag} · ${seg.timeRangeText}`
+                          : seg.jobTypeTag}
+                      </span>
+                    </div>
+                  </div>
                 )}
               </button>
             );
@@ -621,14 +613,14 @@ export function ShiftMovementView({
                 <span
                   className={`px-1 tabular-nums leading-none ${
                     isBoundary
-                      ? 'text-[14.5px] sm:text-[15.5px] font-extrabold text-[#F59E0B]'
+                      ? 'text-[17px] sm:text-[18px] font-extrabold text-[#F59E0B]'
                       : isOt
                         ? isHalf
-                          ? 'text-[10px] text-[#F59E0B]/80'
-                          : 'text-[13.5px] sm:text-[14.5px] font-bold text-[#F59E0B]'
+                          ? 'text-[11px] text-[#F59E0B]/80'
+                          : 'text-[15px] sm:text-[16px] font-bold text-[#F59E0B]'
                         : isHalf
-                          ? 'text-[10.5px] sm:text-[11px] font-semibold text-[#9AC2BF]'
-                          : 'text-[14px] sm:text-[15px] font-extrabold text-[#D7E8A5]'
+                          ? 'text-[11.5px] sm:text-[12px] font-semibold text-[#9AC2BF]'
+                          : 'text-[16px] sm:text-[17px] font-extrabold text-[#D7E8A5]'
                   }`}
                   style={{ textShadow: HOUR_TEXT_SHADOW }}
                 >
