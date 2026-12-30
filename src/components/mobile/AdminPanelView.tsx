@@ -782,11 +782,6 @@ export function AdminPanelView({
     return { idleCount, busyCount, assignedOnlyCount, maxOpenLoad, unassignedFaultCount };
   }, [teamWorkloadList, faults]);
 
-  const selectedWorkloadOperator = useMemo(() => {
-    if (!selectedWorkloadOpKey) return null;
-    return teamWorkloadList.find((w) => w.key === selectedWorkloadOpKey) ?? null;
-  }, [selectedWorkloadOpKey, teamWorkloadList]);
-
   const groupedAssignFaults = useMemo(() => {
     const map = new Map<string, FaultRecord[]>();
     for (const fault of faults) {
@@ -1188,155 +1183,176 @@ export function AdminPanelView({
                       const bucketItems = Array.from(bucketMap.values()).sort((a, b) => a.order - b.order);
 
                       return (
-                        <button
-                          key={w.operator.id}
-                          type="button"
-                          onClick={() =>
-                            setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
-                          }
-                          className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
-                            isSelected
-                              ? 'bg-[#0F272D]'
-                              : w.totalOpenCount >= 5
-                                ? 'bg-[#191114]/60 hover:bg-[#22161B]'
-                                : 'hover:bg-[#0B1E23]'
-                          }`}
-                        >
-                          <div className="flex min-w-0 shrink-0 items-center gap-1.5">
-                            <span
-                              className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate text-xs font-bold text-[#D7E8A5]">
-                              {formatShortOperatorName(w.operator.name)}
-                            </span>
-                            <span className="font-mono text-[9.5px] font-bold uppercase text-[#7EA5A2]">
-                              {shortDisciplineLabel(w.operator.discipline)}
-                            </span>
-                          </div>
-
-                          <div className="flex min-w-0 items-center justify-end gap-1">
-                            <div className="flex flex-wrap items-center justify-end gap-1">
-                              {bucketItems.length > 0 ? (
-                                bucketItems.map((b) => (
-                                  <span
-                                    key={`${w.operator.id}-${b.label}`}
-                                    className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums ${b.cls}`}
-                                  >
-                                    <span className="opacity-80">{b.label}</span>
-                                    <span>{b.count}</span>
-                                  </span>
-                                ))
-                              ) : (
-                                <span className="font-mono text-[10px] font-semibold text-emerald-300/90">
-                                  Boşta
-                                </span>
-                              )}
+                        <div key={w.operator.id}>
+                          <button
+                            type="button"
+                            aria-expanded={isSelected}
+                            onClick={() =>
+                              setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
+                            }
+                            className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                              isSelected
+                                ? 'bg-[#0F272D]'
+                                : w.totalOpenCount >= 5
+                                  ? 'bg-[#191114]/60 hover:bg-[#22161B]'
+                                  : 'hover:bg-[#0B1E23]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 shrink-0 items-center gap-2">
+                              <span
+                                className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-[14px] sm:text-[15px] font-bold text-[#D7E8A5]">
+                                {formatShortOperatorName(w.operator.name)}
+                              </span>
+                              <span className="font-mono text-[11px] font-bold uppercase text-[#7EA5A2]">
+                                {shortDisciplineLabel(w.operator.discipline)}
+                              </span>
                             </div>
-                            <span
-                              className={`min-w-[22px] shrink-0 rounded border px-1.5 py-0.5 text-center font-mono text-[11px] font-black leading-none tabular-nums ${totalBadgeClass}`}
-                            >
-                              {w.totalOpenCount}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
 
-                  {selectedWorkloadOperator && (
-                    <div className="rounded-lg border border-[#22D3EE]/35 bg-[#0A1115] p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <span className="font-bold text-white">
-                            {formatShortOperatorName(selectedWorkloadOperator.operator.name)}
-                          </span>
-                          <span className="text-zinc-400">
-                            ({selectedWorkloadOperator.operator.discipline})
-                          </span>
-                          <span className="font-mono text-[10px] text-cyan-300 tabular-nums">
-                            · {selectedWorkloadOperator.totalOpenCount} açık iş
-                          </span>
-                          {selectedWorkloadOperator.todayMinutes > 0 && (
-                            <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
-                              · Bugün {formatTrDuration(selectedWorkloadOperator.todayMinutes)}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedWorkloadOpKey(null)}
-                          aria-label="Detayı kapat"
-                          className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white"
-                        >
-                          <X className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-
-                      {selectedWorkloadOperator.totalOpenCount === 0 ? (
-                        <p className="text-[11px] text-emerald-300/90">
-                          Şu an üzerinde aktif müdahale veya bekleyen görev bulunmuyor.
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {selectedWorkloadOperator.activeFaults.map(({ fault, role }) => {
-                            const isPaused = fault.status === 'Duraklatıldı';
-                            return (
-                              <div
-                                key={`wl-act-${fault.id}`}
-                                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
-                                  isPaused
-                                    ? 'border-amber-400/35 bg-amber-950/35'
-                                    : 'border-cyan-500/25 bg-cyan-950/30'
-                                }`}
-                              >
-                                <div className="min-w-0">
-                                  <span className="font-bold text-white">{fault.machine}</span>
-                                  <span
-                                    className={`ml-1.5 font-mono text-[10px] ${
-                                      isPaused ? 'text-amber-300' : 'text-cyan-300'
-                                    }`}
-                                  >
-                                    · {isPaused ? `DURAKLATILDI (${role})` : `Müdahalede (${role})`}
+                            <div className="flex min-w-0 items-center justify-end gap-1.5">
+                              <div className="flex flex-wrap items-center justify-end gap-1">
+                                {bucketItems.length > 0 ? (
+                                  bucketItems.map((b) => (
+                                    <span
+                                      key={`${w.operator.id}-${b.label}`}
+                                      className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[11px] sm:text-xs font-bold leading-none tabular-nums ${b.cls}`}
+                                    >
+                                      <span className="opacity-85">{b.label}</span>
+                                      <span>{b.count}</span>
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="font-mono text-xs font-semibold text-emerald-300/90">
+                                    Boşta
                                   </span>
-                                  {fault.jobType && (
-                                    <span className="ml-1.5 text-[10px] text-zinc-400">
-                                      · {fault.jobType}
+                                )}
+                              </div>
+                              <span
+                                className={`min-w-[26px] shrink-0 rounded border px-2 py-1 text-center font-mono text-[13px] font-black leading-none tabular-nums ${totalBadgeClass}`}
+                              >
+                                {w.totalOpenCount}
+                              </span>
+                              <ChevronDown
+                                className={`h-4 w-4 shrink-0 text-[#7EA5A2] transition-transform ${
+                                  isSelected ? 'rotate-180 text-[#22D3EE]' : ''
+                                }`}
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </button>
+
+                          {isSelected && (
+                            <div className="border-t border-[#17363C] bg-[#061114] px-3 py-2.5 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#7EA5A2]">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-bold text-[#D7E8A5]">
+                                    {w.operator.discipline}
+                                  </span>
+                                  <span className="font-mono text-cyan-300 tabular-nums">
+                                    · {w.totalOpenCount} açık iş
+                                  </span>
+                                  {w.todayMinutes > 0 && (
+                                    <span className="font-mono tabular-nums">
+                                      · Bugün {formatTrDuration(w.todayMinutes)}
                                     </span>
                                   )}
                                 </div>
                               </div>
-                            );
-                          })}
-                          {selectedWorkloadOperator.queuedFaults.map((fault) => (
-                            <div
-                              key={`wl-q-${fault.id}`}
-                              className="flex items-center justify-between gap-2 rounded-md border border-amber-400/25 bg-amber-950/25 px-2.5 py-1.5 text-[11px]"
-                            >
-                              <div className="min-w-0">
-                                <span className="font-bold text-white">{fault.machine}</span>
-                                <span className="ml-1.5 font-mono text-[10px] text-amber-300">
-                                  · Atanan
-                                </span>
-                                {fault.jobType && (
-                                  <span className="ml-1.5 text-[10px] text-zinc-400">
-                                    · {fault.jobType}
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => void onAssignFault(fault.id, null)}
-                                className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2 py-0.5 text-[10px] font-semibold text-zinc-300 hover:border-rose-400/40 hover:text-rose-200"
-                              >
-                                Kaldır
-                              </button>
+
+                              {w.totalOpenCount === 0 ? (
+                                <p className="text-xs text-emerald-300/90">
+                                  Şu an üzerinde aktif müdahale veya bekleyen görev bulunmuyor.
+                                </p>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {w.activeFaults.map(({ fault, role }) => {
+                                    const isPaused = fault.status === 'Duraklatıldı';
+                                    const jobColor = (() => {
+                                      const up = (fault.jobType || '').trim().toLocaleUpperCase('tr-TR');
+                                      if (up.includes('ELEKTR')) return '#FFFF00';
+                                      if (up.includes('MEKAN')) return '#4CB8C4';
+                                      if (up.includes('PLANLI')) return '#F59E0B';
+                                      if (up.includes('İSG') || up.includes('ISG') || up.includes('GÜVENL') || up.includes('GUVENL')) return '#FB7185';
+                                      if (up.includes('TEKRAR')) return '#C084FC';
+                                      return '#D7E8A5';
+                                    })();
+                                    return (
+                                      <div
+                                        key={`wl-act-${fault.id}`}
+                                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                                          isPaused
+                                            ? 'border-amber-400/35 bg-amber-950/35'
+                                            : 'border-cyan-500/25 bg-cyan-950/25'
+                                        }`}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
+                                            {fault.machine}
+                                          </div>
+                                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                            <span
+                                              className={`font-mono font-bold ${
+                                                isPaused ? 'text-amber-300' : 'text-[#46D678]'
+                                              }`}
+                                            >
+                                              {isPaused ? `DURAKLATILDI (${role})` : `Müdahalede (${role})`}
+                                            </span>
+                                            {fault.jobType && (
+                                              <span className="text-[#7EA5A2]">· {fault.jobType}</span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                  {w.queuedFaults.map((fault) => {
+                                    const jobColor = (() => {
+                                      const up = (fault.jobType || '').trim().toLocaleUpperCase('tr-TR');
+                                      if (up.includes('ELEKTR')) return '#FFFF00';
+                                      if (up.includes('MEKAN')) return '#4CB8C4';
+                                      if (up.includes('PLANLI')) return '#F59E0B';
+                                      if (up.includes('İSG') || up.includes('ISG') || up.includes('GÜVENL') || up.includes('GUVENL')) return '#FB7185';
+                                      if (up.includes('TEKRAR')) return '#C084FC';
+                                      return '#D7E8A5';
+                                    })();
+                                    return (
+                                      <div
+                                        key={`wl-q-${fault.id}`}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/25 bg-amber-950/20 px-2.5 py-2 text-xs"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
+                                            {fault.machine}
+                                          </div>
+                                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                            <span className="font-mono font-bold text-amber-300">
+                                              Atanan
+                                            </span>
+                                            {fault.jobType && (
+                                              <span className="text-[#7EA5A2]">· {fault.jobType}</span>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => void onAssignFault(fault.id, null)}
+                                          className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-rose-400/40 hover:text-rose-200"
+                                        >
+                                          Kaldır
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
-                          ))}
+                          )}
                         </div>
-                      )}
-                    </div>
-                  )}
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>
