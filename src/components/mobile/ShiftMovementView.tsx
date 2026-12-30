@@ -261,18 +261,16 @@ export function ShiftMovementView({
     <div className="mx-auto w-full max-w-md space-y-3 font-mono">
       {/* Header Card (normal flow — top & bottom app menus remain visible) */}
       <div className="overflow-hidden rounded-2xl border border-[#17363C] bg-[#071417] p-3.5 space-y-3">
-        <div className="flex items-center justify-between gap-2 border-b border-[#17363C] pb-2.5">
-          <div className="min-w-0">
-            <h2 className="truncate text-xl sm:text-2xl font-black tracking-[0.05em] text-[#D7E8A5]">
-              {weekdayTitle}
-            </h2>
-            <div className="mt-0.5 truncate text-[10.5px] text-[#7EA5A2] tabular-nums">
-              {formatDateDot(yesterday)} · {currentOperator.name}
-            </div>
+        <div className="relative flex flex-col items-center justify-center border-b border-[#17363C] pb-2.5 text-center">
+          <h2 className="w-full truncate px-10 text-xl sm:text-2xl font-black tracking-[0.05em] text-[#D7E8A5]">
+            {weekdayTitle}
+          </h2>
+          <div className="mt-0.5 truncate text-[10.5px] text-[#7EA5A2] tabular-nums">
+            {formatDateDot(yesterday)} · {currentOperator.name}
           </div>
           {discTag && (
             <span
-              className="shrink-0 rounded px-2 py-0.5 text-[10px] font-bold"
+              className="absolute right-0 top-1 rounded px-2 py-0.5 text-[10px] font-bold"
               style={{ color: discTag.color, background: `${discTag.color}22` }}
             >
               {discTag.label}
@@ -280,11 +278,8 @@ export function ShiftMovementView({
           )}
         </div>
 
-        {/* Dynamic Realistic 3D Smiley Hero */}
-        <div
-          className="flex items-center justify-center gap-4 rounded-2xl border p-3.5"
-          style={{ background: moodMeta.bg, borderColor: moodMeta.border }}
-        >
+        {/* Dynamic Realistic 3D Smiley Hero (borderless) */}
+        <div className="flex items-center justify-center gap-4 py-2">
           <div className="shrink-0">
             <GlossySmiley pct={stats.fillPct} />
           </div>
