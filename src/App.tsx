@@ -2265,6 +2265,8 @@ export default function App() {
       {/* Single Sticky Top Banner Stack (prevents overlapping banners at identical top offsets) */}
       {(incomingFaultBanner ||
         shiftWarningRemainingSec > 0 ||
+        pendingCloseApprovalsForMe.length > 0 ||
+        (isAdmin && pendingCloseApprovalsAll.length > 0 && activeTab !== 'admin') ||
         (isAdmin && pendingMachineRequests.length > 0 && activeTab !== 'admin') ||
         (activeFaultForCurrentOp &&
           isOperatorBreakPausedOnFault(activeFaultForCurrentOp, currentOperator.name))) && (
