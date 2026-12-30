@@ -855,25 +855,34 @@ export function DailyLogsView({
                         )}
 
                         <div className="flex items-stretch">
-                          {/* Left sharp-corner arrow rail entering dot directly from the left (Admin only) */}
+                          {/* Left sharp-corner single arrow rail entering dot from the left (Admin only) */}
                           {isAdmin && group.items.length > 1 && (
                             <div className="relative w-[40px] shrink-0" aria-hidden="true">
-                              {/* Incoming line from previous row -> sharp 90deg right into dot */}
+                              {/* Vertical spine segments */}
                               {prev && (
+                                <span
+                                  className="absolute left-[18px] top-0 h-[50%] w-[1.5px]"
+                                  style={{ background: arrowColor }}
+                                />
+                              )}
+                              {next && (
+                                <span
+                                  className="absolute left-[18px] top-1/2 bottom-0 w-[1.5px]"
+                                  style={{ background: arrowColor }}
+                                />
+                              )}
+                              {/* Single horizontal line/arrow into dot at center */}
+                              {prev ? (
                                 <>
                                   <span
-                                    className="absolute left-[18px] top-0 h-[calc(50%+2px)] w-[1.5px]"
-                                    style={{ background: arrowColor }}
-                                  />
-                                  <span
-                                    className="absolute left-[18px] right-0 top-[calc(50%+2px)] h-[1.5px] -translate-y-1/2"
+                                    className="absolute left-[18px] right-0 top-1/2 h-[1.5px] -translate-y-1/2"
                                     style={{ background: arrowColor }}
                                   />
                                   <svg
                                     width="6"
                                     height="8"
                                     viewBox="0 0 6 8"
-                                    className="absolute right-[-2px] top-[calc(50%+2px)] -translate-y-1/2"
+                                    className="absolute right-[-2px] top-1/2 -translate-y-1/2"
                                     fill="none"
                                   >
                                     <polyline
@@ -885,20 +894,12 @@ export function DailyLogsView({
                                     />
                                   </svg>
                                 </>
-                              )}
-                              {/* Outgoing line exiting dot from left -> sharp 90deg down to next row */}
-                              {next && (
-                                <>
-                                  <span
-                                    className="absolute left-[18px] right-[-3px] top-[calc(50%-4px)] h-[1.5px] -translate-y-1/2"
-                                    style={{ background: arrowColor }}
-                                  />
-                                  <span
-                                    className="absolute left-[18px] top-[calc(50%-4px)] bottom-0 w-[1.5px]"
-                                    style={{ background: arrowColor }}
-                                  />
-                                </>
-                              )}
+                              ) : next ? (
+                                <span
+                                  className="absolute left-[18px] right-[-3px] top-1/2 h-[1.5px] -translate-y-1/2"
+                                  style={{ background: arrowColor }}
+                                />
+                              ) : null}
                             </div>
                           )}
 
