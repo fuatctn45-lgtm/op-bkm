@@ -348,13 +348,19 @@ export function LiveFaultBoard({
           ? [fault.preAssignedTo]
           : [];
 
+    const hasActiveHelpers =
+      (isUnderIntervention || isBreakPaused) && fault.helpers.length > 0;
+    const activeHelperNames = hasActiveHelpers
+      ? fault.helpers
+          .map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`)
+          .join(', ')
+      : '';
+
     const activeLeadText =
       isWaitingApproval
         ? `Onay Bekliyor (${approvalApprovedCount}/${approvalTotal}) · İsteyen: ${formatShortOperatorName(fault.closeApproval?.requestedBy)}`
         : isUnderIntervention || isBreakPaused
-          ? `${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${getShortBreakTag(fault, fault.assignedTo)}${
-              fault.helpers.length > 0 ? ` +${fault.helpers.length}` : ''
-            }`
+          ? `${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${getShortBreakTag(fault, fault.assignedTo)}`
           : teamList.length >= 2
             ? `Ortak (${teamList.length}): ${teamList.map(formatShortOperatorName).join(', ')}`
             : fault.preAssignedTo
@@ -465,22 +471,27 @@ export function LiveFaultBoard({
               )}
             </div>
             <div
-              className="mt-0.5 flex items-center gap-1.5 min-w-0 pb-1 text-xs leading-snug"
+              className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 pb-1 text-xs leading-snug"
               style={{ color: '#7EA5A2' }}
             >
               {activeLeadText && (
                 <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                  className={`shrink-0 inline-flex flex-wrap items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                     isUnderIntervention && !isBreakPaused && !isMeBreakPaused && !isWaitingApproval
-                      ? 'active-op-blink-line'
+                      ? hasActiveHelpers
+                        ? 'active-helper-blink-line'
+                        : 'active-op-blink-line'
                       : ''
                   }`}
                   style={{ color: leadColor, background: leadBg }}
                 >
-                  {activeLeadText}
+                  <span>{activeLeadText}</span>
+                  {activeHelperNames && (
+                    <span style={{ color: '#FFFF00' }}>+ {activeHelperNames}</span>
+                  )}
                 </span>
               )}
-              <span className="truncate">
+              <span className="min-w-0 truncate">
                 {activeLeadText
                   ? fault.description || ''
                   : fault.description || 'Açıklama girilmemiş'}
@@ -993,10 +1004,13 @@ export function LiveFaultBoard({
                       {fault.helpers.length > 0 && (
                         <div
                           className="text-sm sm:text-base font-bold"
-                          style={{ color: '#38BDF8' }}
+                          style={{ color: '#FFFF00' }}
                         >
                           <span className="opacity-85">Yardımcı Bakımcı:</span>{' '}
-                          <span style={{ color: '#E0F2FE' }}>
+                          <span
+                            className={`inline-block ${!isMeBreakPaused ? 'active-helper-blink-line' : ''}`}
+                            style={{ color: '#FFFF99' }}
+                          >
                             {fault.helpers
                               .map((h) => `${formatShortOperatorName(h)}${getShortBreakTag(fault, h)}`)
                               .join(', ')}
