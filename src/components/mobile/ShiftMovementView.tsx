@@ -263,7 +263,7 @@ export function ShiftMovementView({
       <div className="overflow-hidden rounded-2xl border border-[#17363C] bg-[#071417] p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2 border-b border-[#17363C] pb-2.5">
           <div className="min-w-0">
-            <h2 className="truncate text-sm sm:text-base font-extrabold tracking-wide text-[#D7E8A5]">
+            <h2 className="truncate text-xl sm:text-2xl font-black tracking-[0.05em] text-[#D7E8A5]">
               {weekdayTitle}
             </h2>
             <div className="mt-0.5 truncate text-[10.5px] text-[#7EA5A2] tabular-nums">
