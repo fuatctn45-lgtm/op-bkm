@@ -1832,15 +1832,8 @@ export function AdminPanelView({
                       : normJt.includes('TEKRAR') || normJt.includes('EKRAR')
                         ? '#C084FC'
                         : '#94A3B8';
-            const isUnderIntervention = fault.status === 'Müdahalede';
-            const isBreakPaused = fault.status === 'Duraklatıldı';
             const isWaitingApproval = fault.status === 'Kapatma Onayı Bekliyor';
-            const isLockedByOperator = isUnderIntervention || isBreakPaused;
             const effectiveTeam = getEffectiveAssignedTeam(fault);
-            const selectedOpValue =
-              assignableOperators.find((op) =>
-                sameOperatorName(op.name, effectiveTeam[0] ?? fault.preAssignedTo),
-              )?.name ?? '';
             const toggleTeamMember = (memberName: string) => {
               const exists = effectiveTeam.some((n) => sameOperatorName(n, memberName));
               const next = exists
@@ -1908,58 +1901,51 @@ export function AdminPanelView({
                       )}
                     </div>
 
-                    {/* Single Operator Select */}
-                    {!isLockedByOperator && !isWaitingApproval && effectiveTeam.length <= 1 && (
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="assign-modal-select"
-                          className="block font-mono text-[11px] font-bold uppercase tracking-wider text-[#7EA5A2]"
-                        >
-                          Tekli Görevli Ata
-                        </label>
-                        <select
-                          id="assign-modal-select"
-                          value={selectedOpValue}
-                          onChange={(e) => void onAssignFault(fault.id, e.target.value || null)}
-                          className="min-h-[48px] w-full rounded-xl border border-[#1E474F] bg-[#061114] px-3.5 text-sm font-bold text-[#D7E8A5] focus:border-[#22D3EE] focus:outline-none"
-                        >
-                          <option value="">
-                            {effectiveTeam.length > 0 || fault.preAssignedTo
-                              ? 'Atamayı Kaldır'
-                              : 'Görevli Seç...'}
-                          </option>
-                          {operatorsSortedForAssign.map((op) => {
-                            const load = workloadByName.get(normalizeOperatorName(op.name));
-                            const schedTag = todayScheduleTagByOpId.get(op.id);
-                            return (
-                              <option key={op.id} value={op.name}>
-                                {formatOperatorSelectOption(op, load, schedTag)}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                    )}
-
-                    {/* Multi-Operator Shared Team Picker */}
+                    {/* Button-Only Operator Assignment (Single or Multi) */}
                     {!isWaitingApproval && (
-                      <div className="space-y-2 rounded-xl border border-[#17363C] bg-[#061114] p-3">
+                      <div className="space-y-2.5 rounded-xl border border-[#17363C] bg-[#061114] p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-[11px] font-bold text-[#7dd3fc]">
-                            Ortak Görevliler ({effectiveTeam.length})
+                          <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#D7E8A5]">
+                            Görevli Seç ({effectiveTeam.length})
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => toggleTeamMember(currentAdmin.name)}
-                            className={`min-h-[32px] rounded-lg border px-2.5 text-[11px] font-bold ${
-                              adminInTeam
-                                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                                : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-                            }`}
-                          >
-                            {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {effectiveTeam.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void onAssignFaultTeam(fault.id, [])}
+                                className="min-h-[30px] rounded-lg border border-white/15 bg-[#071417] px-2 text-[10px] font-bold text-[#7EA5A2] hover:text-white"
+                              >
+                                Temizle
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => toggleTeamMember(currentAdmin.name)}
+                              className={`min-h-[30px] rounded-lg border px-2.5 text-[11px] font-bold ${
+                                adminInTeam
+                                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                  : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+                              }`}
+                            >
+                              {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
+                            </button>
+                          </div>
                         </div>
+
+                        {effectiveTeam.length >= 2 && (
+                          <div
+                            className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-extrabold"
+                            style={{
+                              borderColor: 'rgba(255, 215, 0, 0.7)',
+                              background: 'rgba(255, 215, 0, 0.14)',
+                              color: '#FFD700',
+                            }}
+                          >
+                            <span className="gold-approval-beacon shrink-0" style={{ width: 10, height: 10 }} aria-hidden="true" />
+                            <span>Çoklu seçim açıldı — kapatmada ortak onay istenir.</span>
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                           {operatorsSortedForAssign.map((op) => {
                             const selected = effectiveTeam.some((n) =>
@@ -1970,7 +1956,7 @@ export function AdminPanelView({
                                 key={`modal-team-${fault.id}-${op.id}`}
                                 type="button"
                                 onClick={() => toggleTeamMember(op.name)}
-                                className={`min-h-[42px] rounded-xl border px-2.5 py-2 text-xs font-bold transition-colors ${
+                                className={`min-h-[44px] rounded-xl border px-2.5 py-2 text-xs font-bold transition-colors ${
                                   selected
                                     ? 'border-[#22D3EE] bg-[#0D2B31] text-[#D7E8A5]'
                                     : 'border-[#17363C] bg-[#071417] text-[#7EA5A2] hover:text-[#D7E8A5]'
@@ -1982,9 +1968,6 @@ export function AdminPanelView({
                             );
                           })}
                         </div>
-                        <p className="text-[10px] text-[#7EA5A2]">
-                          2+ kişi seçilirse iş kapatılırken ortaklardan onay istenir.
-                        </p>
                       </div>
                     )}
 
