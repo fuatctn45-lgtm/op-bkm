@@ -427,12 +427,21 @@ export function LiveFaultBoard({
         className="flex w-full items-center justify-between gap-3 pt-1.5 text-left transition-opacity active:opacity-75"
       >
         <div className="flex min-w-0 items-start gap-2.5">
-          <FaultRowGlyph
-            isActive={isUnderIntervention}
-            isBreakPaused={isBreakPaused || isMeBreakPaused}
-            isWaitingPartOrExternal={isWaitingPartOrExternal}
-            accent={accent}
-          />
+          {isWaitingApproval || teamList.length >= 2 ? (
+            <span
+              className="job-approval-beacon mt-1 shrink-0"
+              style={{ ['--beacon-color' as string]: accent }}
+              title="Çoklu kapatma onayı gerektirir (2+ görevli)"
+              aria-hidden="true"
+            />
+          ) : (
+            <FaultRowGlyph
+              isActive={isUnderIntervention}
+              isBreakPaused={isBreakPaused || isMeBreakPaused}
+              isWaitingPartOrExternal={isWaitingPartOrExternal}
+              accent={accent}
+            />
+          )}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <span
