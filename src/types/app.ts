@@ -300,4 +300,4 @@ export interface ShiftScheduleConfig {
   updatedBy?: string | null;
 }
 
-export type AppTab = 'faults' | 'active' | 'logs' | 'chat' | 'admin';
+export type AppTab = 'faults' | 'active' | 'shift' | 'logs' | 'chat' | 'admin';

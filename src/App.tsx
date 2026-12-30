@@ -11,6 +11,7 @@ import {
   BellRing,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Home,
   KeyRound,
   MessageSquare,
@@ -31,6 +32,7 @@ import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
 import { MachineChangeModal, type MachineOption } from './components/mobile/MachineChangeModal';
 import { QrScannerModal } from './components/mobile/QrScannerModal';
+import { ShiftMovementView } from './components/mobile/ShiftMovementView';
 import { SplashOverlay } from './components/mobile/SplashOverlay';
 import { TeamChatView } from './components/mobile/TeamChatView';
 import { WelcomeTasksModal } from './components/mobile/WelcomeTasksModal';
@@ -552,7 +554,7 @@ export default function App() {
   // Load performance logs & closed-fault archive via 2-min cached getDocs (no onSnapshot) when Loglar or Admin is open
   useEffect(() => {
     if (!isSignedInOperator) return;
-    if (activeTab !== 'logs' && activeTab !== 'admin') return;
+    if (activeTab !== 'logs' && activeTab !== 'shift' && activeTab !== 'admin') return;
     let cancelled = false;
     void Promise.all([
       fetchPerformanceLogsCached().catch(() => null),
@@ -1376,7 +1378,11 @@ export default function App() {
     }
     lastManualRefreshMsRef.current = Date.now();
     const refreshScope: 'faults' | 'logs' | 'admin' =
-      activeTab === 'admin' ? 'admin' : activeTab === 'logs' ? 'logs' : 'faults';
+      activeTab === 'admin'
+        ? 'admin'
+        : activeTab === 'logs' || activeTab === 'shift'
+          ? 'logs'
+          : 'faults';
     setIsRefreshing(true);
     try {
       const [refreshed, liveEtiket] = await Promise.all([
@@ -1854,7 +1860,7 @@ export default function App() {
       }
       if (!queuedOffline) {
         invalidateLogsCache();
-        if (activeTab === 'admin' || activeTab === 'logs') {
+        if (activeTab === 'admin' || activeTab === 'logs' || activeTab === 'shift') {
           void Promise.all([
             fetchPerformanceLogsCached({ force: true }),
             fetchArchivedFaultsCached({ force: true }),
@@ -2070,9 +2076,9 @@ export default function App() {
   }[] = [
     { id: 'faults', label: 'Arızalar', icon: AlertTriangle, badge: visibleFaultCount },
     {
-      id: 'active',
-      label: 'Aktif İş',
-      icon: Wrench,
+      id: 'shift',
+      label: 'Vardiya',
+      icon: Clock,
       badge: myActiveFaults.length > 0 ? myActiveFaults.length : activeFaultForCurrentOp ? 1 : 0,
     },
     { id: 'logs', label: 'Loglar', icon: ClipboardList },
@@ -2604,6 +2610,17 @@ export default function App() {
             onApplyVariation={handleApplyVariation}
             onLeaveAsHelper={handleLeaveAsHelper}
             onGoToFaults={() => setActiveTab('faults')}
+          />
+        )}
+
+        {activeTab === 'shift' && (
+          <ShiftMovementView
+            currentOperator={currentOperator}
+            activeFault={activeFaultForCurrentOp}
+            archivedFaults={archivedFaults}
+            performanceLogs={performanceLogs}
+            onOpenActiveFault={() => setActiveTab('active')}
+            onRequestBreakResume={handleRequestBreakResume}
           />
         )}
 
