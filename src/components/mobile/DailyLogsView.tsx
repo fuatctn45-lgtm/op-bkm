@@ -817,7 +817,7 @@ export function DailyLogsView({
                     const next = idx < group.items.length - 1 ? group.items[idx + 1] : null;
                     const isRowOpen = !!expandedRowIds[item.id];
                     let gapLabel = '';
-                    if (isAdmin && prev) {
+                    if (prev) {
                       const prevEndMs = prev.timestampMs;
                       const curStartMs =
                         item.durationMinutes > 0
@@ -837,8 +837,8 @@ export function DailyLogsView({
 
                     return (
                       <div key={item.id} className="relative">
-                        {/* Sharp 90-degree gap connector between previous job and current job (Admin only) */}
-                        {isAdmin && prev && (
+                        {/* Sharp 90-degree gap connector between previous job and current job */}
+                        {prev && (
                           <div className="relative flex items-center h-[19px]" aria-hidden="true">
                             <span
                               className="absolute left-[18px] top-0 bottom-0 w-[2px] -translate-x-[0.25px]"
@@ -856,8 +856,8 @@ export function DailyLogsView({
                         )}
 
                         <div className="flex items-stretch">
-                          {/* Left sharp-corner single arrow rail entering dot from the left (Admin only) */}
-                          {isAdmin && group.items.length > 1 && (
+                          {/* Left sharp-corner single arrow rail entering dot from the left */}
+                          {group.items.length > 1 && (
                             <div className="relative w-[40px] shrink-0" aria-hidden="true">
                               {/* Vertical spine segments */}
                               {prev && (
@@ -970,7 +970,7 @@ export function DailyLogsView({
 
                         {isRowOpen && (
                           <div className="flex items-stretch">
-                            {isAdmin && group.items.length > 1 && (
+                            {group.items.length > 1 && (
                               <div className="relative w-[40px] shrink-0" aria-hidden="true">
                                 {next && (
                                   <span
