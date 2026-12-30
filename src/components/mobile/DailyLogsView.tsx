@@ -37,6 +37,8 @@ interface UnifiedDailyLogItem {
   shift: string;
   jobType: string;
   timeRange: string;
+  startTimeText: string;
+  endTimeText: string;
   shortTime: string;
   durationMinutes: number;
   rawDurationMinutes: number;
@@ -323,12 +325,12 @@ export function DailyLogsView({
       const startMs = endMs > 0 && mins > 0 ? endMs - mins * 60000 : endMs;
       const durText = mins <= 0 ? '<1 dk' : formatTrDuration(mins);
       const startDate = startMs > 0 ? new Date(startMs) : log.createdAt;
+      const startTimeText = startDate ? formatTrTime(startDate) : '-';
+      const endTimeText = log.createdAt ? formatTrTime(log.createdAt) : '-';
       const timeRange =
         log.createdAt && startDate && mins > 0
-          ? `${formatTrTime(startDate)} – ${formatTrTime(log.createdAt)}`
-          : log.createdAt
-            ? formatTrTime(log.createdAt)
-            : '-';
+          ? `${startTimeText}/${endTimeText}`
+          : endTimeText;
 
       const item: UnifiedDailyLogItem = {
         id: `op-${log.id}`,
@@ -343,7 +345,9 @@ export function DailyLogsView({
         shift,
         jobType,
         timeRange,
-        shortTime: log.createdAt ? formatTrTime(log.createdAt) : '-',
+        startTimeText,
+        endTimeText,
+        shortTime: endTimeText,
         durationMinutes: isBreak ? 0 : mins,
         rawDurationMinutes: mins,
         durationText: durText,
@@ -696,18 +700,31 @@ export function DailyLogsView({
                                 </div>
                               </div>
 
-                              <div className="flex shrink-0 flex-col items-end leading-[1.15]">
-                                <span
-                                  className="text-[10.5px] font-extrabold tracking-wide"
-                                  style={{ color: item.actionMeta.color }}
-                                >
-                                  {item.actionMeta.label}
-                                </span>
-                                <span className="text-[10px] tabular-nums text-[#7EA5A2]">
-                                  {isAdmin
-                                    ? `${item.timeRange} · ${item.durationText}`
-                                    : item.timeRange}
-                                </span>
+                              <div className="flex shrink-0 flex-col items-end leading-tight">
+                                <div className="flex items-center gap-1 whitespace-nowrap">
+                                  <span className="text-[10px] sm:text-[10.5px] font-bold tabular-nums">
+                                    {item.rawDurationMinutes > 0 ? (
+                                      <>
+                                        <span className="text-[#46D678]">{item.startTimeText}</span>
+                                        <span className="text-[#7EA5A2]">/</span>
+                                        <span className="text-[#F59E0B]">{item.endTimeText}</span>
+                                      </>
+                                    ) : (
+                                      <span className="text-[#F59E0B]">{item.endTimeText}</span>
+                                    )}
+                                  </span>
+                                  <span
+                                    className="text-[10px] sm:text-[10.5px] font-extrabold tracking-wide"
+                                    style={{ color: item.actionMeta.color }}
+                                  >
+                                    {item.actionMeta.label}
+                                  </span>
+                                </div>
+                                {isAdmin && item.rawDurationMinutes > 0 && (
+                                  <span className="text-[9.5px] tabular-nums text-[#7EA5A2]">
+                                    {item.durationText}
+                                  </span>
+                                )}
                               </div>
                             </button>
                           </div>
@@ -727,8 +744,17 @@ export function DailyLogsView({
                             )}
                             <div className="min-w-0 flex-1 mb-1 mt-1 space-y-1.5 rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-2 text-xs text-[#A9C7C4]">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#7EA5A2]">
-                                <span className="font-semibold text-[#D7E8A5] tabular-nums">
-                                  Saat: {item.timeRange}
+                                <span className="font-semibold tabular-nums">
+                                  <span className="text-[#7EA5A2]">Saat: </span>
+                                  {item.rawDurationMinutes > 0 ? (
+                                    <>
+                                      <span className="text-[#46D678]">{item.startTimeText}</span>
+                                      <span className="text-[#7EA5A2]">/</span>
+                                      <span className="text-[#F59E0B]">{item.endTimeText}</span>
+                                    </>
+                                  ) : (
+                                    <span className="text-[#F59E0B]">{item.endTimeText}</span>
+                                  )}
                                 </span>
                                 <span>· {item.shift}</span>
                                 <span>· {item.jobType}</span>
