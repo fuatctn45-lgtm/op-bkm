@@ -1144,7 +1144,7 @@ export function AdminPanelView({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-4">
+                  <div className="overflow-hidden rounded-xl border border-[#17363C] bg-[#071417] divide-y divide-[#17363C]/70">
                     {filteredTeamWorkloads.map((w) => {
                       const isSelected = selectedWorkloadOpKey === w.key;
                       const dotColor =
@@ -1194,54 +1194,50 @@ export function AdminPanelView({
                           onClick={() =>
                             setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
                           }
-                          className={`flex flex-col gap-1.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                          className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors ${
                             isSelected
-                              ? 'border-[#22D3EE] bg-[#0F1B20]'
-                              : w.totalOpenCount === 0
-                                ? 'border-emerald-500/25 bg-[#0E1614] hover:border-emerald-400/45'
-                                : w.totalOpenCount >= 5
-                                  ? 'border-rose-500/35 bg-[#191114] hover:border-rose-400/60'
-                                  : 'border-white/10 bg-[#0D1013] hover:border-white/25'
+                              ? 'bg-[#0F272D]'
+                              : w.totalOpenCount >= 5
+                                ? 'bg-[#191114]/60 hover:bg-[#22161B]'
+                                : 'hover:bg-[#0B1E23]'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`}
-                                aria-hidden="true"
-                              />
-                              <span className="truncate text-xs sm:text-sm font-bold text-white">
-                                {formatShortOperatorName(w.operator.name)}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1 font-mono">
-                              <span className="text-[9px] font-bold uppercase text-zinc-500">
-                                {shortDisciplineLabel(w.operator.discipline)}
-                              </span>
-                              <span
-                                className={`rounded border px-1.5 py-0.5 text-[11px] font-black leading-none tabular-nums ${totalBadgeClass}`}
-                              >
-                                {w.totalOpenCount}
-                              </span>
-                            </div>
+                          <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate text-xs font-bold text-[#D7E8A5]">
+                              {formatShortOperatorName(w.operator.name)}
+                            </span>
+                            <span className="font-mono text-[9.5px] font-bold uppercase text-[#7EA5A2]">
+                              {shortDisciplineLabel(w.operator.discipline)}
+                            </span>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1">
-                            {bucketItems.length > 0 ? (
-                              bucketItems.map((b) => (
-                                <span
-                                  key={`${w.operator.id}-${b.label}`}
-                                  className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums ${b.cls}`}
-                                >
-                                  <span className="opacity-80">{b.label}</span>
-                                  <span>{b.count}</span>
+                          <div className="flex min-w-0 items-center justify-end gap-1">
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {bucketItems.length > 0 ? (
+                                bucketItems.map((b) => (
+                                  <span
+                                    key={`${w.operator.id}-${b.label}`}
+                                    className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums ${b.cls}`}
+                                  >
+                                    <span className="opacity-80">{b.label}</span>
+                                    <span>{b.count}</span>
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="font-mono text-[10px] font-semibold text-emerald-300/90">
+                                  Boşta
                                 </span>
-                              ))
-                            ) : (
-                              <span className="text-[10px] font-semibold text-emerald-300/90">
-                                Boşta
-                              </span>
-                            )}
+                              )}
+                            </div>
+                            <span
+                              className={`min-w-[22px] shrink-0 rounded border px-1.5 py-0.5 text-center font-mono text-[11px] font-black leading-none tabular-nums ${totalBadgeClass}`}
+                            >
+                              {w.totalOpenCount}
+                            </span>
                           </div>
                         </button>
                       );
