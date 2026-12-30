@@ -1714,49 +1714,41 @@ export function AdminPanelView({
                                 onClick={() => setAssignModalFaultId(fault.id)}
                                 className={`flex w-full items-center justify-between gap-2.5 text-left transition-all hover:bg-[#0B1E23]/70 active:bg-[#0D2B31]/60 ${
                                   isAssignedRow
-                                    ? isWaitingApproval
-                                      ? 'px-3.5 py-2 sm:px-4 opacity-90 hover:opacity-100'
+                                    ? needsCloseApproval
+                                      ? 'px-3.5 py-2 sm:px-4 opacity-100 hover:bg-[#171607]/60'
                                       : 'px-3.5 py-1.5 sm:px-4 opacity-50 hover:opacity-95'
                                     : 'px-3.5 py-2.5 sm:px-4'
                                 }`}
                               >
-                                <div className="flex min-w-0 items-start gap-2">
-                                  <span
-                                    className={`shrink-0 rounded-full ${
-                                      needsCloseApproval
-                                        ? 'mt-0.5 h-3.5 w-3.5 border-2 animate-pulse'
-                                        : isAssignedRow
-                                          ? 'mt-1 h-2 w-2 border-2'
-                                          : 'mt-1.5 h-2.5 w-2.5 border-2'
-                                    } ${!needsCloseApproval && isUnderIntervention ? 'animate-pulse' : ''}`}
-                                    style={{
-                                      borderColor: needsCloseApproval
-                                        ? '#FFD700'
-                                        : isUnderIntervention
+                                <div className="flex min-w-0 items-start gap-2.5">
+                                  {needsCloseApproval ? (
+                                    <span
+                                      className="gold-approval-beacon mt-0.5 shrink-0"
+                                      title="Çoklu kapatma onayı gerektirir (2+ görevli)"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <span
+                                      className={`shrink-0 rounded-full border-2 ${
+                                        isAssignedRow ? 'mt-1 h-2 w-2' : 'mt-1.5 h-2.5 w-2.5'
+                                      } ${isUnderIntervention ? 'animate-pulse' : ''}`}
+                                      style={{
+                                        borderColor: isUnderIntervention
                                           ? '#46D678'
                                           : isBreakPaused
                                             ? '#FBBF24'
                                             : isWaitingPart || isWaitingExternal
                                               ? '#FB923C'
                                               : accent,
-                                      backgroundColor: needsCloseApproval
-                                        ? '#FFD700'
-                                        : isUnderIntervention
+                                        backgroundColor: isUnderIntervention
                                           ? '#46D678'
                                           : isWaitingPart || isWaitingExternal
                                             ? '#FB923C33'
                                             : 'transparent',
-                                      boxShadow: needsCloseApproval
-                                        ? '0 0 10px rgba(255, 215, 0, 0.85)'
-                                        : undefined,
-                                    }}
-                                    title={
-                                      needsCloseApproval
-                                        ? 'Çoklu kapatma onayı gerektirir (2+ görevli)'
-                                        : undefined
-                                    }
-                                    aria-hidden="true"
-                                  />
+                                      }}
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                   <div className="min-w-0">
                                     <div
                                       className={`truncate font-bold leading-tight tracking-tight ${
