@@ -531,13 +531,13 @@ export function ShiftMovementView({
                 {isRight ? (
                   <>
                     <div
-                      className={`absolute left-[calc(50%+1px)] top-0 bottom-0 w-[6px] rounded-r-full ${
+                      className={`absolute left-[calc(50%+1px)] top-0 bottom-0 w-[10px] rounded-[2px] ${
                         seg.isLive ? 'animate-pulse' : ''
-                      } ${isSelected ? 'opacity-90' : 'opacity-45'}`}
-                      style={{ background: seg.color }}
+                      } ${isSelected ? 'opacity-95' : 'opacity-70'}`}
+                      style={{ background: '#FF0000' }}
                     />
                     <div
-                      className={`absolute left-[calc(50%+14px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
+                      className={`absolute left-[calc(50%+17px)] right-0 min-w-0 rounded-md px-1 py-0.5 leading-tight transition-colors ${
                         isSelected ? 'bg-[#0D2B31]/90' : ''
                       }`}
                     >
@@ -565,13 +565,13 @@ export function ShiftMovementView({
                 ) : (
                   <>
                     <div
-                      className={`absolute right-[calc(50%+1px)] top-0 bottom-0 w-[6px] rounded-l-full ${
+                      className={`absolute right-[calc(50%+1px)] top-0 bottom-0 w-[10px] rounded-[2px] ${
                         seg.isLive ? 'animate-pulse' : ''
-                      } ${isSelected ? 'opacity-90' : 'opacity-45'}`}
-                      style={{ background: seg.color }}
+                      } ${isSelected ? 'opacity-95' : 'opacity-70'}`}
+                      style={{ background: '#FF0000' }}
                     />
                     <div
-                      className={`absolute left-0 right-[calc(50%+14px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
+                      className={`absolute left-0 right-[calc(50%+17px)] min-w-0 rounded-md px-1 py-0.5 text-right leading-tight transition-colors ${
                         isSelected ? 'bg-[#0D2B31]/90' : ''
                       }`}
                     >
@@ -619,16 +619,16 @@ export function ShiftMovementView({
                 style={{ top: topCss(m) }}
               >
                 <span
-                  className={`px-0.5 tabular-nums leading-none ${
+                  className={`px-1 tabular-nums leading-none ${
                     isBoundary
-                      ? 'text-[11px] font-extrabold text-[#F59E0B]'
+                      ? 'text-[14.5px] sm:text-[15.5px] font-extrabold text-[#F59E0B]'
                       : isOt
                         ? isHalf
-                          ? 'text-[8.5px] text-[#F59E0B]/80'
-                          : 'text-[10.5px] font-bold text-[#F59E0B]'
+                          ? 'text-[10px] text-[#F59E0B]/80'
+                          : 'text-[13.5px] sm:text-[14.5px] font-bold text-[#F59E0B]'
                         : isHalf
-                          ? 'text-[8.5px] text-[#9AC2BF]'
-                          : 'text-[11px] font-extrabold text-[#D7E8A5]'
+                          ? 'text-[10.5px] sm:text-[11px] font-semibold text-[#9AC2BF]'
+                          : 'text-[14px] sm:text-[15px] font-extrabold text-[#D7E8A5]'
                   }`}
                   style={{ textShadow: HOUR_TEXT_SHADOW }}
                 >
