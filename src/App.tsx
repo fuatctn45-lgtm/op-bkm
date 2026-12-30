@@ -2071,9 +2071,8 @@ export default function App() {
     { id: 'faults', label: 'Arızalar', icon: AlertTriangle, badge: visibleFaultCount },
     {
       id: 'shift',
-      label: 'Vardiya',
+      label: 'Performans',
       icon: Clock,
-      badge: myActiveFaults.length > 0 ? myActiveFaults.length : activeFaultForCurrentOp ? 1 : 0,
     },
     { id: 'logs', label: 'Loglar', icon: ClipboardList },
     {
