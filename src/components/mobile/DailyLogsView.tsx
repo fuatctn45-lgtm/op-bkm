@@ -744,8 +744,6 @@ export function DailyLogsView({
               { id: 'ALL', label: 'Hepsi', color: '#D7E8A5' },
               { id: 'ELK', label: 'ELK', color: '#FFFF00' },
               { id: 'MEK', label: 'MEK', color: '#4CB8C4' },
-              { id: 'PLN', label: 'PLN', color: '#F59E0B' },
-              { id: 'ISG', label: 'İSG', color: '#FB7185' },
             ] as const
           ).map((jf) => {
             const on = selectedJobFilter === jf.id;
