@@ -706,7 +706,7 @@ export function DailyLogsView({
                                 <span className="text-[10px] tabular-nums text-[#7EA5A2]">
                                   {isAdmin
                                     ? `${item.timeRange} · ${item.durationText}`
-                                    : item.shortTime}
+                                    : item.timeRange}
                                 </span>
                               </div>
                             </button>
@@ -728,7 +728,7 @@ export function DailyLogsView({
                             <div className="min-w-0 flex-1 mb-1 mt-1 space-y-1.5 rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-2 text-xs text-[#A9C7C4]">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#7EA5A2]">
                                 <span className="font-semibold text-[#D7E8A5] tabular-nums">
-                                  Saat: {isAdmin ? item.timeRange : item.shortTime}
+                                  Saat: {item.timeRange}
                                 </span>
                                 <span>· {item.shift}</span>
                                 <span>· {item.jobType}</span>
