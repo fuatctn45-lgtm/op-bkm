@@ -476,19 +476,26 @@ export function LiveFaultBoard({
             >
               {activeLeadText && (
                 <span
-                  className={`shrink-0 inline-flex flex-wrap items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                     isUnderIntervention && !isBreakPaused && !isMeBreakPaused && !isWaitingApproval
-                      ? hasActiveHelpers
-                        ? 'active-helper-blink-line'
-                        : 'active-op-blink-line'
+                      ? 'active-op-blink-line'
                       : ''
                   }`}
                   style={{ color: leadColor, background: leadBg }}
                 >
-                  <span>{activeLeadText}</span>
-                  {activeHelperNames && (
-                    <span style={{ color: '#FFFF00' }}>+ {activeHelperNames}</span>
-                  )}
+                  {activeLeadText}
+                </span>
+              )}
+              {activeHelperNames && (
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                    isUnderIntervention && !isBreakPaused && !isMeBreakPaused && !isWaitingApproval
+                      ? 'active-helper-blink-line'
+                      : ''
+                  }`}
+                  style={{ color: '#FFFF00', background: 'rgba(255,255,0,0.14)' }}
+                >
+                  {activeHelperNames}
                 </span>
               )}
               <span className="min-w-0 truncate">
