@@ -14,6 +14,7 @@ import type {
 
 interface DailyLogsViewProps {
   currentOperator: MaintenanceOperator;
+  operators?: MaintenanceOperator[];
   archivedFaults: ArchivedFaultRecord[];
   performanceLogs: PerformanceLogRecord[];
 }
@@ -232,8 +233,24 @@ function stripDurationsForOperator(text: string): string {
     .trim();
 }
 
+function mapDisciplineToFilterKey(discipline: string | null | undefined): 'ELK' | 'MEK' | 'OTHER' {
+  const up = (discipline ?? '').trim().toLocaleUpperCase('tr-TR');
+  if (up.includes('ELEKTR') || up.includes('OTOMASYON') || up.includes('PLC')) return 'ELK';
+  if (
+    up.includes('MEKAN') ||
+    up.includes('HİDROL') ||
+    up.includes('HIDROL') ||
+    up.includes('PNÖMAT') ||
+    up.includes('PNOMAT')
+  ) {
+    return 'MEK';
+  }
+  return 'OTHER';
+}
+
 export function DailyLogsView({
   currentOperator,
+  operators = [],
   archivedFaults,
   performanceLogs,
 }: DailyLogsViewProps) {
@@ -242,8 +259,17 @@ export function DailyLogsView({
   const [dayScope, setDayScope] = useState<DayScope>('today');
   const [viewMode, setViewMode] = useState<ViewMode>('operator');
   const [selectedShift, setSelectedShift] = useState<string>('ALL');
-  const [selectedJobFilter, setSelectedJobFilter] = useState<'ALL' | 'ELK' | 'MEK' | 'PLN' | 'ISG'>('ALL');
+  const [selectedOpDiscipline, setSelectedOpDiscipline] = useState<'ALL' | 'ELK' | 'MEK'>('ALL');
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
+
+  const getOperatorDisciplineKey = (operatorName: string): 'ELK' | 'MEK' | 'OTHER' => {
+    const matched = operators.find((op) => sameOperatorName(op.name, operatorName));
+    if (matched) return mapDisciplineToFilterKey(matched.discipline);
+    if (sameOperatorName(currentOperator.name, operatorName)) {
+      return mapDisciplineToFilterKey(currentOperator.discipline);
+    }
+    return 'OTHER';
+  };
 
   const targetDate = useMemo(() => {
     const d = new Date();
@@ -408,16 +434,14 @@ export function DailyLogsView({
 
       const shift = normalizeShiftLabel(log.shift, log.createdAt);
       if (selectedShift !== 'ALL' && shift !== selectedShift) continue;
+
+      const opName = (log.operator || 'Operatör').trim();
       if (
-        selectedJobFilter !== 'ALL' &&
-        !isBreak &&
-        getJobTypeFilterKey(jobType) !== selectedJobFilter
+        selectedOpDiscipline !== 'ALL' &&
+        getOperatorDisciplineKey(opName) !== selectedOpDiscipline
       ) {
         continue;
       }
-      if (selectedJobFilter !== 'ALL' && isBreak) continue;
-
-      const opName = (log.operator || 'Operatör').trim();
       const opKey = opName.toLocaleUpperCase('tr-TR');
       const matchedArch = log.faultId ? archivedByFaultId.get(log.faultId) : undefined;
       const archRow = matchedArch?.row ?? [];
@@ -485,7 +509,8 @@ export function DailyLogsView({
     performanceLogs,
     targetDate,
     selectedShift,
-    selectedJobFilter,
+    selectedOpDiscipline,
+    operators,
     currentOperator.discipline,
     currentOperator.name,
   ]);
@@ -507,12 +532,15 @@ export function DailyLogsView({
   const filteredTimelineItems = useMemo(() => {
     return timelineItems.filter((item) => {
       if (selectedShift !== 'ALL' && item.shift !== selectedShift) return false;
-      if (selectedJobFilter !== 'ALL' && getJobTypeFilterKey(item.jobType) !== selectedJobFilter) {
+      if (
+        selectedOpDiscipline !== 'ALL' &&
+        getOperatorDisciplineKey(item.operatorName) !== selectedOpDiscipline
+      ) {
         return false;
       }
       return true;
     });
-  }, [timelineItems, selectedShift, selectedJobFilter]);
+  }, [timelineItems, selectedShift, selectedOpDiscipline, operators, currentOperator.discipline, currentOperator.name]);
 
   const toggleRow = (id: string) => {
     setExpandedRowIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -746,12 +774,12 @@ export function DailyLogsView({
               { id: 'MEK', label: 'MEK', color: '#4CB8C4' },
             ] as const
           ).map((jf) => {
-            const on = selectedJobFilter === jf.id;
+            const on = selectedOpDiscipline === jf.id;
             return (
               <button
                 key={jf.id}
                 type="button"
-                onClick={() => setSelectedJobFilter(jf.id)}
+                onClick={() => setSelectedOpDiscipline(jf.id)}
                 className="shrink-0 min-h-[32px] rounded-lg border px-2.5 text-[11px] font-bold transition-colors"
                 style={{
                   borderColor: on ? `${jf.color}88` : '#17363C',
@@ -799,6 +827,19 @@ export function DailyLogsView({
                     <span className="truncate text-sm font-bold text-[#D7E8A5]">
                       {group.name}
                     </span>
+                    {(() => {
+                      const dKey = getOperatorDisciplineKey(group.name);
+                      if (dKey === 'OTHER') return null;
+                      const dColor = dKey === 'ELK' ? '#FFFF00' : '#4CB8C4';
+                      return (
+                        <span
+                          className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold leading-none"
+                          style={{ color: dColor, background: `${dColor}1F` }}
+                        >
+                          {dKey}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
                     {isAdmin && (

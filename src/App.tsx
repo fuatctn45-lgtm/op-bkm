@@ -2610,6 +2610,7 @@ export default function App() {
         {activeTab === 'logs' && (
           <DailyLogsView
             currentOperator={currentOperator}
+            operators={operators}
             archivedFaults={archivedFaults}
             performanceLogs={performanceLogs}
           />
