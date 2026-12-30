@@ -832,21 +832,22 @@ export function DailyLogsView({
                       }
                     }
 
-                    const arrowColor = '#5EA8A4';
+                    const arrowColor = '#0000FF';
+                    const gapTextColor = '#7BA4FF';
 
                     return (
                       <div key={item.id} className="relative">
                         {/* Sharp 90-degree gap connector between previous job and current job (Admin only) */}
                         {isAdmin && prev && (
-                          <div className="relative flex items-center h-[16px]" aria-hidden="true">
+                          <div className="relative flex items-center h-[19px]" aria-hidden="true">
                             <span
-                              className="absolute left-[18px] top-0 bottom-0 w-[1.5px]"
+                              className="absolute left-[18px] top-0 bottom-0 w-[2px] -translate-x-[0.25px]"
                               style={{ background: arrowColor }}
                             />
                             {gapLabel && (
                               <span
-                                className="relative z-10 ml-[18px] -translate-x-1/2 bg-[#071417] px-1 font-mono text-[9.5px] font-extrabold leading-none whitespace-nowrap"
-                                style={{ color: arrowColor }}
+                                className="relative z-10 ml-[18px] -translate-x-1/2 bg-[#071417] px-1 font-mono text-[11.5px] font-extrabold leading-none whitespace-nowrap"
+                                style={{ color: gapTextColor }}
                               >
                                 {gapLabel}
                               </span>
@@ -861,13 +862,13 @@ export function DailyLogsView({
                               {/* Vertical spine segments */}
                               {prev && (
                                 <span
-                                  className="absolute left-[18px] top-0 h-[50%] w-[1.5px]"
+                                  className="absolute left-[18px] top-0 h-[50%] w-[2px] -translate-x-[0.25px]"
                                   style={{ background: arrowColor }}
                                 />
                               )}
                               {next && (
                                 <span
-                                  className="absolute left-[18px] top-1/2 bottom-0 w-[1.5px]"
+                                  className="absolute left-[18px] top-1/2 bottom-0 w-[2px] -translate-x-[0.25px]"
                                   style={{ background: arrowColor }}
                                 />
                               )}
@@ -875,20 +876,20 @@ export function DailyLogsView({
                               {prev ? (
                                 <>
                                   <span
-                                    className="absolute left-[18px] right-0 top-1/2 h-[1.5px] -translate-y-1/2"
+                                    className="absolute left-[18px] right-0 top-1/2 h-[2px] -translate-y-1/2"
                                     style={{ background: arrowColor }}
                                   />
                                   <svg
-                                    width="6"
-                                    height="8"
-                                    viewBox="0 0 6 8"
+                                    width="7"
+                                    height="9"
+                                    viewBox="0 0 7 9"
                                     className="absolute right-[-2px] top-1/2 -translate-y-1/2"
                                     fill="none"
                                   >
                                     <polyline
-                                      points="1,1 5,4 1,7"
+                                      points="1,1 5.5,4.5 1,8"
                                       stroke={arrowColor}
-                                      strokeWidth="1.5"
+                                      strokeWidth="2"
                                       strokeLinecap="square"
                                       strokeLinejoin="miter"
                                     />
@@ -896,7 +897,7 @@ export function DailyLogsView({
                                 </>
                               ) : next ? (
                                 <span
-                                  className="absolute left-[18px] right-[-3px] top-1/2 h-[1.5px] -translate-y-1/2"
+                                  className="absolute left-[18px] right-[-3px] top-1/2 h-[2px] -translate-y-1/2"
                                   style={{ background: arrowColor }}
                                 />
                               ) : null}
@@ -973,7 +974,7 @@ export function DailyLogsView({
                               <div className="relative w-[40px] shrink-0" aria-hidden="true">
                                 {next && (
                                   <span
-                                    className="absolute left-[18px] top-0 bottom-0 w-[1.5px]"
+                                    className="absolute left-[18px] top-0 bottom-0 w-[2px] -translate-x-[0.25px]"
                                     style={{ background: arrowColor }}
                                   />
                                 )}
