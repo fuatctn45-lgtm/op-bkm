@@ -811,8 +811,226 @@ export function DailyLogsView({
                     </span>
                   </div>
                 </div>
-                <div className="divide-y divide-[#17363C]/70">
-                  {group.items.map((item) => renderRow(item, false))}
+                <div className="px-2 py-1">
+                  {group.items.map((item, idx) => {
+                    const prev = idx > 0 ? group.items[idx - 1] : null;
+                    const next = idx < group.items.length - 1 ? group.items[idx + 1] : null;
+                    const isRowOpen = !!expandedRowIds[item.id];
+                    let gapLabel = '';
+                    if (isAdmin && prev) {
+                      const prevEndMs = prev.timestampMs;
+                      const curStartMs =
+                        item.durationMinutes > 0
+                          ? item.timestampMs - item.durationMinutes * 60000
+                          : item.timestampMs;
+                      const gapMins = Math.max(0, Math.round((curStartMs - prevEndMs) / 60000));
+                      if (gapMins > 0) {
+                        gapLabel =
+                          gapMins >= 60
+                            ? `${Math.floor(gapMins / 60)}s${gapMins % 60 > 0 ? `${gapMins % 60}d` : ''}`
+                            : `${gapMins}dk`;
+                      }
+                    }
+
+                    const arrowColor = '#5EA8A4';
+
+                    return (
+                      <div key={item.id} className="relative">
+                        {/* Sharp 90-degree gap connector between previous job and current job (Admin only) */}
+                        {isAdmin && prev && (
+                          <div className="relative flex items-center h-[16px]" aria-hidden="true">
+                            <span
+                              className="absolute left-[18px] top-0 bottom-0 w-[1.5px]"
+                              style={{ background: arrowColor }}
+                            />
+                            {gapLabel && (
+                              <span
+                                className="relative z-10 ml-[18px] -translate-x-1/2 bg-[#071417] px-1 font-mono text-[9.5px] font-extrabold leading-none whitespace-nowrap"
+                                style={{ color: arrowColor }}
+                              >
+                                {gapLabel}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex items-stretch">
+                          {/* Left sharp-corner arrow rail entering dot directly from the left (Admin only) */}
+                          {isAdmin && group.items.length > 1 && (
+                            <div className="relative w-[40px] shrink-0" aria-hidden="true">
+                              {/* Incoming line from previous row -> sharp 90deg right into dot */}
+                              {prev && (
+                                <>
+                                  <span
+                                    className="absolute left-[18px] top-0 h-[calc(50%+2px)] w-[1.5px]"
+                                    style={{ background: arrowColor }}
+                                  />
+                                  <span
+                                    className="absolute left-[18px] right-0 top-[calc(50%+2px)] h-[1.5px] -translate-y-1/2"
+                                    style={{ background: arrowColor }}
+                                  />
+                                  <svg
+                                    width="6"
+                                    height="8"
+                                    viewBox="0 0 6 8"
+                                    className="absolute right-[-2px] top-[calc(50%+2px)] -translate-y-1/2"
+                                    fill="none"
+                                  >
+                                    <polyline
+                                      points="1,1 5,4 1,7"
+                                      stroke={arrowColor}
+                                      strokeWidth="1.5"
+                                      strokeLinecap="square"
+                                      strokeLinejoin="miter"
+                                    />
+                                  </svg>
+                                </>
+                              )}
+                              {/* Outgoing line exiting dot from left -> sharp 90deg down to next row */}
+                              {next && (
+                                <>
+                                  <span
+                                    className="absolute left-[18px] right-[-3px] top-[calc(50%-4px)] h-[1.5px] -translate-y-1/2"
+                                    style={{ background: arrowColor }}
+                                  />
+                                  <span
+                                    className="absolute left-[18px] top-[calc(50%-4px)] bottom-0 w-[1.5px]"
+                                    style={{ background: arrowColor }}
+                                  />
+                                </>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Tight compact row button */}
+                          <div className="min-w-0 flex-1 pl-1 pr-1.5 py-1 transition-colors hover:bg-[#0B1E23]/60 rounded-lg">
+                            <button
+                              type="button"
+                              aria-expanded={isRowOpen}
+                              onClick={() => toggleRow(item.id)}
+                              className="flex w-full items-center justify-between gap-2 text-left"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border-2"
+                                  style={{
+                                    borderColor: item.jobTypeColor,
+                                    backgroundColor:
+                                      item.kind === 'closed' ? `${item.jobTypeColor}33` : 'transparent',
+                                  }}
+                                  title={item.jobType}
+                                  aria-hidden="true"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className="truncate text-[13px] sm:text-[14px] font-bold leading-tight tracking-tight"
+                                      style={{ color: item.jobTypeColor }}
+                                    >
+                                      {item.machine}
+                                    </span>
+                                    {item.kind !== 'break' && (
+                                      <span
+                                        className="shrink-0 rounded px-1 py-[1px] font-mono text-[9px] font-bold leading-none"
+                                        style={{
+                                          color: item.jobTypeColor,
+                                          background: `${item.jobTypeColor}1F`,
+                                        }}
+                                      >
+                                        {shortJobTypeTag(item.jobType)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {item.detailLine && (
+                                    <div className="truncate text-[11px] leading-tight text-[#7EA5A2]">
+                                      {item.detailLine}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex shrink-0 flex-col items-end leading-[1.15] font-mono">
+                                <span
+                                  className="text-[10.5px] font-extrabold tracking-wide"
+                                  style={{ color: item.actionMeta.color }}
+                                >
+                                  {item.actionMeta.label}
+                                </span>
+                                <span className="text-[10px] tabular-nums text-[#7EA5A2]">
+                                  {isAdmin
+                                    ? `${item.timeRange} · ${item.durationText}`
+                                    : item.shortTime}
+                                </span>
+                              </div>
+                            </button>
+                          </div>
+                        </div>
+
+                        {isRowOpen && (
+                          <div className="flex items-stretch">
+                            {isAdmin && group.items.length > 1 && (
+                              <div className="relative w-[40px] shrink-0" aria-hidden="true">
+                                {next && (
+                                  <span
+                                    className="absolute left-[18px] top-0 bottom-0 w-[1.5px]"
+                                    style={{ background: arrowColor }}
+                                  />
+                                )}
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1 mb-1 mt-1 space-y-1.5 border-t border-[#17363C]/80 pt-2 pl-4 pr-1.5 text-xs text-[#A9C7C4]">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[#7EA5A2]">
+                                <span className="font-semibold text-[#D7E8A5] tabular-nums">
+                                  Saat: {isAdmin ? item.timeRange : item.shortTime}
+                                </span>
+                                <span>· {item.shift}</span>
+                                <span>· {item.jobType}</span>
+                                {item.costCenter && <span>· {item.costCenter}</span>}
+                                {item.openedBy !== '-' && (
+                                  <span>· Açan: {formatShortOperatorName(item.openedBy)}</span>
+                                )}
+                              </div>
+                              <pre className="whitespace-pre-wrap rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[#D7E8A5]/90">
+                                {isAdmin
+                                  ? item.summaryText
+                                  : stripDurationsForOperator(item.summaryText)}
+                              </pre>
+                              {item.description && (
+                                <div className="text-[11px]">
+                                  <span className="text-[#7EA5A2]">Talep: </span>
+                                  <span className="text-zinc-200">{item.description}</span>
+                                </div>
+                              )}
+                              {item.kind === 'closed' && (
+                                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 text-[11px]">
+                                  <div>
+                                    <span className="text-[#7EA5A2]">Arıza Nedeni: </span>
+                                    <span className="font-medium text-white">{item.faultReason}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[#7EA5A2]">Duruş Nedeni: </span>
+                                    <span className="font-medium text-white">{item.downtimeReason}</span>
+                                  </div>
+                                  {item.workDone && (
+                                    <div className="sm:col-span-2">
+                                      <span className="text-[#7EA5A2]">Yapılan İş: </span>
+                                      <span className="text-zinc-100">{item.workDone}</span>
+                                    </div>
+                                  )}
+                                  {item.replacedParts !== '-' && (
+                                    <div className="sm:col-span-2">
+                                      <span className="text-[#7EA5A2]">Değişen Parça: </span>
+                                      <span className="text-zinc-100">{item.replacedParts}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             ))}
