@@ -323,8 +323,8 @@ export function ShiftMovementView({
     [selectedSegId, segments],
   );
 
-  const topCss = (min: number) => `calc(8px + (100% - 16px) * ${min / maxEndMin})`;
-  const heightCss = (mins: number) => `calc((100% - 16px) * ${mins / maxEndMin})`;
+  const topCss = (min: number) => `calc(14px + (100% - 44px) * ${min / maxEndMin})`;
+  const heightCss = (mins: number) => `calc((100% - 44px) * ${mins / maxEndMin})`;
 
   const myBreakInfo = activeFault ? getOperatorBreakInfo(activeFault, currentOperator.name) : null;
   const isMePaused = Boolean(myBreakInfo);
@@ -335,7 +335,7 @@ export function ShiftMovementView({
   for (let m = 0; m <= maxEndMin; m += 30) ticks.push(m);
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#071417] font-mono pt-safe pb-safe">
+    <div className="fixed inset-0 z-[45] flex flex-col overflow-hidden bg-[#071417] font-mono pt-safe pb-safe">
       {/* Compact Fullscreen Top Bar: Home Icon ONLY on left, Day/Shift in middle, Op Name on right */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#17363C] bg-[#061114] px-2.5 py-2">
         <button
@@ -440,7 +440,7 @@ export function ShiftMovementView({
       )}
 
       {/* Fullscreen Center-Spine Vertical Timeline */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-2 pb-6">
         <div
           className="relative mx-auto w-full max-w-lg"
           style={{
@@ -451,7 +451,7 @@ export function ShiftMovementView({
           {/* Overtime zone shading below shift end */}
           {totalHoursCount > 8 && (
             <div
-              className="pointer-events-none absolute left-0 right-0 bottom-1 z-0 border-t border-dashed border-[#F59E0B]/70"
+              className="pointer-events-none absolute left-0 right-0 bottom-7 z-0 border-t border-dashed border-[#F59E0B]/70"
               style={{ top: topCss(480), background: 'rgba(245,158,11,0.05)' }}
             >
               <span className="absolute left-1.5 top-0.5 text-[9px] font-extrabold tracking-wider text-[#F59E0B]">
@@ -594,7 +594,7 @@ export function ShiftMovementView({
           })}
 
           {/* Layer TOP (foreground z-30/z-40): Center hour spine + crisp hour labels */}
-          <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-2 bottom-2 z-30 w-[1.5px] bg-[#5EA8A4]/80" />
+          <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 top-3.5 bottom-7 z-30 w-[1.5px] bg-[#5EA8A4]/80" />
 
           {ticks.map((m) => {
             const absHour = (shiftDef.startHour + Math.floor(m / 60)) % 24;
