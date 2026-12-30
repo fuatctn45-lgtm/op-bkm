@@ -226,11 +226,19 @@ function parseMinutesFromText(raw: string): number {
   return Number.isFinite(total) ? total : 0;
 }
 
+function stripDurationsForOperator(text: string): string {
+  return String(text || '')
+    .replace(/\s*\(\s*<?\d+\s*(?:dk|saat(?:\s*\d+\s*dk)?)\s*\)/gi, '')
+    .trim();
+}
+
 export function DailyLogsView({
   currentOperator,
   archivedFaults,
   performanceLogs,
 }: DailyLogsViewProps) {
+  const isAdmin =
+    currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
   const [dayScope, setDayScope] = useState<DayScope>('today');
   const [viewMode, setViewMode] = useState<ViewMode>('operator');
   const [selectedShift, setSelectedShift] = useState<string>('ALL');
@@ -575,7 +583,9 @@ export function DailyLogsView({
               {item.actionMeta.label}
             </span>
             <span className="mt-0.5 text-[11px] tabular-nums text-[#7EA5A2]">
-              {viewMode === 'operator' ? item.timeRange : item.shortTime} · {item.durationText}
+              {isAdmin
+                ? `${viewMode === 'operator' ? item.timeRange : item.shortTime} · ${item.durationText}`
+                : item.shortTime}
             </span>
           </div>
         </button>
@@ -584,7 +594,7 @@ export function DailyLogsView({
           <div className="mt-2.5 space-y-1.5 border-t border-[#17363C]/80 pt-2.5 pl-5 text-xs text-[#A9C7C4]">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[#7EA5A2]">
               <span className="font-semibold text-[#D7E8A5] tabular-nums">
-                Saat: {item.timeRange}
+                Saat: {isAdmin ? item.timeRange : item.shortTime}
               </span>
               <span>· {item.shift}</span>
               <span>· {item.jobType}</span>
@@ -594,7 +604,7 @@ export function DailyLogsView({
               )}
             </div>
             <pre className="whitespace-pre-wrap rounded-lg border border-[#17363C] bg-[#061114] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[#D7E8A5]/90">
-              {item.summaryText}
+              {isAdmin ? item.summaryText : stripDurationsForOperator(item.summaryText)}
             </pre>
             {item.description && (
               <div className="text-[11px]">
@@ -793,9 +803,11 @@ export function DailyLogsView({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
-                    <span className="font-bold text-[#46D678]">
-                      {formatTrDuration(group.workMinutes)}
-                    </span>
+                    {isAdmin && (
+                      <span className="font-bold text-[#46D678]">
+                        {formatTrDuration(group.workMinutes)}
+                      </span>
+                    )}
                     <span className="rounded bg-[#0D2B31] px-1.5 py-0.5 font-bold text-[#7EA5A2]">
                       {group.items.length}
                     </span>
