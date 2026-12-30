@@ -49,7 +49,6 @@ import {
   setClientBridgeSecret,
   testSheetsWebhook,
 } from '../../lib/googleSheets';
-import { getJobTypeCardTheme } from '../../lib/jobTypeColors';
 import {
   extractPendingPerformanceLogsFromFaults,
   formatQrBypassRemaining,
@@ -79,7 +78,6 @@ import type {
   ShiftWorkloadConfig,
   TeamMessage,
 } from '../../types/app';
-import { JobTypeIcon } from './JobTypeIcon';
 import { QrScannerModal } from './QrScannerModal';
 
 interface AdminPanelViewProps {
@@ -378,7 +376,8 @@ export function AdminPanelView({
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
   const [panelError, setPanelError] = useState<string | null>(null);
-  const [openAssignGroup, setOpenAssignGroup] = useState<string | null>(null);
+  const [collapsedAssignGroups, setCollapsedAssignGroups] = useState<Record<string, boolean>>({});
+  const [expandedAssignFaultId, setExpandedAssignFaultId] = useState<string | null>(null);
   const [multiTeamFaultId, setMultiTeamFaultId] = useState<string | null>(null);
   const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
   const [adminRejectTarget, setAdminRejectTarget] = useState<{
@@ -1542,484 +1541,386 @@ export function AdminPanelView({
             </div>
 
             {groupedAssignFaults.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/15 bg-[#14171A] py-8 text-center text-xs text-zinc-400">
+              <div className="rounded-2xl border border-dashed border-[#17363C] bg-[#071417] py-8 text-center font-mono text-xs text-[#7EA5A2]">
                 Şu an kapatılmamış arıza bulunmuyor.
               </div>
-            ) : (() => {
-              const focusedAssignEntry = openAssignGroup
-                ? groupedAssignFaults.find(([key]) => key === openAssignGroup) ?? null
-                : null;
-              const remainingAssignEntries = focusedAssignEntry
-                ? groupedAssignFaults.filter(([key]) => key !== focusedAssignEntry[0])
-                : groupedAssignFaults;
+            ) : (
+              <div className="space-y-3">
+                {groupedAssignFaults.map(([jobTypeKey, groupFaults]) => {
+                  const normJt = jobTypeKey.toLocaleUpperCase('tr-TR');
+                  const accent =
+                    normJt.includes('ELEKTRİK') || normJt.includes('ELEKTRIK')
+                      ? '#FFFF00'
+                      : normJt.includes('MEKANİK') || normJt.includes('MEKANIK')
+                        ? '#4CB8C4'
+                        : normJt.includes('GÜVENL') || normJt.includes('GUVENL') || normJt.includes('İSG') || normJt.includes('ISG')
+                          ? '#FB7185'
+                          : normJt.includes('PLANLI')
+                            ? '#F59E0B'
+                            : normJt.includes('TEKRAR') || normJt.includes('EKRAR')
+                              ? '#C084FC'
+                              : '#94A3B8';
+                  const isCollapsed = Boolean(collapsedAssignGroups[jobTypeKey]);
+                  const activeInGroup = groupFaults.filter(
+                    (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
+                  ).length;
 
-              return (
-                <div className="space-y-3.5">
-                  {focusedAssignEntry && (() => {
-                    const [jobTypeKey, groupFaults] = focusedAssignEntry;
-                    const groupTheme = getJobTypeCardTheme(jobTypeKey);
-                    const unassignedCount = groupFaults.filter(
-                      (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
-                    ).length;
-                    const assignedCount = groupFaults.length - unassignedCount;
-
-                    return (
-                      <div
-                        key={`assign-grp-open-${jobTypeKey}`}
-                        className={`overflow-hidden rounded-2xl border-2 shadow-lg ${groupTheme.cardClass}`}
+                  return (
+                    <section
+                      key={`assign-grp-${jobTypeKey}`}
+                      className="overflow-hidden rounded-2xl border border-[#17363C] bg-[#071417]"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        onClick={() =>
+                          setCollapsedAssignGroups((prev) => ({
+                            ...prev,
+                            [jobTypeKey]: !prev[jobTypeKey],
+                          }))
+                        }
+                        className="flex w-full items-center justify-between gap-2 border-b border-[#17363C] bg-[#0A1B1F] px-3.5 py-2.5 text-left font-mono transition-colors hover:bg-[#0D2328]"
                       >
-                        <button
-                          type="button"
-                          aria-expanded="true"
-                          onClick={() => setOpenAssignGroup(null)}
-                          className={`flex min-h-[46px] sm:min-h-[50px] w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left transition-colors ${groupTheme.headerBgClass}`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <ChevronDown
-                              className={`h-4 w-4 shrink-0 ${groupTheme.headerTextClass}`}
-                              aria-hidden="true"
-                            />
-                            <span
-                              className={`truncate font-sans text-[15px] sm:text-base font-extrabold leading-tight tracking-tight ${groupTheme.headerTextClass}`}
-                            >
-                              {jobTypeKey}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ background: accent }}
+                            aria-hidden="true"
+                          />
+                          <span
+                            className="truncate text-xs sm:text-sm font-bold tracking-[0.04em] uppercase"
+                            style={{ color: accent }}
+                          >
+                            {jobTypeKey}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {activeInGroup > 0 && (
+                            <span className="text-[11px] font-bold text-[#46D678] tabular-nums">
+                              {activeInGroup} aktif
                             </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {assignedCount > 0 && (
-                              <span className="inline-flex items-center rounded-xl bg-[#070A0D]/85 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-200 tabular-nums">
-                                {assignedCount} atandı
-                              </span>
-                            )}
-                            <div className="flex min-w-[60px] flex-col items-center justify-center rounded-xl bg-[#070A0D] px-2 py-1">
-                              <span
-                                className={`font-mono text-lg font-black leading-none tabular-nums ${groupTheme.accentTextClass}`}
-                              >
-                                {groupFaults.length}
-                              </span>
-                              <span className="mt-0.5 text-[8px] font-extrabold uppercase tracking-wider text-zinc-300">
-                                arıza
-                              </span>
-                            </div>
-                          </div>
-                        </button>
+                          )}
+                          <span className="rounded bg-[#0D2B31] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[#D7E8A5]">
+                            {groupFaults.length}
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 text-[#7EA5A2] transition-transform ${
+                              isCollapsed ? '-rotate-90' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
 
-                      <div className="divide-y divide-white/10 border-t border-black/25">
-                        {groupFaults.map((fault) => {
-                          const isUnderIntervention = fault.status === 'Müdahalede';
-                          const isBreakPaused = fault.status === 'Duraklatıldı';
-                          const isWaitingApproval = fault.status === 'Kapatma Onayı Bekliyor';
-                          const isLockedByOperator = isUnderIntervention || isBreakPaused;
-                          const effectiveTeam = getEffectiveAssignedTeam(fault);
-                          const isAssigned =
-                            isLockedByOperator ||
-                            isWaitingApproval ||
-                            effectiveTeam.length > 0;
-                          const isMultiPickerOpen = multiTeamFaultId === fault.id;
-                          const selectedOpValue =
-                            assignableOperators.find((op) =>
-                              sameOperatorName(op.name, effectiveTeam[0] ?? fault.preAssignedTo),
-                            )?.name ?? '';
+                      {!isCollapsed && (
+                        <div className="divide-y divide-[#17363C]/70">
+                          {groupFaults.map((fault) => {
+                            const isUnderIntervention = fault.status === 'Müdahalede';
+                            const isBreakPaused = fault.status === 'Duraklatıldı';
+                            const isWaitingApproval = fault.status === 'Kapatma Onayı Bekliyor';
+                            const isWaitingPart = fault.status === 'Parça Bekliyor';
+                            const isWaitingExternal = fault.status === 'Dış Servis Bekleniyor';
+                            const isUrgentSwitch = fault.status === 'Acil Geçiş / Duraklatıldı';
+                            const isHandover =
+                              fault.status === 'Vardiya Devri' || fault.status === 'Arıza Devri';
+                            const isLockedByOperator = isUnderIntervention || isBreakPaused;
+                            const effectiveTeam = getEffectiveAssignedTeam(fault);
+                            const isMultiPickerOpen = multiTeamFaultId === fault.id;
+                            const isRowExpanded =
+                              expandedAssignFaultId === fault.id || isMultiPickerOpen;
 
-                          const toggleTeamMember = (memberName: string) => {
-                            const exists = effectiveTeam.some((n) => sameOperatorName(n, memberName));
-                            const next = exists
-                              ? effectiveTeam.filter((n) => !sameOperatorName(n, memberName))
-                              : [...effectiveTeam, memberName];
-                            void onAssignFaultTeam(fault.id, next);
-                          };
-                          const adminInTeam = effectiveTeam.some((n) =>
-                            sameOperatorName(n, currentAdmin.name),
-                          );
+                            const selectedOpValue =
+                              assignableOperators.find((op) =>
+                                sameOperatorName(op.name, effectiveTeam[0] ?? fault.preAssignedTo),
+                              )?.name ?? '';
 
-                          // Faded & smaller row for already-assigned or in-intervention work orders
-                          if (isAssigned) {
+                            const toggleTeamMember = (memberName: string) => {
+                              const exists = effectiveTeam.some((n) =>
+                                sameOperatorName(n, memberName),
+                              );
+                              const next = exists
+                                ? effectiveTeam.filter((n) => !sameOperatorName(n, memberName))
+                                : [...effectiveTeam, memberName];
+                              void onAssignFaultTeam(fault.id, next);
+                            };
+                            const adminInTeam = effectiveTeam.some((n) =>
+                              sameOperatorName(n, currentAdmin.name),
+                            );
+
+                            const approvalApproved = fault.closeApproval
+                              ? fault.closeApproval.requiredOperators.filter(
+                                  (n) =>
+                                    fault.closeApproval!.approvals[normalizeOperatorName(n)]
+                                      ?.status === 'approved',
+                                ).length
+                              : 0;
+                            const approvalTotal =
+                              fault.closeApproval?.requiredOperators.length ?? 0;
+
+                            const leadText = isWaitingApproval
+                              ? `Onay (${approvalApproved}/${approvalTotal})`
+                              : isBreakPaused
+                                ? `Mola: ${formatShortOperatorName(fault.assignedTo) || 'Op'}`
+                                : isUnderIntervention
+                                  ? `${formatShortOperatorName(fault.assignedTo) || 'Op'}${
+                                      fault.helpers.length > 0 ? ` +${fault.helpers.length}` : ''
+                                    }`
+                                  : effectiveTeam.length >= 2
+                                    ? `Ortak (${effectiveTeam.length}): ${effectiveTeam.map(formatShortOperatorName).join(', ')}`
+                                    : effectiveTeam[0] || fault.preAssignedTo
+                                      ? `Atanan: ${formatShortOperatorName(effectiveTeam[0] ?? fault.preAssignedTo)}`
+                                      : '';
+
+                            const leadColor = isWaitingApproval
+                              ? '#F59E0B'
+                              : isBreakPaused
+                                ? '#FBBF24'
+                                : isUnderIntervention
+                                  ? '#46D678'
+                                  : '#A5B4FC';
+
+                            const leadBg = isWaitingApproval
+                              ? 'rgba(245,158,11,0.16)'
+                              : isBreakPaused
+                                ? 'rgba(251,191,36,0.16)'
+                                : isUnderIntervention
+                                  ? 'rgba(70,214,120,0.16)'
+                                  : 'rgba(165,180,252,0.14)';
+
+                            const rightTag = isWaitingApproval
+                              ? `ONAY`
+                              : isBreakPaused
+                                ? 'MOLA'
+                                : isUnderIntervention
+                                  ? 'ANA'
+                                  : isWaitingPart
+                                    ? 'PARÇA'
+                                    : isWaitingExternal
+                                      ? 'SERVİS'
+                                      : isUrgentSwitch
+                                        ? 'ACİL'
+                                        : isHandover
+                                          ? 'DEVİR'
+                                          : leadText
+                                            ? 'ATANDI'
+                                            : 'AÇIK';
+
+                            const rightColor = isWaitingApproval
+                              ? '#F59E0B'
+                              : isBreakPaused
+                                ? '#FBBF24'
+                                : isUnderIntervention
+                                  ? '#46D678'
+                                  : isWaitingPart || isWaitingExternal
+                                    ? '#FB923C'
+                                    : isUrgentSwitch
+                                      ? '#FB7185'
+                                      : isHandover
+                                        ? '#A5B4FC'
+                                        : leadText
+                                          ? '#4CB8C4'
+                                          : '#7EA5A2';
+
                             return (
                               <div
                                 key={fault.id}
-                                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-3.5 opacity-60 hover:opacity-95 transition-opacity ${
-                                  isBreakPaused
-                                    ? 'bg-[#221608]/80 text-zinc-200'
-                                    : isUnderIntervention
-                                      ? 'bg-[#09231B]/70 text-zinc-200'
-                                      : groupTheme.rowBgClass
-                                }`}
+                                className="px-3.5 py-2.5 sm:px-4 transition-colors hover:bg-[#0B1E23]/60"
                               >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                <button
+                                  type="button"
+                                  aria-expanded={isRowExpanded}
+                                  onClick={() =>
+                                    setExpandedAssignFaultId(
+                                      isRowExpanded && !isMultiPickerOpen ? null : fault.id,
+                                    )
+                                  }
+                                  className="flex w-full items-center justify-between gap-3 text-left"
+                                >
+                                  <div className="flex min-w-0 items-start gap-2.5">
                                     <span
-                                      className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                                        isBreakPaused
-                                          ? 'bg-amber-400'
-                                          : isUnderIntervention
-                                            ? 'bg-emerald-400'
-                                            : 'bg-amber-300'
+                                      className={`mt-1.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full border-2 ${
+                                        isUnderIntervention ? 'animate-pulse' : ''
                                       }`}
+                                      style={{
+                                        borderColor: isUnderIntervention ? '#46D678' : isBreakPaused ? '#FBBF24' : isWaitingPart || isWaitingExternal ? '#FB923C' : accent,
+                                        backgroundColor: isUnderIntervention
+                                          ? '#46D678'
+                                          : isWaitingPart || isWaitingExternal
+                                            ? '#FB923C33'
+                                            : 'transparent',
+                                      }}
                                       aria-hidden="true"
                                     />
-                                    <span className="truncate text-xs font-semibold text-zinc-200">
-                                      {fault.machine}
-                                    </span>
-                                    <span
-                                      className={`font-mono text-[10px] font-semibold ${
-                                        isWaitingApproval
-                                          ? 'text-amber-300'
-                                          : isBreakPaused
-                                            ? 'text-amber-300'
-                                            : isUnderIntervention
-                                              ? 'text-emerald-300'
-                                              : 'text-amber-300'
-                                      }`}
-                                    >
-                                      · {isWaitingApproval
-                                        ? `ONAY BEKLİYOR (${fault.closeApproval ? `${fault.closeApproval.requiredOperators.filter((n) => fault.closeApproval!.approvals[normalizeOperatorName(n)]?.status === 'approved').length}/${fault.closeApproval.requiredOperators.length}` : '0/0'})`
-                                        : isBreakPaused
-                                          ? `DURAKLATILDI (${fault.breakReason || 'Mola'}): ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
-                                          : isUnderIntervention
-                                            ? `Müdahalede: ${formatShortOperatorName(fault.assignedTo) || 'Operatör'}${fault.helpers.length > 0 ? ` (+${fault.helpers.map(formatShortOperatorName).join(', ')})` : ''}`
-                                            : effectiveTeam.length >= 2
-                                              ? `Ortak (${effectiveTeam.length}): ${effectiveTeam.map(formatShortOperatorName).join(', ')}`
-                                              : `Atanan: ${formatShortOperatorName(effectiveTeam[0] ?? fault.preAssignedTo)}`}
-                                    </span>
-                                    {fault.createdAt && (
-                                      <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
-                                        · {formatTrTime(fault.createdAt)}
-                                      </span>
-                                    )}
+                                    <div className="min-w-0">
+                                      <div className="truncate text-[14px] sm:text-[15px] font-bold leading-tight tracking-tight" style={{ color: accent }}>
+                                        {fault.machine}
+                                      </div>
+                                      <div className="mt-1 flex items-center gap-1.5 min-w-0 pb-0.5 text-xs leading-snug text-[#7EA5A2]">
+                                        {leadText && (
+                                          <span
+                                            className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                                              isUnderIntervention && !isBreakPaused && !isWaitingApproval
+                                                ? 'active-op-blink-line'
+                                                : ''
+                                            }`}
+                                            style={{ color: leadColor, background: leadBg }}
+                                          >
+                                            {leadText}
+                                          </span>
+                                        )}
+                                        <span className="truncate">
+                                          {fault.description || (leadText ? '' : 'Açıklama girilmemiş')}
+                                        </span>
+                                      </div>
+                                    </div>
                                   </div>
-                                </div>
 
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  {!isWaitingApproval && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setMultiTeamFaultId(isMultiPickerOpen ? null : fault.id)
-                                      }
-                                      className={`inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border px-2 text-[10px] font-bold ${
-                                        effectiveTeam.length >= 2
-                                          ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                                          : 'border-white/15 bg-[#0D1013] text-zinc-300 hover:border-cyan-400/40'
-                                      }`}
-                                      title="Ortak görevli ekle / çıkar (2+ kişi = çoklu kapatma onayı)"
+                                  <div className="flex shrink-0 flex-col items-end leading-tight font-mono">
+                                    <span
+                                      className="text-[11px] font-extrabold tracking-wide"
+                                      style={{ color: rightColor }}
                                     >
-                                      <Users className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                      <span>
-                                        {effectiveTeam.length >= 2
-                                          ? `Ortak (${effectiveTeam.length})`
-                                          : '+ Ortak'}
-                                      </span>
-                                    </button>
-                                  )}
-                                  {!isLockedByOperator && !isWaitingApproval && effectiveTeam.length <= 1 && (
-                                    <select
-                                      aria-label={`${fault.machine} için görevli değiştir`}
-                                      value={selectedOpValue}
-                                      onChange={(e) =>
-                                        void onAssignFault(fault.id, e.target.value || null)
-                                      }
-                                      className="h-[30px] max-w-[190px] rounded-lg border border-white/15 bg-[#0D1013] px-2 text-[11px] font-medium text-zinc-300 focus:border-[#22D3EE] focus:outline-none"
-                                    >
-                                      <option value="">Atamayı Kaldır</option>
-                                      {operatorsSortedForAssign.map((op) => {
-                                        const load = workloadByName.get(normalizeOperatorName(op.name));
-                                        const schedTag = todayScheduleTagByOpId.get(op.id);
-                                        return (
-                                          <option key={op.id} value={op.name}>
-                                            {formatOperatorSelectOption(op, load, schedTag)}
+                                      {rightTag}
+                                    </span>
+                                    <span className="mt-0.5 text-[11px] tabular-nums text-[#7EA5A2]">
+                                      {fault.createdAt ? formatTrTime(fault.createdAt) : '--:--'}
+                                    </span>
+                                  </div>
+                                </button>
+
+                                {isRowExpanded && (
+                                  <div className="mt-2.5 space-y-2 border-t border-[#17363C]/80 pt-2.5 pl-5">
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[#7EA5A2]">
+                                      {fault.createdAt && (
+                                        <span className="font-semibold text-[#D7E8A5] tabular-nums">
+                                          {formatTrDateAndTime(fault.createdAt)}
+                                        </span>
+                                      )}
+                                      {fault.userName && (
+                                        <span>· Açan: {formatShortOperatorName(fault.userName)}</span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {!isWaitingApproval && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setMultiTeamFaultId(isMultiPickerOpen ? null : fault.id)
+                                          }
+                                          className={`inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold ${
+                                            effectiveTeam.length >= 2
+                                              ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
+                                              : 'border-[#17363C] bg-[#061114] text-[#7EA5A2] hover:text-[#D7E8A5]'
+                                          }`}
+                                        >
+                                          <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                          <span>
+                                            {effectiveTeam.length >= 2
+                                              ? `Ortak (${effectiveTeam.length})`
+                                              : '+ Ortak'}
+                                          </span>
+                                        </button>
+                                      )}
+                                      {!isLockedByOperator && !isWaitingApproval && effectiveTeam.length <= 1 && (
+                                        <select
+                                          aria-label={`${fault.machine} için görevli seç`}
+                                          value={selectedOpValue}
+                                          onChange={(e) =>
+                                            void onAssignFault(fault.id, e.target.value || null)
+                                          }
+                                          className="h-[34px] min-w-[140px] flex-1 sm:flex-none rounded-lg border border-[#17363C] bg-[#061114] px-2.5 text-xs font-semibold text-[#D7E8A5] focus:border-[#22D3EE] focus:outline-none"
+                                        >
+                                          <option value="">
+                                            {effectiveTeam.length > 0 || fault.preAssignedTo
+                                              ? 'Atamayı Kaldır'
+                                              : 'Görevli Seç...'}
                                           </option>
-                                        );
-                                      })}
-                                    </select>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenMachineChangeModal(fault)}
-                                    title="Makine Değiştir"
-                                    aria-label={`${fault.machine} makine değiştir`}
-                                    className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20"
-                                  >
-                                    <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                    <span className="hidden sm:inline">Değiştir</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPendingDeleteFault(fault)}
-                                    title="Arıza Sil"
-                                    aria-label={`${fault.machine} arıza kaydını sil`}
-                                    className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 text-[10px] font-semibold text-red-200 hover:bg-red-500/25"
-                                  >
-                                    <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                    <span className="hidden sm:inline">Arıza Sil</span>
-                                  </button>
-                                </div>
-                                {isMultiPickerOpen && (
-                                  <div className="mt-2 w-full rounded-xl border border-cyan-400/35 bg-[#0D1013] p-2.5 space-y-2">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                      <span className="text-[11px] font-bold text-cyan-200">
-                                        Ortak Görevliler (2+ kişi = Kapatmada Çoklu Onay)
-                                      </span>
+                                          {operatorsSortedForAssign.map((op) => {
+                                            const load = workloadByName.get(
+                                              normalizeOperatorName(op.name),
+                                            );
+                                            const schedTag = todayScheduleTagByOpId.get(op.id);
+                                            return (
+                                              <option key={op.id} value={op.name}>
+                                                {formatOperatorSelectOption(op, load, schedTag)}
+                                              </option>
+                                            );
+                                          })}
+                                        </select>
+                                      )}
                                       <button
                                         type="button"
-                                        onClick={() => toggleTeamMember(currentAdmin.name)}
-                                        className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${
-                                          adminInTeam
-                                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                                            : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-                                        }`}
+                                        onClick={() => onOpenMachineChangeModal(fault)}
+                                        className="inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20"
                                       >
-                                        {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
+                                        <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                        <span>Makine</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setPendingDeleteFault(fault)}
+                                        className="inline-flex h-[34px] shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 text-[11px] font-bold text-red-200 hover:bg-red-500/25"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                        <span>Sil</span>
                                       </button>
                                     </div>
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {operatorsSortedForAssign.map((op) => {
-                                        const selected = effectiveTeam.some((n) =>
-                                          sameOperatorName(n, op.name),
-                                        );
-                                        return (
+
+                                    {isMultiPickerOpen && (
+                                      <div className="rounded-xl border border-[#22D3EE]/35 bg-[#061114] p-2.5 space-y-2">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <span className="text-[11px] font-bold text-[#7dd3fc]">
+                                            Ortak Görevliler (2+ kişi = Kapatmada Çoklu Onay)
+                                          </span>
                                           <button
-                                            key={`team-${fault.id}-${op.id}`}
                                             type="button"
-                                            onClick={() => toggleTeamMember(op.name)}
-                                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                                              selected
-                                                ? 'border-cyan-400 bg-cyan-500/25 text-white'
-                                                : 'border-white/15 bg-[#14171A] text-zinc-300 hover:border-white/35'
+                                            onClick={() => toggleTeamMember(currentAdmin.name)}
+                                            className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${
+                                              adminInTeam
+                                                ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                                : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
                                             }`}
                                           >
-                                            {selected ? '✓ ' : '+ '}
-                                            {formatShortOperatorName(op.name)}
+                                            {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
                                           </button>
-                                        );
-                                      })}
-                                    </div>
+                                        </div>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {operatorsSortedForAssign.map((op) => {
+                                            const selected = effectiveTeam.some((n) =>
+                                              sameOperatorName(n, op.name),
+                                            );
+                                            return (
+                                              <button
+                                                key={`team-${fault.id}-${op.id}`}
+                                                type="button"
+                                                onClick={() => toggleTeamMember(op.name)}
+                                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                                  selected
+                                                    ? 'border-[#22D3EE] bg-[#0D2B31] text-[#D7E8A5]'
+                                                    : 'border-[#17363C] bg-[#071417] text-[#7EA5A2] hover:text-[#D7E8A5]'
+                                                }`}
+                                              >
+                                                {selected ? '✓ ' : '+ '}
+                                                {formatShortOperatorName(op.name)}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
                             );
-                          }
-
-                          // Unassigned open work order — prominent full-size row
-                          return (
-                            <div
-                              key={fault.id}
-                              className={`flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-4 ${groupTheme.rowBgClass}`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <span
-                                    className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${groupTheme.squareClass}`}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate text-sm sm:text-[15px] font-bold text-white">
-                                    {fault.machine}
-                                  </span>
-                                  {fault.status !== 'Açık' && (
-                                    <span className={`font-mono text-[11px] font-semibold ${groupTheme.accentTextClass}`}>
-                                      · {fault.status}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-4 text-[11px] text-zinc-400">
-                                  {fault.createdAt && (
-                                    <span className="font-mono font-semibold text-zinc-200 tabular-nums">
-                                      {formatTrDateAndTime(fault.createdAt)}
-                                    </span>
-                                  )}
-                                  {fault.userName && (
-                                    <span>· Açan: {formatShortOperatorName(fault.userName)}</span>
-                                  )}
-                                </div>
-                                {fault.description && (
-                                  <p className="mt-1 pl-4 text-xs text-zinc-300 line-clamp-1">
-                                    {fault.description}
-                                  </p>
-                                )}
-                              </div>
-
-                              <div className="flex shrink-0 items-center gap-1.5 sm:w-auto">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setMultiTeamFaultId(isMultiPickerOpen ? null : fault.id)
-                                  }
-                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-cyan-400/40 bg-cyan-500/10 px-2.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/20"
-                                  title="Birden fazla ortak görevli ata"
-                                >
-                                  <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span className="hidden sm:inline">+ Ortak</span>
-                                </button>
-                                <select
-                                  aria-label={`${fault.machine} için görevli seç`}
-                                  value={selectedOpValue}
-                                  onChange={(e) =>
-                                    void onAssignFault(fault.id, e.target.value || null)
-                                  }
-                                  className="min-h-[40px] flex-1 sm:w-[235px] sm:flex-none rounded-xl border border-white/15 bg-[#0D1013] px-3 text-xs font-semibold text-white focus:border-[#22D3EE] focus:outline-none"
-                                >
-                                  <option value="">Görevli Seç...</option>
-                                  {operatorsSortedForAssign.map((op) => {
-                                    const load = workloadByName.get(normalizeOperatorName(op.name));
-                                    const schedTag = todayScheduleTagByOpId.get(op.id);
-                                    return (
-                                      <option key={op.id} value={op.name}>
-                                        {formatOperatorSelectOption(op, load, schedTag)}
-                                      </option>
-                                    );
-                                  })}
-                                </select>
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenMachineChangeModal(fault)}
-                                  title="Makine Değiştir"
-                                  aria-label={`${fault.machine} makine değiştir`}
-                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-amber-400/45 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
-                                >
-                                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span className="hidden sm:inline">Makine</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setPendingDeleteFault(fault)}
-                                  title="Arıza Sil"
-                                  aria-label={`${fault.machine} arıza kaydını sil`}
-                                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-red-500/45 bg-red-500/15 px-2.5 text-[11px] font-bold text-red-200 hover:bg-red-500/25"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span>Arıza Sil</span>
-                                </button>
-                              </div>
-                              {isMultiPickerOpen && (
-                                <div className="mt-2 w-full rounded-xl border border-cyan-400/35 bg-[#0D1013] p-2.5 space-y-2">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-[11px] font-bold text-cyan-200">
-                                      Ortak Görevliler (2+ kişi = Kapatmada Çoklu Onay)
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleTeamMember(currentAdmin.name)}
-                                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold ${
-                                        adminInTeam
-                                          ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                                          : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-                                      }`}
-                                    >
-                                      {adminInTeam ? '✓ Siz Eklisiniz' : '+ Beni Ekle'}
-                                    </button>
-                                  </div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {operatorsSortedForAssign.map((op) => {
-                                      const selected = effectiveTeam.some((n) =>
-                                        sameOperatorName(n, op.name),
-                                      );
-                                      return (
-                                        <button
-                                          key={`team-open-${fault.id}-${op.id}`}
-                                          type="button"
-                                          onClick={() => toggleTeamMember(op.name)}
-                                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                                            selected
-                                              ? 'border-cyan-400 bg-cyan-500/25 text-white'
-                                              : 'border-white/15 bg-[#14171A] text-zinc-300 hover:border-white/35'
-                                          }`}
-                                        >
-                                          {selected ? '✓ ' : '+ '}
-                                          {formatShortOperatorName(op.name)}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                      </div>
-                    );
-                  })()}
-
-                  {remainingAssignEntries.length > 0 && (
-                    <div className={focusedAssignEntry ? 'border-t border-white/10 pt-3 space-y-2' : ''}>
-                      {focusedAssignEntry && (
-                        <div className="px-0.5 font-mono text-[11px] font-semibold tracking-[0.08em] text-zinc-400">
-                          DİĞER İŞ TÜRLERİ
+                          })}
                         </div>
                       )}
-                      <div
-                        className={
-                          focusedAssignEntry
-                            ? 'grid grid-cols-2 gap-1.5 sm:grid-cols-3'
-                            : 'grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5'
-                        }
-                      >
-                        {remainingAssignEntries.map(([jobTypeKey, groupFaults]) => {
-                          const groupTheme = getJobTypeCardTheme(jobTypeKey);
-                          const unassignedCount = groupFaults.filter(
-                            (f) => f.status !== 'Müdahalede' && !f.preAssignedTo,
-                          ).length;
-                          const assignedCount = groupFaults.length - unassignedCount;
-
-                          return (
-                            <button
-                              key={`assign-grp-${jobTypeKey}`}
-                              type="button"
-                              aria-expanded="false"
-                              onClick={() => setOpenAssignGroup(jobTypeKey)}
-                              className={`flex flex-col justify-between text-left shadow-md transition-transform active:scale-[0.98] ${groupTheme.headerBgClass} ${
-                                focusedAssignEntry
-                                  ? 'min-h-[72px] rounded-lg p-2.5'
-                                  : 'min-h-[112px] sm:min-h-[128px] rounded-xl p-3.5 sm:p-4'
-                              }`}
-                            >
-                              <div className="flex w-full items-start justify-between gap-1.5">
-                                <JobTypeIcon
-                                  jobType={jobTypeKey}
-                                  className={`shrink-0 ${groupTheme.headerTextClass} ${
-                                    focusedAssignEntry ? 'h-5 w-5' : 'h-7 w-7 sm:h-8 sm:w-8'
-                                  }`}
-                                />
-                                <div className="flex flex-col items-end gap-1">
-                                  <div className="flex items-baseline gap-1 rounded-lg bg-[#070A0D]/90 px-2 py-0.5 shadow-sm">
-                                    <span
-                                      className={`font-mono font-black leading-none tabular-nums ${groupTheme.accentTextClass} ${
-                                        focusedAssignEntry ? 'text-sm' : 'text-xl sm:text-2xl'
-                                      }`}
-                                    >
-                                      {groupFaults.length}
-                                    </span>
-                                    {!focusedAssignEntry && (
-                                      <span className="text-[9px] font-extrabold uppercase tracking-wider text-zinc-300">
-                                        arıza
-                                      </span>
-                                    )}
-                                  </div>
-                                  {assignedCount > 0 && !focusedAssignEntry && (
-                                    <span className="rounded-md bg-[#070A0D]/85 px-1.5 py-0.5 font-mono text-[9px] font-bold text-zinc-200 tabular-nums">
-                                      {assignedCount} atandı
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <span
-                                className={`mt-2.5 block line-clamp-2 font-sans uppercase leading-tight tracking-tight ${groupTheme.headerTextClass} ${
-                                  focusedAssignEntry
-                                    ? 'text-xs font-extrabold'
-                                    : 'text-[13px] sm:text-[15px] font-extrabold'
-                                }`}
-                              >
-                                {jobTypeKey}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
           </section>
         </div>
       )}
