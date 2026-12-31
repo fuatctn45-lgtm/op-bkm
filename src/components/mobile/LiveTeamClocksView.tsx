@@ -650,7 +650,7 @@ export function LiveTeamClocksView({
   return (
     <div
       className="flex flex-1 flex-col gap-5 rounded-2xl px-4 py-5 font-mono sm:px-6 sm:py-6"
-      style={{ background: '#081A1E', color: '#D7E8A5' }}
+      style={{ background: 'var(--app-surface, #081A1E)', color: 'var(--app-text, #D7E8A5)' }}
     >
       {/* Top header + horizontal shift filter pills matching approved mockup */}
       <div className="space-y-2.5">

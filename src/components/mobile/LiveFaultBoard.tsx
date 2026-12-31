@@ -766,7 +766,7 @@ export function LiveFaultBoard({
         <div
           className="flex flex-1 flex-col gap-4 rounded-2xl px-3.5 py-4 font-mono sm:px-6 sm:py-5"
           style={{
-            background: '#081A1E',
+            background: 'var(--app-surface, #081A1E)',
             color: '#D7E8A5',
             border: '1px solid rgba(126,165,162,0.16)',
           }}
@@ -1003,7 +1003,7 @@ export function LiveFaultBoard({
               onClick={(e) => e.stopPropagation()}
               className="flex min-h-[55dvh] max-h-full w-full max-w-lg flex-col overflow-hidden overflow-y-auto rounded-2xl border shadow-2xl"
               style={{
-                background: '#0B2126',
+                background: 'var(--app-surface-2, #0B2126)',
                 borderColor: isBreakPaused
                   ? 'rgba(251,191,36,0.55)'
                   : isUnderIntervention
@@ -1137,7 +1137,7 @@ export function LiveFaultBoard({
                   className="rounded-xl border px-4 py-4"
                   style={{
                     borderColor: 'rgba(126,165,162,0.24)',
-                    background: '#081A1E',
+                    background: 'var(--app-surface, #081A1E)',
                   }}
                 >
                   <p

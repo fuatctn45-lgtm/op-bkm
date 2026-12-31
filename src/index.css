@@ -300,97 +300,150 @@
 /* Default theme (#070A0D) sets NO data-app-theme attribute, so it stays 100% untouched. */
 
 html[data-app-theme="custom-dark"],
-html[data-app-theme="custom-dark"] body {
+html[data-app-theme="custom-dark"] body,
+html[data-app-theme="custom-dark"] #root {
   background-color: var(--app-bg);
   background-image: none;
   color: var(--app-text);
 }
 
-html[data-app-theme="custom-dark"] [class*="bg-[#070A0D]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#070a0d]"] {
+html[data-app-theme="custom-dark"] [class^="bg-[#070a0d]" i],
+html[data-app-theme="custom-dark"] [class*=" bg-[#070a0d]" i],
+html[data-app-theme="custom-dark"] [class^="bg-[#040e11]" i],
+html[data-app-theme="custom-dark"] [class*=" bg-[#040e11]" i] {
   background-color: var(--app-bg) !important;
 }
 
-html[data-app-theme="custom-dark"] [class*="bg-[#061114]"] {
+html[data-app-theme="custom-dark"] [class^="bg-[#061114]" i],
+html[data-app-theme="custom-dark"] [class*=" bg-[#061114]" i] {
   background-color: var(--app-header) !important;
 }
 
-html[data-app-theme="custom-dark"] [class*="bg-[#071417]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#0B171A]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#0B1E23]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#0D1013]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#0D1014]"] {
+html[data-app-theme="custom-dark"] [class^="bg-[#0" i]:not([class^="bg-[#00" i]):not([class*="bg-[#061114]" i]):not([class*="bg-[#070a0d]" i]):not([class*="bg-[#040e11]" i]),
+html[data-app-theme="custom-dark"] [class*=" bg-[#0" i]:not([class*=" bg-[#00" i]):not([class*=" bg-[#061114]" i]):not([class*=" bg-[#070a0d]" i]):not([class*=" bg-[#040e11]" i]),
+html[data-app-theme="custom-dark"] [class^="bg-[#1" i],
+html[data-app-theme="custom-dark"] [class*=" bg-[#1" i] {
   background-color: var(--app-surface) !important;
 }
 
-html[data-app-theme="custom-dark"] [class*="bg-[#14171A]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#191E22]"],
-html[data-app-theme="custom-dark"] [class*="bg-[#1B1F24]"] {
+html[data-app-theme="custom-dark"] [class^="bg-gradient-to-"],
+html[data-app-theme="custom-dark"] [class*=" bg-gradient-to-"] {
+  background-image: none !important;
   background-color: var(--app-surface-2) !important;
 }
 
+/* ==================== LIGHT / BRIGHT BACKGROUND THEMES (#FFFF00, #F5F5F5, #E8F2C1, ...) ==================== */
 html[data-app-theme="light"],
-html[data-app-theme="light"] body {
+html[data-app-theme="light"] body,
+html[data-app-theme="light"] #root {
   background-color: var(--app-bg);
   background-image: none;
   color: var(--app-text);
 }
 
-html[data-app-theme="light"] [class*="bg-[#070A0D]"],
-html[data-app-theme="light"] [class*="bg-[#070a0d]"],
-html[data-app-theme="light"] [class*="bg-[#040E11]"] {
+/* Main page & header / bottom nav */
+html[data-app-theme="light"] [class^="bg-[#070a0d]" i],
+html[data-app-theme="light"] [class*=" bg-[#070a0d]" i],
+html[data-app-theme="light"] [class^="bg-[#040e11]" i],
+html[data-app-theme="light"] [class*=" bg-[#040e11]" i] {
   background-color: var(--app-bg) !important;
 }
 
-html[data-app-theme="light"] [class*="bg-[#061114]"] {
+html[data-app-theme="light"] [class^="bg-[#061114]" i],
+html[data-app-theme="light"] [class*=" bg-[#061114]" i] {
   background-color: var(--app-header) !important;
 }
 
-html[data-app-theme="light"] [class*="bg-[#071417]"],
-html[data-app-theme="light"] [class*="bg-[#0B171A]"],
-html[data-app-theme="light"] [class*="bg-[#0B1E23]"],
-html[data-app-theme="light"] [class*="bg-[#0B1E24]"],
-html[data-app-theme="light"] [class*="bg-[#0B0E11]"],
-html[data-app-theme="light"] [class*="bg-[#0B0F13]"],
-html[data-app-theme="light"] [class*="bg-[#0A0D10]"],
-html[data-app-theme="light"] [class*="bg-[#0D1013]"],
-html[data-app-theme="light"] [class*="bg-[#0D1014]"],
-html[data-app-theme="light"] [class*="bg-[#0D1115]"],
-html[data-app-theme="light"] [class*="bg-[#0D1419]"],
-html[data-app-theme="light"] [class*="bg-[#0E1318]"],
-html[data-app-theme="light"] [class*="bg-[#0F121A]"] {
+/* ALL dark #0xxxxx and #1xxxxx cards, rows, panels, inputs, sheets (never touches #00ffff or hover:) */
+html[data-app-theme="light"] [class^="bg-[#0" i]:not([class^="bg-[#00" i]):not([class^="bg-[#061114]" i]):not([class^="bg-[#070a0d]" i]):not([class^="bg-[#040e11]" i]),
+html[data-app-theme="light"] [class*=" bg-[#0" i]:not([class*=" bg-[#00" i]):not([class*=" bg-[#061114]" i]):not([class*=" bg-[#070a0d]" i]):not([class*=" bg-[#040e11]" i]) {
   background-color: var(--app-surface) !important;
 }
 
-html[data-app-theme="light"] [class*="bg-[#0D2B31]"],
-html[data-app-theme="light"] [class*="bg-[#0B2024]"],
-html[data-app-theme="light"] [class*="bg-[#0F242A]"],
-html[data-app-theme="light"] [class*="bg-[#122931]"],
-html[data-app-theme="light"] [class*="bg-[#14171A]"],
-html[data-app-theme="light"] [class*="bg-[#191E22]"],
-html[data-app-theme="light"] [class*="bg-[#1B1F24]"],
-html[data-app-theme="light"] [class*="bg-[#15191F]"],
-html[data-app-theme="light"] [class*="bg-[#12161A]"],
-html[data-app-theme="light"] [class*="bg-[#111417]"] {
+html[data-app-theme="light"] [class^="bg-[#1" i],
+html[data-app-theme="light"] [class*=" bg-[#1" i] {
   background-color: var(--app-surface-2) !important;
 }
 
-html[data-app-theme="light"] [class*="border-[#17363C]"],
+/* Dark chat bubbles */
+html[data-app-theme="light"] [class^="bg-[#241b0a]" i],
+html[data-app-theme="light"] [class*=" bg-[#241b0a]" i],
+html[data-app-theme="light"] [class^="bg-[#26160b]" i],
+html[data-app-theme="light"] [class*=" bg-[#26160b]" i] {
+  background-color: var(--app-surface-2) !important;
+}
+
+/* ALL dark gradient fault cards (keeps colored border & badge header intact!) */
+html[data-app-theme="light"] [class^="bg-gradient-to-"],
+html[data-app-theme="light"] [class*=" bg-gradient-to-"] {
+  background-image: none !important;
+  background-color: var(--app-surface) !important;
+}
+
+/* Standard dark Tailwind boxes & subtle overlays (keeps modal backdrop bg-black/70+ untouched) */
+html[data-app-theme="light"] [class^="bg-zinc-900"],
+html[data-app-theme="light"] [class*=" bg-zinc-900"],
+html[data-app-theme="light"] [class^="bg-zinc-800"],
+html[data-app-theme="light"] [class*=" bg-zinc-800"],
+html[data-app-theme="light"] [class^="bg-slate-900"],
+html[data-app-theme="light"] [class*=" bg-slate-900"],
+html[data-app-theme="light"] [class^="bg-slate-800"],
+html[data-app-theme="light"] [class*=" bg-slate-800"],
+html[data-app-theme="light"] [class^="bg-black/20"],
+html[data-app-theme="light"] [class*=" bg-black/20"],
+html[data-app-theme="light"] [class^="bg-black/30"],
+html[data-app-theme="light"] [class*=" bg-black/30"],
+html[data-app-theme="light"] [class^="bg-black/35"],
+html[data-app-theme="light"] [class*=" bg-black/35"],
+html[data-app-theme="light"] [class^="bg-black/40"],
+html[data-app-theme="light"] [class*=" bg-black/40"],
+html[data-app-theme="light"] [class^="bg-black/50"],
+html[data-app-theme="light"] [class*=" bg-black/50"] {
+  background-color: rgba(15, 23, 42, 0.06) !important;
+}
+
+html[data-app-theme="light"] [class^="bg-white/5"],
+html[data-app-theme="light"] [class*=" bg-white/5"],
+html[data-app-theme="light"] [class^="bg-white/10"],
+html[data-app-theme="light"] [class*=" bg-white/10"],
+html[data-app-theme="light"] [class*="bg-white/[0.0"] {
+  background-color: rgba(15, 23, 42, 0.05) !important;
+}
+
+/* Soft tinted alert boxes instead of very dark emerald/amber/red 950 backgrounds */
+html[data-app-theme="light"] [class*="bg-emerald-950"] {
+  background-color: rgba(16, 185, 129, 0.16) !important;
+}
+html[data-app-theme="light"] [class*="bg-amber-950"] {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+}
+html[data-app-theme="light"] [class*="bg-red-950"] {
+  background-color: rgba(239, 68, 68, 0.15) !important;
+}
+html[data-app-theme="light"] [class*="bg-cyan-950"],
+html[data-app-theme="light"] [class*="bg-sky-950"] {
+  background-color: rgba(14, 165, 233, 0.15) !important;
+}
+
+/* Borders & dividers */
+html[data-app-theme="light"] [class*="border-[#17363C]" i],
 html[data-app-theme="light"] [class*="border-white/10"],
 html[data-app-theme="light"] [class*="border-white/15"],
+html[data-app-theme="light"] [class*="border-white/20"],
 html[data-app-theme="light"] [class*="border-white/5"] {
   border-color: var(--app-border) !important;
 }
 
-html[data-app-theme="light"] [class*="divide-white/10"] > :not(:first-child) {
+html[data-app-theme="light"] [class*="divide-white/10"] > :not(:first-child),
+html[data-app-theme="light"] [class*="divide-[#17363C]" i] > :not(:first-child) {
   border-color: var(--app-border) !important;
 }
 
-/* Readable dark ink on light backgrounds (preserve white text on solid dark/colored badges) */
+/* High-contrast dark ink on bright backgrounds */
 html[data-app-theme="light"] .text-white,
 html[data-app-theme="light"] .text-zinc-100,
 html[data-app-theme="light"] .text-zinc-200,
-html[data-app-theme="light"] [class*="text-[#D7E8A5]"] {
+html[data-app-theme="light"] [class*="text-[#D7E8A5]" i] {
   color: var(--app-text) !important;
 }
 
@@ -400,31 +453,43 @@ html[data-app-theme="light"] .text-zinc-300 {
 
 html[data-app-theme="light"] .text-zinc-400,
 html[data-app-theme="light"] .text-zinc-500,
-html[data-app-theme="light"] [class*="text-[#7EA5A2]"] {
+html[data-app-theme="light"] [class*="text-[#7EA5A2]" i] {
   color: var(--app-muted) !important;
 }
 
 /* Sharpen accent text on bright backgrounds (e.g. #FFFF00, #E8F2C1) */
-html[data-app-theme="light"] [class*="text-[#22D3EE]"] {
+html[data-app-theme="light"] [class*="text-[#22D3EE]" i] {
   color: #0e7490 !important;
 }
 
-html[data-app-theme="light"] [class*="text-[#46D678]"],
+html[data-app-theme="light"] [class*="text-[#46D678]" i],
 html[data-app-theme="light"] .text-emerald-300,
 html[data-app-theme="light"] .text-emerald-400,
 html[data-app-theme="light"] .text-emerald-200 {
   color: #047857 !important;
 }
 
+html[data-app-theme="light"] [class*="text-[#E2D86A]" i],
+html[data-app-theme="light"] [class*="text-[#F4EC8A]" i] {
+  color: #854d0e !important;
+}
+
+html[data-app-theme="light"] [class*="text-[#67CCD6]" i],
+html[data-app-theme="light"] [class*="text-[#7DD3FC]" i] {
+  color: #0e7490 !important;
+}
+
 html[data-app-theme="light"] .text-amber-200,
 html[data-app-theme="light"] .text-amber-300,
-html[data-app-theme="light"] .text-amber-400 {
+html[data-app-theme="light"] .text-amber-400,
+html[data-app-theme="light"] [class*="text-[#E2A85C]" i] {
   color: #92400e !important;
 }
 
 html[data-app-theme="light"] .text-red-200,
 html[data-app-theme="light"] .text-red-300,
-html[data-app-theme="light"] .text-red-400 {
+html[data-app-theme="light"] .text-red-400,
+html[data-app-theme="light"] [class*="text-[#E06C6C]" i] {
   color: #991b1b !important;
 }
 
@@ -433,14 +498,21 @@ html[data-app-theme="light"] [class*="bg-red-500"]:not([class*="bg-red-500/"]),
 html[data-app-theme="light"] [class*="bg-red-600"]:not([class*="bg-red-600/"]),
 html[data-app-theme="light"] [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]),
 html[data-app-theme="light"] [class*="bg-blue-600"]:not([class*="bg-blue-600/"]),
-html[data-app-theme="light"] [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]) {
+html[data-app-theme="light"] [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]),
+html[data-app-theme="light"] [class*="bg-[#C84343]" i] {
   color: #ffffff !important;
 }
 
 html[data-app-theme="light"] [class*="bg-red-500"]:not([class*="bg-red-500/"]) *,
 html[data-app-theme="light"] [class*="bg-red-600"]:not([class*="bg-red-600/"]) *,
-html[data-app-theme="light"] [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]) * {
+html[data-app-theme="light"] [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]) *,
+html[data-app-theme="light"] [class*="bg-[#C84343]" i] * {
   color: #ffffff !important;
+}
+
+/* Keep exact dark text on OperatorSettingsModal live preview swatch chips */
+html[data-app-theme="light"] [class*="placeholder:text-zinc-"]::placeholder {
+  color: rgba(15, 23, 42, 0.45) !important;
 }
 
 @media print {
