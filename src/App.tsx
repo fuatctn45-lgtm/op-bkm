@@ -15,7 +15,6 @@ import {
   Home,
   KeyRound,
   MessageSquare,
-  Palette,
   PauseCircle,
   RefreshCw,
   ShieldCheck,
@@ -29,11 +28,6 @@ import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
 import type { MachineOption } from './components/mobile/MachineChangeModal';
 import { SplashOverlay } from './components/mobile/SplashOverlay';
-import {
-  applyBgColorTheme,
-  loadSavedBgColor,
-  saveBgColor,
-} from './lib/themeSettings';
 
 const ActiveJobView = lazy(() =>
   import('./components/mobile/ActiveJobView').then((m) => ({ default: m.ActiveJobView })),
@@ -49,11 +43,6 @@ const DailyLogsView = lazy(() =>
 );
 const MachineChangeModal = lazy(() =>
   import('./components/mobile/MachineChangeModal').then((m) => ({ default: m.MachineChangeModal })),
-);
-const OperatorSettingsModal = lazy(() =>
-  import('./components/mobile/OperatorSettingsModal').then((m) => ({
-    default: m.OperatorSettingsModal,
-  })),
 );
 const QrScannerModal = lazy(() =>
   import('./components/mobile/QrScannerModal').then((m) => ({ default: m.QrScannerModal })),
@@ -315,8 +304,6 @@ export default function App() {
   const [approvalRejectError, setApprovalRejectError] = useState<string | null>(null);
   const [approvalActionBusyId, setApprovalActionBusyId] = useState<string | null>(null);
   const [machineChangeTargetFault, setMachineChangeTargetFault] = useState<FaultRecord | null>(null);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [bgColor, setBgColor] = useState<string>(() => loadSavedBgColor());
   const [factoryMachines, setFactoryMachines] = useState<MachineOption[]>([]);
   const [dailyCleanupStatus, setDailyCleanupStatus] = useState<DailyCleanupStatus>({
     lastRunDate: null,
@@ -765,9 +752,6 @@ export default function App() {
       return;
     }
     setChatReadState(loadChatReadState(currentOperator.id));
-    const savedColor = loadSavedBgColor(currentOperator.id);
-    setBgColor(savedColor);
-    applyBgColorTheme(savedColor);
   }, [currentOperator?.id]);
 
   // Compute unread team messages from other operators (persists across refreshes & PIN switches)
@@ -2292,16 +2276,6 @@ export default function App() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowSettingsModal(true)}
-              aria-label="Ayarlar ve Arka Plan Rengi"
-              title="Ayarlar · Arka Plan Rengi"
-              className="flex h-[38px] w-[38px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-lg border border-white/15 bg-[#14171A] text-[#22D3EE] transition-colors hover:border-[#22D3EE]/50 hover:bg-[#191E22] shrink-0"
-            >
-              <Palette className="h-4 w-4" aria-hidden="true" />
-            </button>
-
             <PWAInstallButton />
             <button
               type="button"
@@ -2310,7 +2284,7 @@ export default function App() {
               className="inline-flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#14171A] px-2 sm:px-3 text-xs font-semibold text-zinc-100 transition-colors hover:border-white/30 hover:bg-[#191E22] whitespace-nowrap shrink-0"
             >
               <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
-              <span className="max-w-[70px] sm:max-w-[130px] truncate">
+              <span className="max-w-[92px] sm:max-w-[130px] truncate">
                 {formatShortOperatorName(currentOperator.name)}
               </span>
             </button>
@@ -3392,21 +3366,6 @@ export default function App() {
               setActiveTab('faults');
             }}
             onClose={() => setWelcomeAssignedTasks(null)}
-          />
-        </Suspense>
-      )}
-
-      {showSettingsModal && currentOperator && (
-        <Suspense fallback={null}>
-          <OperatorSettingsModal
-            operator={currentOperator}
-            currentBgColor={bgColor}
-            onChangeBgColor={(hex) => {
-              const saved = saveBgColor(hex, currentOperator.id);
-              setBgColor(saved);
-            }}
-            onSwitchOperator={handleOperatorSwitch}
-            onClose={() => setShowSettingsModal(false)}
           />
         </Suspense>
       )}

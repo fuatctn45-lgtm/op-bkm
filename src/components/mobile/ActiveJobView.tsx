@@ -165,7 +165,7 @@ export function ActiveJobView({
       <div
         className="mx-auto max-w-xl rounded-2xl p-6 text-center font-mono"
         style={{
-          background: 'var(--app-surface, #081A1E)',
+          background: '#081A1E',
           border: '1px solid rgba(126,165,162,0.18)',
           color: '#D7E8A5',
         }}
@@ -298,7 +298,7 @@ export function ActiveJobView({
     <div
       className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-2xl px-4 py-5 font-mono sm:px-6 sm:py-6"
       style={{
-        background: 'var(--app-surface, #081A1E)',
+        background: '#081A1E',
         color: '#D7E8A5',
         border: '1px solid rgba(126,165,162,0.16)',
       }}
@@ -446,7 +446,7 @@ export function ActiveJobView({
           <div className="grid grid-cols-2 gap-2.5 text-left text-xs">
             <div
               className="rounded-lg border p-3"
-              style={{ background: 'var(--app-surface, #081A1E)', borderColor: 'rgba(251,191,36,0.3)' }}
+              style={{ background: '#081A1E', borderColor: 'rgba(251,191,36,0.3)' }}
             >
               <div style={{ color: '#FBBF24' }}>MOLA</div>
               <div className="mt-0.5 text-lg font-bold tabular-nums" style={{ color: '#FDE047' }}>
@@ -455,7 +455,7 @@ export function ActiveJobView({
             </div>
             <div
               className="rounded-lg border p-3"
-              style={{ background: 'var(--app-surface, #081A1E)', borderColor: 'rgba(126,165,162,0.2)' }}
+              style={{ background: '#081A1E', borderColor: 'rgba(126,165,162,0.2)' }}
             >
               <div style={{ color: '#7EA5A2' }}>DURDURULAN</div>
               <div className="mt-0.5 text-lg font-bold tabular-nums" style={{ color: '#BFEAE3' }}>
@@ -526,7 +526,7 @@ export function ActiveJobView({
                     placeholder="Örn: Kayış gerginliği ayarlandı, rulman sökümüne yardım edildi..."
                     className="w-full rounded-xl border px-3 py-2 text-xs sm:text-sm outline-none disabled:opacity-50"
                     style={{
-                      background: 'var(--app-surface, #081A1E)',
+                      background: '#081A1E',
                       borderColor: 'rgba(126,165,162,0.28)',
                       color: '#E2EFEA',
                     }}
@@ -641,7 +641,7 @@ export function ActiveJobView({
             placeholder="Örn: Sensör kablosu yenilendi, söküme yardım edildi..."
             className="w-full rounded-xl border px-3 py-2 text-xs sm:text-sm outline-none disabled:opacity-50"
             style={{
-              background: 'var(--app-surface, #081A1E)',
+              background: '#081A1E',
               borderColor: 'rgba(126,165,162,0.28)',
               color: '#E2EFEA',
             }}
@@ -817,7 +817,7 @@ export function ActiveJobView({
             onClick={(e) => e.stopPropagation()}
             className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border p-5 pb-safe-sheet shadow-2xl sm:rounded-2xl sm:pb-6"
             style={{
-              background: 'var(--app-surface-2, #0B2126)',
+              background: '#0B2126',
               borderColor: 'rgba(251,191,36,0.45)',
             }}
           >
@@ -898,7 +898,7 @@ export function ActiveJobView({
             onClick={(e) => e.stopPropagation()}
             className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border p-5 pb-safe-sheet shadow-2xl sm:rounded-2xl sm:pb-6"
             style={{
-              background: 'var(--app-surface-2, #0B2126)',
+              background: '#0B2126',
               borderColor: `${pendingMeta.color}66`,
             }}
           >
@@ -960,7 +960,7 @@ export function ActiveJobView({
                 }
                 className="mt-1.5 w-full rounded-xl border p-3 text-xs sm:text-sm outline-none"
                 style={{
-                  background: 'var(--app-surface, #081A1E)',
+                  background: '#081A1E',
                   borderColor: isUrgentVariation
                     ? urgentNoteCheck.valid
                       ? 'rgba(70,214,120,0.5)'
