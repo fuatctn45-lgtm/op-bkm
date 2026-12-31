@@ -34,6 +34,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { AdminQuotaPanel } from './AdminQuotaPanel';
 import { AdminShiftSchedulePanel } from './AdminShiftSchedulePanel';
 import { AdminShiftWorkloadPanel } from './AdminShiftWorkloadPanel';
+import { AdminTargetedPushPanel } from './AdminTargetedPushPanel';
 import { getOperatorTodayScheduleTag } from '../../lib/shiftSchedule';
 import type { ActiveOperatorJobInfo } from '../../lib/shiftWorkload';
 import { subscribeClientQuotaStats } from '../../lib/quotaTracker';
@@ -3192,6 +3193,11 @@ export function AdminPanelView({
                     {pushFeedback.text}
                   </div>
                 )}
+
+                <AdminTargetedPushPanel
+                  sheetsWebhookUrl={sheetsWebhookUrl}
+                  operators={operators}
+                />
               </div>
 
               {archivedFaults.length > 0 && (

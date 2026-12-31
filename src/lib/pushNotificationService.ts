@@ -137,7 +137,7 @@ export async function showLocalFaultNotification(
 ): Promise<boolean> {
   if (getNotificationPermissionState() !== 'granted') return false;
   const appBaseUrl = resolveAppBaseUrl();
-  const icon = `${appBaseUrl}notification-icon.png?v=akg3`;
+  const icon = `${appBaseUrl}notification-icon.png?v=akg4`;
   const badge = `${appBaseUrl}notification-badge.png?v=akg3`;
   const targetTab = meta?.tab || (meta?.type === 'team_chat' ? 'chat' : '');
   const targetUrl = targetTab
@@ -201,6 +201,19 @@ function getDevicePlatformLabel(): string {
   return 'desktop';
 }
 
+export interface PushDeviceRecord {
+  operatorId: string;
+  operatorName: string;
+  discipline: string;
+  role: string;
+  token: string;
+  platform: string;
+  updatedAt?: string;
+  source?: 'sheet' | 'firestore';
+}
+
+export type PushTargetMode = 'operator' | 'device' | 'discipline' | 'all';
+
 export async function postToPushWebhook(
   webhookUrl: string,
   payload: Record<string, unknown>,
@@ -209,6 +222,8 @@ export async function postToPushWebhook(
   sent?: number;
   failed?: number;
   tokensCount?: number;
+  matchedCount?: number;
+  tokens?: PushDeviceRecord[];
   skipped?: boolean;
   error?: string;
 }> {
@@ -236,6 +251,8 @@ export async function postToPushWebhook(
         sent?: number;
         failed?: number;
         tokensCount?: number;
+        matchedCount?: number;
+        tokens?: PushDeviceRecord[];
         skipped?: boolean;
         error?: string;
       };
@@ -245,6 +262,8 @@ export async function postToPushWebhook(
           sent: parsed.sent,
           failed: parsed.failed,
           tokensCount: parsed.tokensCount,
+          matchedCount: parsed.matchedCount,
+          tokens: Array.isArray(parsed.tokens) ? parsed.tokens : undefined,
           skipped: parsed.skipped,
         };
       }
@@ -619,4 +638,86 @@ export async function triggerShiftEndWarningPushViaWebhook(
     title,
     body,
   });
+}
+
+export async function listPushTokensViaWebhook(
+  sheetsWebhookUrl: string,
+): Promise<{
+  ok: boolean;
+  tokens: PushDeviceRecord[];
+  needsScriptUpdate?: boolean;
+  error?: string;
+}> {
+  if (!sheetsWebhookUrl.trim()) {
+    return { ok: false, tokens: [], error: 'Apps Script Web App adresi tanımlı değil.' };
+  }
+  const res = await postToPushWebhook(sheetsWebhookUrl, {
+    action: 'list_push_tokens',
+  });
+  if (!res.ok) {
+    return { ok: false, tokens: [], error: res.error };
+  }
+  if (!Array.isArray(res.tokens)) {
+    return { ok: false, tokens: [], needsScriptUpdate: true };
+  }
+  return {
+    ok: true,
+    tokens: res.tokens
+      .filter((t) => t && typeof t.token === 'string' && t.token.trim().length > 0)
+      .map((t) => ({
+        ...t,
+        source: 'sheet' as const,
+      })),
+  };
+}
+
+export async function sendTargetedPushViaWebhook(
+  sheetsWebhookUrl: string,
+  input: {
+    mode: PushTargetMode;
+    targetOperatorId?: string;
+    targetOperatorName?: string;
+    targetToken?: string;
+    targetDiscipline?: 'Elektrik' | 'Mekanik';
+    title: string;
+    body: string;
+    tab?: 'active' | 'chat' | 'performance' | 'logs';
+  },
+): Promise<{
+  ok: boolean;
+  sent?: number;
+  failed?: number;
+  matchedCount?: number;
+  tokensCount?: number;
+  needsScriptUpdate?: boolean;
+  error?: string;
+}> {
+  const cleanedTitle = input.title.trim().slice(0, 80) || 'Admin Bildirimi';
+  const cleanedBody = input.body.trim().slice(0, 240);
+  if (!cleanedBody) {
+    return { ok: false, error: 'Lütfen bildirim mesajını yazın.' };
+  }
+  const res = await postToPushWebhook(sheetsWebhookUrl, {
+    action: 'send_targeted_push',
+    mode: input.mode,
+    targetOperatorId: input.targetOperatorId || '',
+    targetOperatorName: input.targetOperatorName || '',
+    targetToken: input.targetToken || '',
+    targetDiscipline: input.targetDiscipline || '',
+    title: cleanedTitle,
+    body: cleanedBody,
+    tab: input.tab || 'active',
+  });
+  if (!res.ok) return res;
+  // If deployed Apps Script doesn't have send_targeted_push yet, it falls through
+  // to the generic sheet writer returning { ok: true } without sent/tokensCount.
+  if (typeof res.sent !== 'number' && typeof res.matchedCount !== 'number') {
+    return {
+      ok: false,
+      needsScriptUpdate: true,
+      error:
+        'Hedefli gönderim için yukarıdaki güncel Apps Script kodunu Google Sheets → Apps Script içine yapıştırıp Yeni sürüm olarak dağıtın.',
+    };
+  }
+  return res;
 }

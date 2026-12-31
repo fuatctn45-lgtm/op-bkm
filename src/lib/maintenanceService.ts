@@ -6381,6 +6381,51 @@ export async function saveOperatorPushToken(input: {
   }
 }
 
+export async function fetchOperatorPushTokens(): Promise<
+  {
+    operatorId: string;
+    operatorName: string;
+    discipline: string;
+    role: string;
+    token: string;
+    platform: string;
+    updatedAt?: string;
+    source: 'firestore';
+  }[]
+> {
+  try {
+    const snap = await getDocs(query(collection(db, 'bildirimTokenlari'), limit(200)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const token = typeof data.token === 'string' ? data.token.trim() : '';
+        if (!token) return null;
+        const ts = data.updatedAt as { toDate?: () => Date } | undefined;
+        let updatedAt: string | undefined;
+        if (ts && typeof ts.toDate === 'function') {
+          try {
+            updatedAt = ts.toDate().toISOString();
+          } catch {
+            updatedAt = undefined;
+          }
+        }
+        return {
+          operatorId: typeof data.operatorId === 'string' ? data.operatorId : '',
+          operatorName: typeof data.operatorName === 'string' ? data.operatorName : '',
+          discipline: typeof data.discipline === 'string' ? data.discipline : 'Teknisyen',
+          role: typeof data.role === 'string' ? data.role : 'operator',
+          token,
+          platform: typeof data.platform === 'string' ? data.platform : 'web',
+          updatedAt,
+          source: 'firestore' as const,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  } catch {
+    return [];
+  }
+}
+
 // ==================== FULL FACTORY MACHINE CATALOG (ayarlar/machineMap + ayarlar/machines) ====================
 
 export function subscribeFactoryMachines(

@@ -363,7 +363,9 @@ function readAllTokenRecords() {
       operatorName: String(values[i][1] || ''),
       discipline: String(values[i][2] || 'Teknisyen'),
       role: String(values[i][3] || 'operator'),
-      token: tok
+      token: tok,
+      platform: String(values[i][5] || 'web'),
+      updatedAt: values[i][6] ? String(values[i][6]) : ''
     });
   }
   return list;
@@ -431,7 +433,7 @@ function sendFcmPushToRecords(records, title, body, extraData) {
   var targetLink = appBaseUrl
     ? (extraTab ? appBaseUrl + '?tab=' + encodeURIComponent(extraTab) : appBaseUrl)
     : '';
-  var iconUrl = appBaseUrl ? (appBaseUrl + 'notification-icon.png?v=akg3') : 'notification-icon.png?v=akg3';
+  var iconUrl = appBaseUrl ? (appBaseUrl + 'notification-icon.png?v=akg4') : 'notification-icon.png?v=akg4';
   var badgeUrl = appBaseUrl ? (appBaseUrl + 'notification-badge.png?v=akg3') : 'notification-badge.png?v=akg3';
 
   var sent = 0;
@@ -2432,6 +2434,84 @@ function doPost(e) {
       ).setMimeType(ContentService.MimeType.JSON);
     }
 
+    if (action === 'list_push_tokens') {
+      var listedTokens = readAllTokenRecords().map(function(r) {
+        return {
+          operatorId: r.operatorId,
+          operatorName: r.operatorName,
+          discipline: r.discipline,
+          role: r.role,
+          token: r.token,
+          platform: String(r.platform || ''),
+          updatedAt: r.updatedAt || ''
+        };
+      });
+      return ContentService.createTextOutput(
+        JSON.stringify({ ok: true, tokens: listedTokens, tokensCount: listedTokens.length })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'send_targeted_push') {
+      var allRecs = readAllTokenRecords();
+      var mode = String(data.mode || 'operator').trim();
+      var titleStr = String(data.title || 'Admin Bildirimi').trim().slice(0, 80) || 'Admin Bildirimi';
+      var bodyStr = String(data.body || '').trim().slice(0, 240);
+      if (!bodyStr) {
+        return ContentService.createTextOutput(
+          JSON.stringify({ ok: false, error: 'Bildirim mesajı boş olamaz.' })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var targetTab = String(data.tab || 'active').trim();
+      var matched = [];
+      if (mode === 'device') {
+        var exactTok = String(data.targetToken || '').trim();
+        matched = exactTok
+          ? allRecs.filter(function(r) { return r.token === exactTok; })
+          : [];
+      } else if (mode === 'operator') {
+        var targetOpId = String(data.targetOperatorId || '').trim();
+        var targetOpNorm = normTr(data.targetOperatorName || '');
+        matched = allRecs.filter(function(r) {
+          if (targetOpId && r.operatorId && r.operatorId === targetOpId) return true;
+          return Boolean(targetOpNorm && normTr(r.operatorName) === targetOpNorm);
+        });
+      } else if (mode === 'discipline') {
+        var discNorm = normTr(data.targetDiscipline || '');
+        matched = allRecs.filter(function(r) {
+          var rd = normTr(r.discipline || '');
+          if (discNorm.indexOf('ELEKTRIK') !== -1) return rd.indexOf('ELEKTRIK') !== -1;
+          if (discNorm.indexOf('MEKANIK') !== -1) return rd.indexOf('MEKANIK') !== -1;
+          return rd === discNorm;
+        });
+      } else if (mode === 'all') {
+        matched = allRecs;
+      }
+      if (!matched.length) {
+        return ContentService.createTextOutput(
+          JSON.stringify({
+            ok: false,
+            matchedCount: 0,
+            sent: 0,
+            failed: 0,
+            error: 'Seçilen hedefe ait kayıtlı cihaz bulunamadı.'
+          })
+        ).setMimeType(ContentService.MimeType.JSON);
+      }
+      var resTargeted = sendFcmPushToRecords(
+        matched,
+        titleStr,
+        bodyStr,
+        {
+          faultId: '',
+          tag: 'admin-msg-' + Date.now(),
+          type: 'admin_targeted',
+          tab: targetTab
+        }
+      );
+      resTargeted.matchedCount = matched.length;
+      return ContentService.createTextOutput(JSON.stringify(resTargeted)).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === 'notify_new_fault') {
       if (!claimFaultNotificationOnce(String(data.faultId || ''))) {
         return ContentService.createTextOutput(
@@ -2500,7 +2580,11 @@ function doPost(e) {
       if (data.targetOperatorName) {
         var normTarget = normTr(data.targetOperatorName);
         var mine = testTokens.filter(function(r) { return normTr(r.operatorName) === normTarget; });
-        if (mine.length) testTokens = mine;
+        if (mine.length) {
+          testTokens = mine;
+        } else if (data.strictTarget) {
+          testTokens = [];
+        }
       }
       var resTest = sendFcmPushToRecords(
         testTokens,
