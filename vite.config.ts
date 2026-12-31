@@ -62,19 +62,19 @@ export default defineConfig(() => {
           prefer_related_applications: false,
           icons: [
             {
-              src: `${base}pwa-192x192.png?v=akg3`,
+              src: `${base}pwa-192x192.png?v=akg4`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-512x512.png?v=akg3`,
+              src: `${base}pwa-512x512.png?v=akg4`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${base}pwa-maskable-512x512.png?v=akg3`,
+              src: `${base}pwa-maskable-512x512.png?v=akg4`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
