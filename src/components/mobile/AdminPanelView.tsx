@@ -189,6 +189,7 @@ type AdminSubTab =
   | 'qr'
   | 'performance'
   | 'messages'
+  | 'notify'
   | 'quota';
 
 interface OperatorWorkload {
@@ -841,8 +842,8 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Segmented Admin Sub-Navigation — 2x4 grid fits ALL 8 buttons on phones, 8-column row on desktop */}
-      <div className="grid grid-cols-4 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:gap-1.5 lg:grid-cols-8 print:hidden">
+      {/* Segmented Admin Sub-Navigation — 3x3 grid fits ALL 9 buttons cleanly on phones, 9-column row on desktop */}
+      <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:gap-1.5 lg:grid-cols-9 print:hidden">
         {(
           [
             {
@@ -879,6 +880,7 @@ export function AdminPanelView({
             { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, shortLabel: 'Makine QR', icon: QrCode, alert: false },
             { id: 'performance', label: 'Log Süre', shortLabel: 'Log Süre', icon: BarChart3, alert: false },
             { id: 'messages', label: 'Mesaj & Sheets', shortLabel: 'Sheets', icon: MessageSquare, alert: false },
+            { id: 'notify', label: 'Bildirim Gönder', shortLabel: 'Bildirim', icon: BellRing, alert: false },
             { id: 'quota', label: 'Kota', shortLabel: 'Kota', icon: Gauge, alert: hasQuotaAlert },
           ] as const
         ).map((tab) => {
@@ -3193,11 +3195,6 @@ export function AdminPanelView({
                     {pushFeedback.text}
                   </div>
                 )}
-
-                <AdminTargetedPushPanel
-                  sheetsWebhookUrl={sheetsWebhookUrl}
-                  operators={operators}
-                />
               </div>
 
               {archivedFaults.length > 0 && (
@@ -3608,6 +3605,39 @@ export function AdminPanelView({
           onSaveConfig={onSaveShiftScheduleConfig}
           onOpenSheetsSetup={() => setSubTab('messages')}
         />
+      )}
+
+      {/* TAB: ADMIN TARGETED PUSH NOTIFICATION */}
+      {subTab === 'notify' && (
+        <section className="rounded-2xl border border-[#17363C] bg-[#0B171A] p-4 shadow-lg space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 pb-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/12">
+                <BellRing className="h-4.5 w-4.5 text-[#22D3EE]" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold tracking-tight text-white">
+                  Admin Bildirim Gönder
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  Tek kişiye, tek cihaza, ELK/MEK bölümüne veya tüm ekibe anlık kilit ekranı bildirimi gönderin.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubTab('messages')}
+              className="rounded-lg border border-white/10 bg-[#0D1013] px-2.5 py-1.5 font-mono text-[10px] font-semibold text-zinc-300 hover:bg-white/10"
+            >
+              Apps Script &amp; VAPID Ayarları
+            </button>
+          </div>
+
+          <AdminTargetedPushPanel
+            sheetsWebhookUrl={sheetsWebhookUrl}
+            operators={operators}
+          />
+        </section>
       )}
 
       {/* TAB 6: FIREBASE DAILY QUOTA MONITOR */}

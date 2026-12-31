@@ -267,7 +267,7 @@ export function AdminTargetedPushPanel({
   };
 
   return (
-    <div className="border-t border-white/10 pt-3 space-y-3">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-bold text-white">
           <Send className="h-3.5 w-3.5 text-[#22D3EE]" aria-hidden="true" />
