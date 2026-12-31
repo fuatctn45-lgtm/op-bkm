@@ -2,7 +2,10 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt.tsx';
+import { applyBgColorTheme, loadSavedBgColor } from './lib/themeSettings.ts';
 import './index.css';
+
+applyBgColorTheme(loadSavedBgColor());
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

@@ -296,6 +296,153 @@
   margin: 12mm;
 }
 
+/* ==================== USER-SELECTABLE BACKGROUND THEME OVERRIDES ==================== */
+/* Default theme (#070A0D) sets NO data-app-theme attribute, so it stays 100% untouched. */
+
+html[data-app-theme="custom-dark"],
+html[data-app-theme="custom-dark"] body {
+  background-color: var(--app-bg);
+  background-image: none;
+  color: var(--app-text);
+}
+
+html[data-app-theme="custom-dark"] [class*="bg-[#070A0D]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#070a0d]"] {
+  background-color: var(--app-bg) !important;
+}
+
+html[data-app-theme="custom-dark"] [class*="bg-[#061114]"] {
+  background-color: var(--app-header) !important;
+}
+
+html[data-app-theme="custom-dark"] [class*="bg-[#071417]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#0B171A]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#0B1E23]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#0D1013]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#0D1014]"] {
+  background-color: var(--app-surface) !important;
+}
+
+html[data-app-theme="custom-dark"] [class*="bg-[#14171A]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#191E22]"],
+html[data-app-theme="custom-dark"] [class*="bg-[#1B1F24]"] {
+  background-color: var(--app-surface-2) !important;
+}
+
+html[data-app-theme="light"],
+html[data-app-theme="light"] body {
+  background-color: var(--app-bg);
+  background-image: none;
+  color: var(--app-text);
+}
+
+html[data-app-theme="light"] [class*="bg-[#070A0D]"],
+html[data-app-theme="light"] [class*="bg-[#070a0d]"],
+html[data-app-theme="light"] [class*="bg-[#040E11]"] {
+  background-color: var(--app-bg) !important;
+}
+
+html[data-app-theme="light"] [class*="bg-[#061114]"] {
+  background-color: var(--app-header) !important;
+}
+
+html[data-app-theme="light"] [class*="bg-[#071417]"],
+html[data-app-theme="light"] [class*="bg-[#0B171A]"],
+html[data-app-theme="light"] [class*="bg-[#0B1E23]"],
+html[data-app-theme="light"] [class*="bg-[#0B1E24]"],
+html[data-app-theme="light"] [class*="bg-[#0B0E11]"],
+html[data-app-theme="light"] [class*="bg-[#0B0F13]"],
+html[data-app-theme="light"] [class*="bg-[#0A0D10]"],
+html[data-app-theme="light"] [class*="bg-[#0D1013]"],
+html[data-app-theme="light"] [class*="bg-[#0D1014]"],
+html[data-app-theme="light"] [class*="bg-[#0D1115]"],
+html[data-app-theme="light"] [class*="bg-[#0D1419]"],
+html[data-app-theme="light"] [class*="bg-[#0E1318]"],
+html[data-app-theme="light"] [class*="bg-[#0F121A]"] {
+  background-color: var(--app-surface) !important;
+}
+
+html[data-app-theme="light"] [class*="bg-[#0D2B31]"],
+html[data-app-theme="light"] [class*="bg-[#0B2024]"],
+html[data-app-theme="light"] [class*="bg-[#0F242A]"],
+html[data-app-theme="light"] [class*="bg-[#122931]"],
+html[data-app-theme="light"] [class*="bg-[#14171A]"],
+html[data-app-theme="light"] [class*="bg-[#191E22]"],
+html[data-app-theme="light"] [class*="bg-[#1B1F24]"],
+html[data-app-theme="light"] [class*="bg-[#15191F]"],
+html[data-app-theme="light"] [class*="bg-[#12161A]"],
+html[data-app-theme="light"] [class*="bg-[#111417]"] {
+  background-color: var(--app-surface-2) !important;
+}
+
+html[data-app-theme="light"] [class*="border-[#17363C]"],
+html[data-app-theme="light"] [class*="border-white/10"],
+html[data-app-theme="light"] [class*="border-white/15"],
+html[data-app-theme="light"] [class*="border-white/5"] {
+  border-color: var(--app-border) !important;
+}
+
+html[data-app-theme="light"] [class*="divide-white/10"] > :not(:first-child) {
+  border-color: var(--app-border) !important;
+}
+
+/* Readable dark ink on light backgrounds (preserve white text on solid dark/colored badges) */
+html[data-app-theme="light"] .text-white,
+html[data-app-theme="light"] .text-zinc-100,
+html[data-app-theme="light"] .text-zinc-200,
+html[data-app-theme="light"] [class*="text-[#D7E8A5]"] {
+  color: var(--app-text) !important;
+}
+
+html[data-app-theme="light"] .text-zinc-300 {
+  color: var(--app-text-2) !important;
+}
+
+html[data-app-theme="light"] .text-zinc-400,
+html[data-app-theme="light"] .text-zinc-500,
+html[data-app-theme="light"] [class*="text-[#7EA5A2]"] {
+  color: var(--app-muted) !important;
+}
+
+/* Sharpen accent text on bright backgrounds (e.g. #FFFF00, #E8F2C1) */
+html[data-app-theme="light"] [class*="text-[#22D3EE]"] {
+  color: #0e7490 !important;
+}
+
+html[data-app-theme="light"] [class*="text-[#46D678]"],
+html[data-app-theme="light"] .text-emerald-300,
+html[data-app-theme="light"] .text-emerald-400,
+html[data-app-theme="light"] .text-emerald-200 {
+  color: #047857 !important;
+}
+
+html[data-app-theme="light"] .text-amber-200,
+html[data-app-theme="light"] .text-amber-300,
+html[data-app-theme="light"] .text-amber-400 {
+  color: #92400e !important;
+}
+
+html[data-app-theme="light"] .text-red-200,
+html[data-app-theme="light"] .text-red-300,
+html[data-app-theme="light"] .text-red-400 {
+  color: #991b1b !important;
+}
+
+/* Keep crisp white text inside solid saturated buttons/badges */
+html[data-app-theme="light"] [class*="bg-red-500"]:not([class*="bg-red-500/"]),
+html[data-app-theme="light"] [class*="bg-red-600"]:not([class*="bg-red-600/"]),
+html[data-app-theme="light"] [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]),
+html[data-app-theme="light"] [class*="bg-blue-600"]:not([class*="bg-blue-600/"]),
+html[data-app-theme="light"] [class*="bg-indigo-600"]:not([class*="bg-indigo-600/"]) {
+  color: #ffffff !important;
+}
+
+html[data-app-theme="light"] [class*="bg-red-500"]:not([class*="bg-red-500/"]) *,
+html[data-app-theme="light"] [class*="bg-red-600"]:not([class*="bg-red-600/"]) *,
+html[data-app-theme="light"] [class*="bg-emerald-600"]:not([class*="bg-emerald-600/"]) * {
+  color: #ffffff !important;
+}
+
 @media print {
   html,
   body,
