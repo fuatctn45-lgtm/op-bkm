@@ -322,10 +322,10 @@ export function OperatorFollowUpOverlay({
               type="button"
               disabled={submitting}
               onClick={() => void handleSubmit()}
-              className={`flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-xl px-4 text-base sm:text-lg font-black tracking-wide transition-all duration-200 disabled:opacity-50 ${
+              className={`flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-xl border px-4 text-base sm:text-lg font-black tracking-wide transition-all duration-200 disabled:opacity-50 ${
                 isReplyLongEnough
-                  ? 'bg-[#46D678] text-[#070A0D] shadow-[0_0_18px_rgba(70,214,120,0.45)] hover:bg-[#5DE08D]'
-                  : 'bg-[#FF0000] text-white hover:bg-red-500'
+                  ? 'border-[#46D678]/80 bg-[#46D678]/18 text-[#46D678] shadow-[0_0_16px_rgba(70,214,120,0.25)] hover:bg-[#46D678]/26'
+                  : 'border-[#22D3EE]/55 bg-[#0D2B31] text-[#22D3EE] hover:bg-[#123A42]'
               }`}
             >
               <MessageSquare className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 stroke-[2.25]" aria-hidden="true" />
