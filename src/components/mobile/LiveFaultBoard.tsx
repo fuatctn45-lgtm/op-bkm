@@ -710,7 +710,7 @@ export function LiveFaultBoard({
     <div className="flex flex-1 flex-col space-y-3 sm:space-y-4">
       {/* 4-Tab Filter Controls: Bugün Gelenler · Sarkanlar · Görevlerim · Canlı Ekip */}
       <div className="flex items-center justify-between">
-        <div className="grid w-full grid-cols-4 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:w-auto">
+        <div className="flex w-full items-center gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:w-auto sm:gap-1.5">
           {(
             [
               {
@@ -742,14 +742,18 @@ export function LiveFaultBoard({
                 key={item.id}
                 type="button"
                 onClick={() => setFilterMode(item.id)}
-                className={`relative flex min-h-[40px] items-center justify-center gap-1 rounded-lg border px-1 sm:px-3 text-[10px] min-[390px]:text-[11px] sm:text-xs font-bold leading-tight tracking-tight transition-colors ${
+                className={`relative flex items-center justify-center gap-1 rounded-lg border leading-tight tracking-tight transition-all duration-150 ${
+                  isActive
+                    ? 'flex-[1.55] sm:flex-none min-h-[44px] px-2.5 sm:px-4 text-[13px] min-[390px]:text-[14px] sm:text-[15px] font-extrabold'
+                    : 'flex-[0.82] sm:flex-none min-h-[34px] px-1 sm:px-2.5 text-[9.5px] min-[390px]:text-[10px] sm:text-[11px] font-semibold'
+                } ${
                   isActive
                     ? item.id === 'liveTeam'
-                      ? 'border-[#46D678]/50 bg-[#0B2A1E] text-[#46D678]'
-                      : 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
+                      ? 'border-[#46D678]/60 bg-[#0B2A1E] text-[#46D678]'
+                      : 'border-[#22D3EE]/60 bg-[#0D2B31] text-[#D7E8A5]'
                     : hasAssignedAlert
                       ? 'animate-pulse border-amber-400/70 bg-amber-500/15 font-bold text-amber-200 hover:bg-amber-500/25'
-                      : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
+                      : 'border-transparent text-[#7EA5A2]/90 hover:bg-[#0B2024] hover:text-[#D7E8A5]'
                 }`}
               >
                 {hasAssignedAlert && (
