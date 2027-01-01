@@ -18,6 +18,9 @@ interface OperatorFollowUpOverlayProps {
 const RENAG_INTERVAL_MS = 3 * 60 * 1000; // Re-open every 3 minutes until replied or stopped by Admin
 const AUTO_DISMISS_SECONDS = 10;
 
+const VERTICAL_ECG_PATH =
+  'M30 0 L30 92 L24 95 L30 99 L30 112 L22 115 L52 120 L8 126 L38 131 L30 135 L30 152 L36 156 L30 162 L30 272 L24 275 L30 279 L30 292 L22 295 L52 300 L8 306 L38 311 L30 315 L30 332 L36 336 L30 342 L30 452 L24 455 L30 459 L30 472 L22 475 L52 480 L8 486 L38 491 L30 495 L30 512 L36 516 L30 522 L30 600';
+
 function NeonRedExclamation({ className }: { className?: string }) {
   return (
     <svg
@@ -31,6 +34,36 @@ function NeonRedExclamation({ className }: { className?: string }) {
         fill="#FF0000"
       />
       <circle cx="40" cy="222" r="24" fill="#FF0000" />
+    </svg>
+  );
+}
+
+function VerticalNeonEcgLine() {
+  return (
+    <svg
+      viewBox="0 0 60 600"
+      preserveAspectRatio="xMidYMid slice"
+      className="h-full w-full overflow-visible"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <filter id="opEcgNeonRedGlow" x="-150%" y="-10%" width="400%" height="120%">
+          <feGaussianBlur stdDeviation="4.5" result="blur1" />
+          <feGaussianBlur stdDeviation="9" result="blur2" />
+          <feMerge>
+            <feMergeNode in="blur2" />
+            <feMergeNode in="blur1" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <path className="ecg-track" d={VERTICAL_ECG_PATH} />
+      <g filter="url(#opEcgNeonRedGlow)">
+        <path className="ecg-halo" d={VERTICAL_ECG_PATH} />
+        <path className="ecg-live" d={VERTICAL_ECG_PATH} />
+      </g>
+      <path className="ecg-core" d={VERTICAL_ECG_PATH} />
     </svg>
   );
 }
@@ -79,7 +112,7 @@ export function OperatorFollowUpOverlay({
     }
   }, [activeKey]);
 
-  // Reset countdown whenever the modal re-opens
+  // Reset countdown whenever the full-page warning re-opens
   useEffect(() => {
     if (isModalOpen) {
       setAutoCountdown(AUTO_DISMISS_SECONDS);
@@ -103,7 +136,7 @@ export function OperatorFollowUpOverlay({
     return () => window.clearInterval(id);
   }, [isModalOpen, activeItem, isTyping, submitting]);
 
-  // Play sound + vibrate whenever the modal pops up (fresh item or after 3-min snooze)
+  // Play sound + vibrate whenever the full-page warning pops up
   useEffect(() => {
     if (!isModalOpen || !activeKey) return;
     const alertStamp = `${activeKey}:${snoozedUntilMs}`;
@@ -165,7 +198,7 @@ export function OperatorFollowUpOverlay({
     setTickMs(now);
   };
 
-  // Minimized sticky banner (frameless, transparent neon exclamation on left, text strictly to the right)
+  // Minimized sticky bottom banner (keeps transparent neon exclamation mark on left)
   if (!isModalOpen) {
     return (
       <div className="fixed left-2 right-2 bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] z-50 md:bottom-4 md:left-auto md:right-4 md:w-[400px]">
@@ -195,51 +228,54 @@ export function OperatorFollowUpOverlay({
     );
   }
 
+  // FULL-PAGE FRAMELESS WARNING SCREEN WITH SLIM VERTICAL NEON ECG LINE
   return (
     <div
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="op-followup-title"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex min-h-[100dvh] w-full items-stretch bg-[#070A0D]/97 backdrop-blur-md pt-safe pb-safe"
     >
-      <div className="flex max-h-[90dvh] w-full max-w-lg items-stretch overflow-hidden rounded-2xl bg-[#0D1013] text-zinc-100 shadow-2xl">
-        {/* FULL-HEIGHT TRANSPARENT NEON RED EXCLAMATION MARK */}
-        <div className="flex w-[72px] sm:w-[92px] shrink-0 items-center justify-center bg-transparent py-3 px-1">
-          <NeonRedExclamation className="h-full max-h-[420px] w-full" />
+      {/* Left slim transparent neon ECG heartbeat line (unclipped glow) */}
+      <div className="flex w-[44px] sm:w-[56px] shrink-0 items-center justify-center bg-transparent overflow-visible">
+        <VerticalNeonEcgLine />
+      </div>
+
+      {/* Centered full-page content on the right */}
+      <div className="mx-auto flex min-w-0 flex-1 max-w-xl flex-col justify-between gap-4 overflow-y-auto px-4 py-6 text-center sm:px-6">
+        <div className="flex flex-col items-center space-y-2 pt-2">
+          <div className="font-mono text-xs font-black tracking-wide text-[#FFFF00]">
+            ADMİN UYARISI · CEVAP BEKLİYOR
+            {pending.length > 1 ? ` (1/${pending.length})` : ''}
+          </div>
+          <h2
+            id="op-followup-title"
+            className="text-xl sm:text-2xl font-extrabold leading-tight text-white break-words"
+          >
+            {fault.machine}
+          </h2>
+          {ageLabel && (
+            <div className="inline-flex items-center justify-center gap-1 font-mono text-xs font-bold text-amber-300">
+              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{ageLabel}</span>
+            </div>
+          )}
+          <div className="mt-2 w-full rounded-xl border border-[#FF0000]/40 bg-red-950/30 p-3.5 text-center">
+            <div className="font-mono text-[11px] font-bold text-red-300">
+              {entry.createdBy}
+              {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
+                ? ` · ${formatTrDateAndTime(new Date(entry.createdAt))}`
+                : ''}
+            </div>
+            <p className="mt-1.5 text-sm sm:text-base font-bold leading-snug text-white">
+              {entry.message}
+            </p>
+          </div>
         </div>
 
-        {/* ALL CONTENT ON THE RIGHT (CENTERED) */}
-        <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 overflow-y-auto p-3.5 text-center sm:p-4">
-          <div className="flex flex-col items-center space-y-1.5">
-            <div className="font-mono text-xs font-black tracking-wide text-[#FFFF00]">
-              ADMİN UYARISI · CEVAP BEKLİYOR
-              {pending.length > 1 ? ` (1/${pending.length})` : ''}
-            </div>
-            <h2
-              id="op-followup-title"
-              className="text-lg font-extrabold leading-tight text-white break-words"
-            >
-              {fault.machine}
-            </h2>
-            {ageLabel && (
-              <div className="inline-flex items-center justify-center gap-1 font-mono text-xs font-bold text-amber-300">
-                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{ageLabel}</span>
-              </div>
-            )}
-            <div className="mt-1 w-full rounded-xl border border-[#FF0000]/40 bg-red-950/30 p-3 text-center">
-              <div className="font-mono text-[11px] font-bold text-red-300">
-                {entry.createdBy}
-                {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
-                  ? ` · ${formatTrDateAndTime(new Date(entry.createdAt))}`
-                  : ''}
-              </div>
-              <p className="mt-1 text-sm font-bold leading-snug text-white">{entry.message}</p>
-            </div>
-          </div>
-
+        <div className="space-y-4 pb-2">
           {previousOwnReplies.length > 0 && (
-            <div className="space-y-1 rounded-xl border border-white/10 bg-[#071417] p-2.5 text-center">
+            <div className="space-y-1 rounded-xl border border-white/10 bg-[#071417] p-3 text-center">
               <div className="font-mono text-[10px] font-bold uppercase text-[#7EA5A2]">
                 Önceki Cevabınız
               </div>
@@ -267,7 +303,7 @@ export function OperatorFollowUpOverlay({
                 setError(null);
               }}
               placeholder="Örn: Parça bekliyoruz / yarın sabah ilk iş bakılacak..."
-              className="w-full rounded-xl border border-white/20 bg-[#071417] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF0000] focus:outline-none"
+              className="w-full rounded-xl border-2 border-[#46D678] bg-[#071417] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#46D678] focus:shadow-[0_0_12px_rgba(70,214,120,0.35)] focus:outline-none"
               autoFocus
             />
             {error && <p className="text-xs font-semibold text-red-400">{error}</p>}
@@ -278,7 +314,7 @@ export function OperatorFollowUpOverlay({
               type="button"
               disabled={submitting}
               onClick={() => void handleSubmit()}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#FF0000] px-4 text-sm font-black text-white hover:bg-red-500 disabled:opacity-50"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FF0000] px-4 text-sm font-black text-white hover:bg-red-500 disabled:opacity-50"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
               <span>{submitting ? 'Gönderiliyor...' : 'Cevabı Gönder'}</span>
