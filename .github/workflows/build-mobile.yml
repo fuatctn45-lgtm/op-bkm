@@ -7,12 +7,6 @@ on:
         description: 'Sürüm numarası (ör. 1.0.0)'
         required: false
         default: '1.0.0'
-  push:
-    branches:
-      - main
-      - master
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
