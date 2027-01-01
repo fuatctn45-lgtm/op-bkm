@@ -1248,9 +1248,10 @@ export function AdminPanelView({
                           <button
                             type="button"
                             aria-expanded={isSelected}
-                            onClick={() =>
-                              setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
-                            }
+                            onClick={() => {
+                              setExpandedLogFaultKey(null);
+                              setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key));
+                            }}
                             className={`flex w-full items-center justify-between gap-2 text-left transition-all duration-200 ${
                               isSelected
                                 ? 'min-h-[52px] px-3.5 py-3 bg-[#0F272D]'
@@ -1389,6 +1390,9 @@ export function AdminPanelView({
                                     const isPaused = fault.status === 'Duraklatıldı';
                                     const logKey = `${w.key}:act:${fault.id}`;
                                     const isLogOpen = expandedLogFaultKey === logKey;
+                                    const isMachineDimmed =
+                                      Boolean(expandedLogFaultKey && expandedLogFaultKey.startsWith(`${w.key}:`)) &&
+                                      !isLogOpen;
                                     const sortedLogs = [...(fault.adminFollowUps ?? [])].sort((a, b) =>
                                       (a.createdAt || '').localeCompare(b.createdAt || ''),
                                     );
@@ -1404,13 +1408,21 @@ export function AdminPanelView({
                                     return (
                                       <div
                                         key={`wl-act-${fault.id}`}
-                                        className={`overflow-hidden rounded-lg border text-xs ${
-                                          isPaused
-                                            ? 'border-amber-400/35 bg-amber-950/35'
-                                            : 'border-cyan-500/25 bg-cyan-950/25'
+                                        className={`overflow-hidden rounded-lg border text-xs transition-all duration-200 ${
+                                          isLogOpen
+                                            ? 'ring-1 ring-[#22D3EE]/55 border-[#22D3EE]/55 bg-cyan-950/35'
+                                            : isMachineDimmed
+                                              ? 'opacity-35 hover:opacity-80 border-white/10 bg-[#071417]/60'
+                                              : isPaused
+                                                ? 'border-amber-400/35 bg-amber-950/35'
+                                                : 'border-cyan-500/25 bg-cyan-950/25'
                                         }`}
                                       >
-                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                                        <div
+                                          className={`flex items-center justify-between gap-2 transition-all duration-200 ${
+                                            isMachineDimmed ? 'px-2 py-1' : 'px-2.5 py-2'
+                                          }`}
+                                        >
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -1423,7 +1435,16 @@ export function AdminPanelView({
                                             className="min-w-0 flex-1 text-left"
                                           >
                                             <div className="flex items-center gap-1.5">
-                                              <span className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
+                                              <span
+                                                className={`truncate font-bold transition-all duration-200 ${
+                                                  isLogOpen
+                                                    ? 'text-[14.5px] sm:text-[15px] font-extrabold'
+                                                    : isMachineDimmed
+                                                      ? 'text-[11px]'
+                                                      : 'text-[13px]'
+                                                }`}
+                                                style={{ color: jobColor }}
+                                              >
                                                 {fault.machine}
                                               </span>
                                               <ChevronDown
@@ -1630,6 +1651,9 @@ export function AdminPanelView({
                                   {w.queuedFaults.map((fault) => {
                                     const logKey = `${w.key}:q:${fault.id}`;
                                     const isLogOpen = expandedLogFaultKey === logKey;
+                                    const isMachineDimmed =
+                                      Boolean(expandedLogFaultKey && expandedLogFaultKey.startsWith(`${w.key}:`)) &&
+                                      !isLogOpen;
                                     const sortedLogs = [...(fault.adminFollowUps ?? [])].sort((a, b) =>
                                       (a.createdAt || '').localeCompare(b.createdAt || ''),
                                     );
@@ -1645,9 +1669,19 @@ export function AdminPanelView({
                                     return (
                                       <div
                                         key={`wl-q-${fault.id}`}
-                                        className="overflow-hidden rounded-lg border border-amber-400/25 bg-amber-950/20 text-xs"
+                                        className={`overflow-hidden rounded-lg border text-xs transition-all duration-200 ${
+                                          isLogOpen
+                                            ? 'ring-1 ring-[#22D3EE]/55 border-[#22D3EE]/55 bg-amber-950/30'
+                                            : isMachineDimmed
+                                              ? 'opacity-35 hover:opacity-80 border-white/10 bg-[#071417]/60'
+                                              : 'border-amber-400/25 bg-amber-950/20'
+                                        }`}
                                       >
-                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                                        <div
+                                          className={`flex items-center justify-between gap-2 transition-all duration-200 ${
+                                            isMachineDimmed ? 'px-2 py-1' : 'px-2.5 py-2'
+                                          }`}
+                                        >
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -1660,7 +1694,16 @@ export function AdminPanelView({
                                             className="min-w-0 flex-1 text-left"
                                           >
                                             <div className="flex items-center gap-1.5">
-                                              <span className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
+                                              <span
+                                                className={`truncate font-bold transition-all duration-200 ${
+                                                  isLogOpen
+                                                    ? 'text-[14.5px] sm:text-[15px] font-extrabold'
+                                                    : isMachineDimmed
+                                                      ? 'text-[11px]'
+                                                      : 'text-[13px]'
+                                                }`}
+                                                style={{ color: jobColor }}
+                                              >
                                                 {fault.machine}
                                               </span>
                                               <ChevronDown
