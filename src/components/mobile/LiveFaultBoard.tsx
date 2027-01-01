@@ -32,6 +32,7 @@ import {
 } from '../../lib/maintenanceService';
 import type { FaultRecord, MaintenanceOperator, ShiftScheduleConfig } from '../../types/app';
 import { LiveTeamClocksView } from './LiveTeamClocksView';
+import { OperatorUserIcon } from './OperatorUserIcon';
 
 interface LiveFaultBoardProps {
   faults: FaultRecord[];
@@ -476,26 +477,44 @@ export function LiveFaultBoard({
             >
               {activeLeadText && (
                 <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                     isUnderIntervention && !isBreakPaused && !isMeBreakPaused && !isWaitingApproval
                       ? 'active-op-blink-line'
                       : ''
                   }`}
                   style={{ color: leadColor, background: leadBg }}
                 >
-                  {activeLeadText}
+                  {!isWaitingApproval && (
+                    <OperatorUserIcon
+                      className="h-3 w-3 shrink-0"
+                      color={
+                        isMeBreakPaused || isBreakPaused
+                          ? '#38BDF8'
+                          : isUnderIntervention
+                            ? '#22D3EE'
+                            : '#FBBF24'
+                      }
+                      strokeWidth={2.2}
+                    />
+                  )}
+                  <span>{activeLeadText}</span>
                 </span>
               )}
               {activeHelperNames && (
                 <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                     isUnderIntervention && !isBreakPaused && !isMeBreakPaused && !isWaitingApproval
                       ? 'active-helper-blink-line'
                       : ''
                   }`}
                   style={{ color: '#FFFF00', background: 'rgba(255,255,0,0.14)' }}
                 >
-                  {activeHelperNames}
+                  <OperatorUserIcon
+                    className="h-3 w-3 shrink-0"
+                    color="#FB7185"
+                    strokeWidth={2.2}
+                  />
+                  <span>{activeHelperNames}</span>
                 </span>
               )}
               <span className="min-w-0 truncate">
@@ -827,14 +846,24 @@ export function LiveFaultBoard({
                           </div>
                           <div className="mt-0.5 pb-1 flex flex-wrap items-center gap-2.5 text-[13.5px] sm:text-[14px]">
                             <span
-                              className="font-extrabold live-strip-red-blink-line"
+                              className="inline-flex items-center gap-1 font-extrabold live-strip-red-blink-line"
                               style={{ color: paused ? '#FBBF24' : '#46D678' }}
                             >
-                              {primaryShort}
+                              <OperatorUserIcon
+                                className="h-3.5 w-3.5 shrink-0"
+                                color={paused ? '#38BDF8' : '#22D3EE'}
+                                strokeWidth={2.2}
+                              />
+                              <span>{primaryShort}</span>
                             </span>
                             {helpersShort && (
-                              <span className="font-extrabold text-[#FFFF00] live-strip-red-blink-line">
-                                +{helpersShort}
+                              <span className="inline-flex items-center gap-1 font-extrabold text-[#FFFF00] live-strip-red-blink-line">
+                                <OperatorUserIcon
+                                  className="h-3.5 w-3.5 shrink-0"
+                                  color="#FB7185"
+                                  strokeWidth={2.2}
+                                />
+                                <span>{helpersShort}</span>
                               </span>
                             )}
                           </div>
@@ -1089,9 +1118,14 @@ export function LiveFaultBoard({
                   ) : isUnderIntervention ? (
                     <div className="flex flex-col items-center gap-2">
                       <div
-                        className="text-base sm:text-lg font-bold"
+                        className="inline-flex flex-wrap items-center justify-center gap-1.5 text-base sm:text-lg font-bold"
                         style={{ color: '#46D678' }}
                       >
+                        <OperatorUserIcon
+                          className="h-4 w-4 shrink-0"
+                          color="#22D3EE"
+                          strokeWidth={2.2}
+                        />
                         <span className="opacity-85">Ana Bakımcı:</span>{' '}
                         <span
                           className={`inline-block ${!isMeBreakPaused ? 'active-op-blink-line' : ''}`}
@@ -1103,9 +1137,14 @@ export function LiveFaultBoard({
                       </div>
                       {fault.helpers.length > 0 && (
                         <div
-                          className="text-sm sm:text-base font-bold"
+                          className="inline-flex flex-wrap items-center justify-center gap-1.5 text-sm sm:text-base font-bold"
                           style={{ color: '#FFFF00' }}
                         >
+                          <OperatorUserIcon
+                            className="h-4 w-4 shrink-0"
+                            color="#FB7185"
+                            strokeWidth={2.2}
+                          />
                           <span className="opacity-85">Yardımcı Bakımcı:</span>{' '}
                           <span
                             className={`inline-block ${!isMeBreakPaused ? 'active-helper-blink-line' : ''}`}
@@ -1177,8 +1216,14 @@ export function LiveFaultBoard({
                       </span>
                     )}
                     {fault.preAssignedTo && (
-                      <span className="font-semibold text-amber-300">
-                        · Atanan: {formatShortOperatorName(fault.preAssignedTo)}
+                      <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                        <span>·</span>
+                        <OperatorUserIcon
+                          className="h-3.5 w-3.5 shrink-0"
+                          color="#22D3EE"
+                          strokeWidth={2.2}
+                        />
+                        <span>Atanan: {formatShortOperatorName(fault.preAssignedTo)}</span>
                       </span>
                     )}
                   </div>
