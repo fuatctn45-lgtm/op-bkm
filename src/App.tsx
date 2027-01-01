@@ -17,6 +17,7 @@ import {
   MessageSquare,
   PauseCircle,
   RefreshCw,
+  Settings,
   ShieldCheck,
   Wrench,
   X,
@@ -2143,7 +2144,7 @@ export default function App() {
     <div className="flex min-h-[100dvh] w-full flex-col bg-[#070A0D] text-zinc-100 print:min-h-0 print:bg-white print:text-slate-900">
       {/* Compact Sticky Top App Bar with Notch Safe-Area */}
       <header className="sticky top-0 z-30 w-full border-b border-[#17363C] bg-[#061114]/95 backdrop-blur-md pt-safe print:hidden">
-        <div className="mx-auto flex h-13 sm:h-14 w-full max-w-6xl items-center justify-between gap-1.5 sm:gap-2.5 px-2 sm:px-4 md:gap-6 md:px-6">
+        <div className="mx-auto flex h-13 sm:h-14 w-full max-w-6xl items-center justify-between gap-2 sm:gap-3 px-2 sm:px-4 md:gap-6 md:px-6">
           {/* Zone 1: Home Icon Button */}
           <button
             type="button"
@@ -2196,7 +2197,7 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Last Update Clock + Manual Refresh + Quick Chat Alert + Short Operator Name */}
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {unreadMessageCount > 0 && activeTab !== 'chat' && (
               <button
                 type="button"
@@ -2292,15 +2293,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowFontSizeModal(true)}
-              aria-label="Yazı boyutu ayarla"
-              title={`Yazı Boyutu (%${fontScale})`}
-              className={`flex h-[38px] min-w-[38px] sm:h-[40px] sm:min-w-[40px] items-center justify-center rounded-lg border px-1.5 font-mono text-xs font-extrabold transition-colors shrink-0 ${
+              aria-label="Ayarlar ve yazı boyutu"
+              title={`Ayarlar · Yazı Boyutu (%${fontScale})`}
+              className={`flex h-[38px] w-[38px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-lg border transition-colors shrink-0 ${
                 fontScale !== 100
                   ? 'border-[#22D3EE]/55 bg-[#0D2B31] text-[#D7E8A5]'
                   : 'border-white/15 bg-[#14171A] text-[#22D3EE] hover:border-[#22D3EE]/50 hover:bg-[#191E22]'
               }`}
             >
-              A+
+              <Settings className="h-4 w-4" aria-hidden="true" />
             </button>
 
             <PWAInstallButton />
