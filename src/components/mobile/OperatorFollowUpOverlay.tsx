@@ -208,12 +208,12 @@ export function OperatorFollowUpOverlay({
             setSnoozedUntilMs(0);
             setTickMs(Date.now());
           }}
-          className="flex w-full items-stretch gap-3 overflow-hidden rounded-xl bg-[#160707]/95 px-2.5 py-2 text-left shadow-[0_8px_28px_rgba(0,0,0,0.65)] backdrop-blur-md"
+          className="flex w-full items-stretch gap-3 overflow-hidden rounded-xl bg-transparent px-2.5 py-2 text-left"
         >
           <div className="flex w-9 shrink-0 items-center justify-center bg-transparent">
             <NeonRedExclamation className="h-12 w-full" />
           </div>
-          <div className="flex min-w-0 flex-1 flex-col justify-center overflow-hidden text-left">
+          <div className="flex min-w-0 flex-1 flex-col justify-center overflow-hidden text-left drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
             <div className="w-full truncate font-mono text-xs font-black">
               <span className="text-[#FFFF00]">ADMİN UYARISI ({pending.length})</span>
               <span className="text-red-300"> · {fault.machine}</span>

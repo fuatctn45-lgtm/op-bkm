@@ -11,6 +11,7 @@ const CURRENT_BUILD_ID =
 const AUTO_UPDATE_SESSION_KEY = 'bakim_auto_updated_build_v3';
 const MAX_AUTO_RELOAD_ATTEMPTS = 3;
 const AUTO_RELOAD_RETRY_GAP_MS = 15_000;
+const AUTO_UPDATE_COUNTDOWN_SECONDS = 10;
 
 interface AutoUpdateAttemptState {
   buildId: string;
@@ -120,6 +121,8 @@ async function bypassHttpCacheForIndex(): Promise<void> {
 export function PWAUpdatePrompt() {
   const [needRefresh, setNeedRefresh] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [countdown, setCountdown] = useState<number>(AUTO_UPDATE_COUNTDOWN_SECONDS);
+  const countdownTimerRef = useRef<number | undefined>(undefined);
   const registrationRef = useRef<ServiceWorkerRegistration | undefined>(undefined);
   const latestRemoteBuildRef = useRef<string>('');
   const pendingAutoBuildRef = useRef<string>('');
@@ -331,22 +334,34 @@ export function PWAUpdatePrompt() {
       if (canAutoApplyBuild(marker)) {
         dismissedRef.current = false;
         setNeedRefresh(true);
-        if (isSafeToAutoReload(bootedAtRef.current)) {
-          pendingAutoBuildRef.current = '';
-          window.setTimeout(() => {
-            if (cancelled || applyingRef.current) return;
-            if (isSafeToAutoReload(bootedAtRef.current)) {
-              void applyUpdateNow(marker, opts);
-            } else {
-              pendingAutoBuildRef.current = marker;
-              schedulePendingRetry();
+        if (countdownTimerRef.current !== undefined) return;
+        setCountdown(AUTO_UPDATE_COUNTDOWN_SECONDS);
+        countdownTimerRef.current = window.setInterval(() => {
+          if (cancelled || applyingRef.current) {
+            if (countdownTimerRef.current !== undefined) {
+              window.clearInterval(countdownTimerRef.current);
+              countdownTimerRef.current = undefined;
             }
-          }, 450);
-        } else {
-          // User is currently typing or scanning QR -> retry automatically as soon as they finish
-          pendingAutoBuildRef.current = marker;
-          schedulePendingRetry();
-        }
+            return;
+          }
+          setCountdown((prev) => {
+            if (prev <= 1) {
+              if (countdownTimerRef.current !== undefined) {
+                window.clearInterval(countdownTimerRef.current);
+                countdownTimerRef.current = undefined;
+              }
+              if (isSafeToAutoReload(bootedAtRef.current)) {
+                pendingAutoBuildRef.current = '';
+                void applyUpdateNow(marker, opts);
+              } else {
+                pendingAutoBuildRef.current = marker;
+                schedulePendingRetry();
+              }
+              return 0;
+            }
+            return prev - 1;
+          });
+        }, 1000);
         return;
       }
 
@@ -509,6 +524,10 @@ export function PWAUpdatePrompt() {
       if (retryTimerId !== undefined) {
         window.clearTimeout(retryTimerId);
       }
+      if (countdownTimerRef.current !== undefined) {
+        window.clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = undefined;
+      }
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
       }
@@ -528,15 +547,38 @@ export function PWAUpdatePrompt() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-20 right-4 left-4 z-[90] mx-auto flex max-w-xs items-center justify-center gap-2.5 rounded-xl border border-[#22D3EE]/50 bg-[#14171A]/95 px-4 py-2.5 text-white shadow-[0_0_24px_rgba(34,211,238,0.22)] backdrop-blur-md sm:left-auto md:bottom-4"
+      className="fixed bottom-20 right-4 left-4 z-[90] mx-auto max-w-sm overflow-hidden rounded-xl border border-[#22D3EE]/50 bg-[#0D1013]/95 text-white shadow-[0_0_24px_rgba(34,211,238,0.22)] backdrop-blur-md sm:left-auto md:bottom-4"
     >
-      <RefreshCw
-        className="h-4 w-4 shrink-0 animate-spin text-[#22D3EE]"
-        aria-hidden="true"
-      />
-      <span className="font-mono text-xs font-bold text-[#D7E8A5]">
-        {isUpdating ? 'Güncelleniyor...' : 'Güncelleniyor'}
-      </span>
+      <div className="flex items-center gap-3 px-4 py-3">
+        <RefreshCw
+          className="h-5 w-5 shrink-0 animate-spin text-[#22D3EE]"
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-extrabold text-[#FFFF00]">
+            Admin sistemde değişiklik yaptı
+          </div>
+          <div className="mt-0.5 font-mono text-[11px] font-bold text-[#D7E8A5] tabular-nums">
+            {isUpdating || countdown <= 0
+              ? 'Güncelleniyor...'
+              : `${countdown} sn içinde otomatik güncellenecek`}
+          </div>
+        </div>
+        <span className="shrink-0 rounded-lg border border-[#22D3EE]/40 bg-[#0D2B31] px-2.5 py-1 font-mono text-sm font-black tabular-nums text-[#22D3EE]">
+          {isUpdating || countdown <= 0 ? '…' : countdown}
+        </span>
+      </div>
+      <div className="h-1 w-full bg-white/10">
+        <div
+          className="h-full bg-[#22D3EE] transition-all duration-1000 linear"
+          style={{
+            width:
+              isUpdating || countdown <= 0
+                ? '100%'
+                : `${(countdown / AUTO_UPDATE_COUNTDOWN_SECONDS) * 100}%`,
+          }}
+        />
+      </div>
     </div>
   );
 }
