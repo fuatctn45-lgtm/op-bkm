@@ -155,9 +155,10 @@ export function PWAUpdatePrompt() {
       reloaded = true;
       await bypassHttpCacheForIndex();
       try {
-        const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set('_v', String(Date.now()));
-        window.location.replace(nextUrl.toString());
+        const normalizedBase = getNormalizedBase();
+        const rootUrl = new URL(normalizedBase, window.location.origin);
+        rootUrl.searchParams.set('_v', String(Date.now()));
+        window.location.replace(rootUrl.toString());
       } catch {
         window.location.reload();
       }
