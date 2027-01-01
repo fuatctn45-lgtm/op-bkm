@@ -36,6 +36,93 @@ function NeonRedExclamation({ className }: { className?: string }) {
   );
 }
 
+function AdminCardNeonBorder() {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  useEffect(() => {
+    const parent = hostRef.current?.parentElement;
+    if (!parent) return;
+    const sync = () => {
+      const w = parent.offsetWidth;
+      const h = parent.offsetHeight;
+      if (w >= 4 && h >= 4) {
+        setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    sync();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(sync);
+      ro.observe(parent);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, []);
+
+  return (
+    <div ref={hostRef} className="pointer-events-none absolute inset-0" aria-hidden="true">
+      {size.w >= 4 && size.h >= 4 && (
+        <svg
+          viewBox={`0 0 ${size.w} ${size.h}`}
+          className="h-full w-full overflow-visible"
+          fill="none"
+        >
+          <defs>
+            <filter id="opCardNeonRedGlow" x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur stdDeviation="1.6" result="blur1" />
+              <feGaussianBlur stdDeviation="3.2" result="blur2" />
+              <feMerge>
+                <feMergeNode in="blur2" />
+                <feMergeNode in="blur1" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <rect
+            className="border-ecg-track"
+            x="1"
+            y="1"
+            width={size.w - 2}
+            height={size.h - 2}
+            rx="11"
+            pathLength={1000}
+          />
+          <g filter="url(#opCardNeonRedGlow)">
+            <rect
+              className="border-ecg-halo"
+              x="1"
+              y="1"
+              width={size.w - 2}
+              height={size.h - 2}
+              rx="11"
+              pathLength={1000}
+            />
+            <rect
+              className="border-ecg-live"
+              x="1"
+              y="1"
+              width={size.w - 2}
+              height={size.h - 2}
+              rx="11"
+              pathLength={1000}
+            />
+          </g>
+          <rect
+            className="border-ecg-core"
+            x="1"
+            y="1"
+            width={size.w - 2}
+            height={size.h - 2}
+            rx="11"
+            pathLength={1000}
+          />
+        </svg>
+      )}
+    </div>
+  );
+}
+
 export function OperatorFollowUpOverlay({
   faults,
   operator,
@@ -231,16 +318,19 @@ export function OperatorFollowUpOverlay({
               <span>{ageLabel}</span>
             </div>
           )}
-          <div className="admin-card-heartbeat mt-2 w-full rounded-xl border border-[#FF0000]/40 bg-red-950/30 p-3.5 text-center">
-            <div className="font-mono text-[11px] font-bold text-red-300">
-              {entry.createdBy}
-              {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
-                ? ` · ${formatTrDateAndTime(new Date(entry.createdAt))}`
-                : ''}
+          <div className="relative mt-2 w-full rounded-xl bg-red-950/30 p-3.5 text-center">
+            <AdminCardNeonBorder />
+            <div className="relative z-10">
+              <div className="font-mono text-[11px] font-bold text-red-300">
+                {entry.createdBy}
+                {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
+                  ? ` · ${formatTrDateAndTime(new Date(entry.createdAt))}`
+                  : ''}
+              </div>
+              <p className="mt-1.5 text-sm sm:text-base font-bold leading-snug text-white">
+                {entry.message}
+              </p>
             </div>
-            <p className="mt-1.5 text-sm sm:text-base font-bold leading-snug text-white">
-              {entry.message}
-            </p>
           </div>
         </div>
 
