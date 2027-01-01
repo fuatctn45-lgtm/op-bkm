@@ -985,17 +985,6 @@ export function LiveFaultBoard({
               })}
             </div>
           )}
-
-          {/* Minimal footer */}
-          <div
-            className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-[11px] sm:text-xs"
-            style={{ borderColor: 'rgba(126,165,162,0.16)', color: '#7EA5A2' }}
-          >
-            <span>Başlığa dokunarak grubu aç / kapat · satırdan detay</span>
-            <span style={{ color: '#46D678' }}>
-              {waitingCountTotal} bekleyen · {activeCountTotal} aktif
-            </span>
-          </div>
         </div>
       )}
 
