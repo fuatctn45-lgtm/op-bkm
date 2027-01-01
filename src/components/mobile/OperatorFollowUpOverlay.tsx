@@ -13,6 +13,7 @@ interface OperatorFollowUpOverlayProps {
   faults: FaultRecord[];
   operator: MaintenanceOperator;
   isAdmin: boolean;
+  bannerAtTop?: boolean;
 }
 
 const RENAG_INTERVAL_MS = 3 * 60 * 1000; // Re-open every 3 minutes until replied or stopped by Admin
@@ -72,6 +73,7 @@ export function OperatorFollowUpOverlay({
   faults,
   operator,
   isAdmin,
+  bannerAtTop = false,
 }: OperatorFollowUpOverlayProps) {
   const pending = useMemo(() => {
     if (isAdmin) return [];
@@ -199,10 +201,16 @@ export function OperatorFollowUpOverlay({
     setTickMs(now);
   };
 
-  // Minimized sticky bottom banner (keeps transparent neon exclamation mark on left)
+  // Minimized sticky banner (moves to top while chat is open so input box stays unobstructed)
   if (!isModalOpen) {
     return (
-      <div className="fixed left-2 right-2 bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] z-50 md:bottom-4 md:left-auto md:right-4 md:w-[400px]">
+      <div
+        className={`fixed left-2 right-2 z-50 md:left-auto md:right-4 md:w-[400px] ${
+          bannerAtTop
+            ? 'top-[calc(3.55rem+env(safe-area-inset-top,0px))] md:top-16'
+            : 'bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] md:bottom-4'
+        }`}
+      >
         <button
           type="button"
           onClick={() => {

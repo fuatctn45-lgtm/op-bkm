@@ -44,14 +44,31 @@ export function TeamChatView({
   const [clearingAll, setClearingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const didInitialScrollRef = useRef(false);
 
   useEffect(() => {
-    if (listRef.current) {
-      listRef.current.scrollTo({
-        top: listRef.current.scrollHeight,
-        behavior: 'smooth',
-      });
+    const el = listRef.current;
+    if (!el || messages.length === 0) return;
+
+    if (!didInitialScrollRef.current) {
+      didInitialScrollRef.current = true;
+      const jumpToBottom = () => {
+        const node = listRef.current;
+        if (node) node.scrollTop = node.scrollHeight;
+      };
+      jumpToBottom();
+      const rafId = window.requestAnimationFrame(jumpToBottom);
+      const timerId = window.setTimeout(jumpToBottom, 80);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(timerId);
+      };
     }
+
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: 'smooth',
+    });
   }, [messages.length]);
 
   const handleSubmit = async (e: FormEvent) => {
@@ -177,7 +194,7 @@ export function TeamChatView({
         </div>
       )}
 
-      <div className="flex flex-1 min-h-[calc(100dvh-13.5rem)] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14171A] sm:h-[68vh] sm:min-h-[420px]">
+      <div className="flex h-[calc(100dvh-13.5rem)] min-h-[320px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#14171A] sm:h-[68vh] sm:min-h-[420px]">
         <div
           ref={listRef}
           className="flex-1 space-y-2.5 overflow-y-auto p-3 sm:p-4"

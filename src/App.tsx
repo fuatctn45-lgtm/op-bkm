@@ -3478,6 +3478,7 @@ export default function App() {
             faults={faults}
             operator={currentOperator}
             isAdmin={isAdmin}
+            bannerAtTop={activeTab === 'chat'}
           />
         </Suspense>
       )}
