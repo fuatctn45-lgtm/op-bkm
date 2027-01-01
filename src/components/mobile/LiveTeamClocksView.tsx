@@ -91,7 +91,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     v1: {
       id: 'v1',
       title: '1. VARDİYA',
-      pillLabel: '1. Vrd (00-08)',
+      pillLabel: '1. Vardiya 00/08',
       hours: SHIFT_SLOT_META.v1.hours,
       startHm: '00:00',
       current: isV1Now,
@@ -100,7 +100,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     v2: {
       id: 'v2',
       title: '2. VARDİYA',
-      pillLabel: '2. Vrd (08-16)',
+      pillLabel: '2. Vardiya 08/16',
       hours: SHIFT_SLOT_META.v2.hours,
       startHm: '08:00',
       current: isV2Now,
@@ -109,7 +109,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     g0818: {
       id: 'g0818',
       title: 'GÜNDÜZ MESAİ',
-      pillLabel: '08-18',
+      pillLabel: '08/18',
       hours: SHIFT_SLOT_META.g0818.hours,
       startHm: '08:00',
       current: isG0818Now,
@@ -118,7 +118,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     v3: {
       id: 'v3',
       title: '3. VARDİYA',
-      pillLabel: '3. Vrd (16-24)',
+      pillLabel: '3. Vardiya 16/24',
       hours: SHIFT_SLOT_META.v3.hours,
       startHm: '16:00',
       current: isV3Now,
