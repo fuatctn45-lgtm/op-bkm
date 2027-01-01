@@ -209,6 +209,25 @@
   animation: redStripUnderlinePulse 1s ease-in-out infinite;
 }
 
+@keyframes neonTubeFlicker {
+  0%, 18%, 22%, 25%, 53%, 57%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 6px #FF0000) drop-shadow(0 0 16px #FF0000) drop-shadow(0 0 32px rgba(255, 0, 0, 0.85));
+  }
+  20%, 24%, 55% {
+    opacity: 0.25;
+    filter: drop-shadow(0 0 2px rgba(255, 0, 0, 0.3));
+  }
+  75% {
+    opacity: 0.72;
+    filter: drop-shadow(0 0 10px rgba(255, 0, 0, 0.65));
+  }
+}
+
+.neon-bang {
+  animation: neonTubeFlicker 1.9s infinite;
+}
+
 @keyframes goldApprovalCore {
   0%, 100% {
     background-color: #FFD700;

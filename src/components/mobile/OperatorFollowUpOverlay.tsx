@@ -1,4 +1,4 @@
-import { AlertTriangle, Clock, MessageSquareWarning, Send } from 'lucide-react';
+import { Clock, Send } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatTrDateAndTime } from '../../lib/googleSheets';
 import {
@@ -16,6 +16,24 @@ interface OperatorFollowUpOverlayProps {
 }
 
 const RENAG_INTERVAL_MS = 3 * 60 * 1000; // Re-open every 3 minutes until replied or stopped by Admin
+const AUTO_DISMISS_SECONDS = 10;
+
+function NeonRedExclamation({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 80 260"
+      className={`neon-bang ${className || ''}`}
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M40 12 C62 12 72 28 69 52 L53 168 C51 180 46 186 40 186 C34 186 29 180 27 168 L11 52 C8 28 18 12 40 12 Z"
+        fill="#FF0000"
+      />
+      <circle cx="40" cy="222" r="24" fill="#FF0000" />
+    </svg>
+  );
+}
 
 export function OperatorFollowUpOverlay({
   faults,
@@ -32,11 +50,13 @@ export function OperatorFollowUpOverlay({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tickMs, setTickMs] = useState(() => Date.now());
+  const [autoCountdown, setAutoCountdown] = useState<number>(AUTO_DISMISS_SECONDS);
   const lastAlertedKeyRef = useRef<string>('');
 
   const activeItem = pending[0] ?? null;
   const activeKey = activeItem ? `${activeItem.fault.id}:${activeItem.entry.id}` : '';
   const isModalOpen = Boolean(activeItem && tickMs >= snoozedUntilMs);
+  const isTyping = replyText.trim().length > 0;
 
   // Re-check snooze timer every 15s while there are pending items
   useEffect(() => {
@@ -53,12 +73,37 @@ export function OperatorFollowUpOverlay({
   useEffect(() => {
     setReplyText('');
     setError(null);
+    setAutoCountdown(AUTO_DISMISS_SECONDS);
     if (activeKey && activeKey !== lastAlertedKeyRef.current) {
       setSnoozedUntilMs(0);
     }
   }, [activeKey]);
 
-  // Play sound + vibrate whenever the modal pops up (fresh item or after 3-min snooze!)
+  // Reset countdown whenever the modal re-opens
+  useEffect(() => {
+    if (isModalOpen) {
+      setAutoCountdown(AUTO_DISMISS_SECONDS);
+    }
+  }, [isModalOpen]);
+
+  // Auto-collapse to main screen (bottom banner) after 10s if operator hasn't started typing
+  useEffect(() => {
+    if (!isModalOpen || !activeItem || isTyping || submitting) return;
+    const id = window.setInterval(() => {
+      setAutoCountdown((prev) => {
+        if (prev <= 1) {
+          const now = Date.now();
+          setSnoozedUntilMs(now + RENAG_INTERVAL_MS);
+          setTickMs(now);
+          return AUTO_DISMISS_SECONDS;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isModalOpen, activeItem, isTyping, submitting]);
+
+  // Play sound + vibrate whenever the modal pops up (fresh item or after 3-min snooze)
   useEffect(() => {
     if (!isModalOpen || !activeKey) return;
     const alertStamp = `${activeKey}:${snoozedUntilMs}`;
@@ -73,7 +118,6 @@ export function OperatorFollowUpOverlay({
   const { fault, entry } = activeItem;
   const myKey = normalizeOperatorName(operator.name);
 
-  // Show THIS operator's own previous replies on the same fault so they see context too
   const previousOwnReplies = (fault.adminFollowUps ?? [])
     .filter((f) => f.id !== entry.id && Boolean(f.replies[myKey]))
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
@@ -116,32 +160,34 @@ export function OperatorFollowUpOverlay({
   };
 
   const handleSnooze = () => {
-    setSnoozedUntilMs(Date.now() + RENAG_INTERVAL_MS);
-    setTickMs(Date.now());
+    const now = Date.now();
+    setSnoozedUntilMs(now + RENAG_INTERVAL_MS);
+    setTickMs(now);
   };
 
-  // Minimized sticky nagging banner (cannot be permanently dismissed!)
+  // Minimized sticky banner (frameless, transparent neon exclamation on left, text strictly to the right)
   if (!isModalOpen) {
     return (
-      <div className="fixed left-2 right-2 bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] z-50 md:bottom-4 md:left-auto md:right-4 md:w-96">
+      <div className="fixed left-2 right-2 bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] z-50 md:bottom-4 md:left-auto md:right-4 md:w-[400px]">
         <button
           type="button"
           onClick={() => {
             setSnoozedUntilMs(0);
             setTickMs(Date.now());
           }}
-          className="flex w-full items-center justify-between gap-2 rounded-xl border-2 border-amber-400 bg-[#1B1206] px-3.5 py-2.5 text-left shadow-[0_0_24px_rgba(251,191,36,0.4)] animate-pulse"
+          className="flex w-full items-stretch gap-3 overflow-hidden rounded-xl bg-[#160707]/95 px-2.5 py-2 text-left shadow-[0_8px_28px_rgba(0,0,0,0.65)] backdrop-blur-md"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="truncate font-mono text-[11px] font-black text-amber-300">
-                ADMİN UYARISI ({pending.length}) · {fault.machine}
-              </div>
-              <div className="truncate text-[11px] text-amber-100">{entry.message}</div>
-            </div>
+          <div className="flex w-9 shrink-0 items-center justify-center bg-transparent">
+            <NeonRedExclamation className="h-12 w-full" />
           </div>
-          <span className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1 font-mono text-[10px] font-black text-[#070A0D]">
+          <div className="flex min-w-0 flex-1 flex-col justify-center overflow-hidden text-left">
+            <div className="w-full truncate font-mono text-xs font-black">
+              <span className="text-[#FFFF00]">ADMİN UYARISI ({pending.length})</span>
+              <span className="text-red-300"> · {fault.machine}</span>
+            </div>
+            <div className="w-full truncate text-xs text-red-100">{entry.message}</div>
+          </div>
+          <span className="shrink-0 self-center rounded-lg bg-[#FF0000] px-2.5 py-1.5 font-mono text-[11px] font-black text-white">
             CEVAPLA
           </span>
         </button>
@@ -156,57 +202,52 @@ export function OperatorFollowUpOverlay({
       aria-labelledby="op-followup-title"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-3 backdrop-blur-sm"
     >
-      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border-2 border-amber-400 bg-[#0D1013] text-zinc-100 shadow-[0_0_40px_rgba(251,191,36,0.35)]">
-        {/* Urgent Header */}
-        <div className="flex items-start justify-between gap-2 border-b border-amber-400/35 bg-amber-500/15 px-4 py-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <MessageSquareWarning
-              className="mt-0.5 h-5 w-5 shrink-0 text-amber-300 animate-pulse"
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <div className="font-mono text-[11px] font-black tracking-wide text-amber-300">
-                ADMİN UYARISI · CEVAP BEKLİYOR
-                {pending.length > 1 ? ` (1/${pending.length})` : ''}
-              </div>
-              <h2
-                id="op-followup-title"
-                className="truncate text-base font-extrabold text-white"
-              >
-                {fault.machine}
-              </h2>
-              {ageLabel && (
-                <div className="mt-0.5 inline-flex items-center gap-1 font-mono text-[10.5px] font-bold text-amber-200">
-                  <Clock className="h-3 w-3" aria-hidden="true" />
-                  <span>{ageLabel}</span>
-                </div>
-              )}
-            </div>
-          </div>
+      <div className="flex max-h-[90dvh] w-full max-w-lg items-stretch overflow-hidden rounded-2xl bg-[#0D1013] text-zinc-100 shadow-2xl">
+        {/* FULL-HEIGHT TRANSPARENT NEON RED EXCLAMATION MARK */}
+        <div className="flex w-[72px] sm:w-[92px] shrink-0 items-center justify-center bg-transparent py-3 px-1">
+          <NeonRedExclamation className="h-full max-h-[420px] w-full" />
         </div>
 
-        {/* Body */}
-        <div className="space-y-3 overflow-y-auto p-4">
-          <div className="rounded-xl border border-amber-400/35 bg-amber-950/30 p-3">
-            <div className="font-mono text-[10px] font-bold text-amber-300">
-              {entry.createdBy}
-              {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
-                ? ` · ${formatTrDateAndTime(new Date(entry.createdAt))}`
-                : ''}
+        {/* ALL CONTENT ON THE RIGHT (CENTERED) */}
+        <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 overflow-y-auto p-3.5 text-center sm:p-4">
+          <div className="flex flex-col items-center space-y-1.5">
+            <div className="font-mono text-xs font-black tracking-wide text-[#FFFF00]">
+              ADMİN UYARISI · CEVAP BEKLİYOR
+              {pending.length > 1 ? ` (1/${pending.length})` : ''}
             </div>
-            <p className="mt-1 text-sm font-bold leading-snug text-white">{entry.message}</p>
+            <h2
+              id="op-followup-title"
+              className="text-lg font-extrabold leading-tight text-white break-words"
+            >
+              {fault.machine}
+            </h2>
+            {ageLabel && (
+              <div className="inline-flex items-center justify-center gap-1 font-mono text-xs font-bold text-amber-300">
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{ageLabel}</span>
+              </div>
+            )}
+            <div className="mt-1 w-full rounded-xl border border-[#FF0000]/40 bg-red-950/30 p-3 text-center">
+              <div className="font-mono text-[11px] font-bold text-red-300">
+                {entry.createdBy}
+                {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
+                  ? ` · ${formatTrDateAndTime(new Date(entry.createdAt))}`
+                  : ''}
+              </div>
+              <p className="mt-1 text-sm font-bold leading-snug text-white">{entry.message}</p>
+            </div>
           </div>
 
           {previousOwnReplies.length > 0 && (
-            <div className="space-y-1.5 rounded-xl border border-white/10 bg-[#071417] p-2.5">
-              <div className="font-mono text-[9.5px] font-bold uppercase text-[#7EA5A2]">
+            <div className="space-y-1 rounded-xl border border-white/10 bg-[#071417] p-2.5 text-center">
+              <div className="font-mono text-[10px] font-bold uppercase text-[#7EA5A2]">
                 Önceki Cevabınız
               </div>
               {previousOwnReplies.map((prev) => {
                 const rep = prev.replies[myKey];
                 return (
-                  <div key={prev.id} className="text-[11px] text-zinc-300">
-                    <span className="font-bold text-zinc-400">“{prev.message}”</span>
+                  <div key={prev.id} className="text-xs text-zinc-300">
+                    <span className="text-zinc-400">“{prev.message}”</span>
                     {' → '}
                     <span className="font-semibold text-[#D7E8A5]">{rep?.text}</span>
                   </div>
@@ -216,9 +257,7 @@ export function OperatorFollowUpOverlay({
           )}
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-zinc-200">
-              Cevabınız (Admin’e özel gider, cevap vermeden uyarı kapanmaz)
-            </label>
+            <label className="block text-xs font-bold text-zinc-200">Cevap</label>
             <textarea
               rows={3}
               maxLength={400}
@@ -227,30 +266,49 @@ export function OperatorFollowUpOverlay({
                 setReplyText(e.target.value);
                 setError(null);
               }}
-              placeholder="Örn: Parça bekliyoruz / yarın sabah ilk iş bakılacak / elektrik kontrolü yapıldı..."
-              className="w-full rounded-xl border border-white/20 bg-[#071417] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+              placeholder="Örn: Parça bekliyoruz / yarın sabah ilk iş bakılacak..."
+              className="w-full rounded-xl border border-white/20 bg-[#071417] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF0000] focus:outline-none"
               autoFocus
             />
             {error && <p className="text-xs font-semibold text-red-400">{error}</p>}
           </div>
 
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => void handleSubmit()}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-sm font-black text-[#070A0D] hover:bg-amber-300 disabled:opacity-50"
-          >
-            <Send className="h-4 w-4" aria-hidden="true" />
-            <span>{submitting ? 'Gönderiliyor...' : 'Cevabı Gönder'}</span>
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleSubmit()}
+              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#FF0000] px-4 text-sm font-black text-white hover:bg-red-500 disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+              <span>{submitting ? 'Gönderiliyor...' : 'Cevabı Gönder'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleSnooze}
-            className="w-full rounded-lg border border-white/10 bg-white/5 py-2 font-mono text-[10.5px] font-semibold text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-          >
-            Şimdi makineye bakıyorum (3 dk sonra tekrar uyar)
-          </button>
+            <button
+              type="button"
+              onClick={handleSnooze}
+              className="relative w-full overflow-hidden rounded-lg border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-zinc-300 hover:bg-white/10 hover:text-white"
+            >
+              <span
+                className="pointer-events-none absolute inset-y-0 left-0 bg-[#FFFF00]/18 transition-all duration-1000 linear"
+                style={{
+                  width: isTyping ? '0%' : `${(autoCountdown / AUTO_DISMISS_SECONDS) * 100}%`,
+                }}
+                aria-hidden="true"
+              />
+              <span className="relative z-10">
+                {isTyping ? (
+                  'Şimdi geç (3 dk sonra tekrar uyar)'
+                ) : (
+                  <>
+                    Ana ekrana git (
+                    <span className="font-mono text-[#FFFF00] tabular-nums">{autoCountdown}</span> sn)
+                    · 3 dk sonra tekrar uyar
+                  </>
+                )}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
