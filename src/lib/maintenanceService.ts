@@ -7543,3 +7543,24 @@ export async function stopFaultAdminFollowUp(input: {
     tx.update(ref, { adminFollowUps: next });
   });
 }
+
+export async function deleteFaultAdminFollowUp(input: {
+  faultId: string;
+  followUpId?: string;
+}): Promise<void> {
+  const ref = doc(db, 'arizalar', input.faultId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    if (!input.followUpId) {
+      tx.update(ref, { adminFollowUps: [] });
+      return;
+    }
+    const data = snap.data() as Record<string, unknown>;
+    const existing = Array.isArray(data.adminFollowUps)
+      ? (data.adminFollowUps as AdminFollowUpEntry[])
+      : [];
+    const next = existing.filter((entry) => entry && entry.id !== input.followUpId);
+    tx.update(ref, { adminFollowUps: next });
+  });
+}

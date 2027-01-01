@@ -54,6 +54,7 @@ import {
   testSheetsWebhook,
 } from '../../lib/googleSheets';
 import {
+  deleteFaultAdminFollowUp,
   extractPendingPerformanceLogsFromFaults,
   formatQrBypassRemaining,
   formatShortOperatorName,
@@ -388,6 +389,8 @@ export function AdminPanelView({
   const [assignModalFaultId, setAssignModalFaultId] = useState<string | null>(null);
   const [followUpFaultId, setFollowUpFaultId] = useState<string | null>(null);
   const [expandedLogFaultKey, setExpandedLogFaultKey] = useState<string | null>(null);
+  const [confirmClearLogFaultId, setConfirmClearLogFaultId] = useState<string | null>(null);
+  const [deletingLogKey, setDeletingLogKey] = useState<string | null>(null);
   const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
   const [adminRejectTarget, setAdminRejectTarget] = useState<{
     fault: FaultRecord;
@@ -1435,11 +1438,33 @@ export function AdminPanelView({
                                                             {entry.message}
                                                           </div>
                                                         </div>
-                                                        {entry.stopped && (
-                                                          <span className="shrink-0 rounded bg-zinc-700/70 px-1 py-0.5 font-mono text-[8.5px] font-bold text-zinc-300">
-                                                            DURDU
-                                                          </span>
-                                                        )}
+                                                        <div className="flex shrink-0 items-center gap-1">
+                                                          {entry.stopped && (
+                                                            <span className="shrink-0 rounded bg-zinc-700/70 px-1 py-0.5 font-mono text-[8.5px] font-bold text-zinc-300">
+                                                              DURDU
+                                                            </span>
+                                                          )}
+                                                          <button
+                                                            type="button"
+                                                            disabled={deletingLogKey !== null}
+                                                            onClick={async () => {
+                                                              setDeletingLogKey(entry.id);
+                                                              try {
+                                                                await deleteFaultAdminFollowUp({
+                                                                  faultId: fault.id,
+                                                                  followUpId: entry.id,
+                                                                });
+                                                              } finally {
+                                                                setDeletingLogKey(null);
+                                                              }
+                                                            }}
+                                                            title="Bu mesajı sil"
+                                                            aria-label="Bu mesajı sil"
+                                                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/10 text-zinc-400 hover:border-rose-400/50 hover:text-rose-300 disabled:opacity-50"
+                                                          >
+                                                            <Trash2 className="h-2.5 w-2.5" aria-hidden="true" />
+                                                          </button>
+                                                        </div>
                                                       </div>
                                                       {entry.targetOperators.map((opName) => {
                                                         const rep = entry.replies[normalizeOperatorName(opName)];
@@ -1478,14 +1503,54 @@ export function AdminPanelView({
                                                 })}
                                               </div>
                                             )}
-                                            <button
-                                              type="button"
-                                              onClick={() => setFollowUpFaultId(fault.id)}
-                                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/20"
-                                            >
-                                              <Send className="h-3 w-3" aria-hidden="true" />
-                                              <span>Uyarı / Mesaj Gönder</span>
-                                            </button>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setFollowUpFaultId(fault.id)}
+                                                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/20"
+                                              >
+                                                <Send className="h-3 w-3" aria-hidden="true" />
+                                                <span>Uyarı / Mesaj Gönder</span>
+                                              </button>
+                                              {sortedLogs.length > 0 && confirmClearLogFaultId !== fault.id && (
+                                                <button
+                                                  type="button"
+                                                  disabled={deletingLogKey !== null}
+                                                  onClick={() => setConfirmClearLogFaultId(fault.id)}
+                                                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                                                >
+                                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                                  <span>Tümünü Sil</span>
+                                                </button>
+                                              )}
+                                              {sortedLogs.length > 0 && confirmClearLogFaultId === fault.id && (
+                                                <div className="inline-flex shrink-0 items-center gap-1">
+                                                  <button
+                                                    type="button"
+                                                    disabled={deletingLogKey !== null}
+                                                    onClick={async () => {
+                                                      setDeletingLogKey(`all:${fault.id}`);
+                                                      try {
+                                                        await deleteFaultAdminFollowUp({ faultId: fault.id });
+                                                        setConfirmClearLogFaultId(null);
+                                                      } finally {
+                                                        setDeletingLogKey(null);
+                                                      }
+                                                    }}
+                                                    className="rounded-lg bg-rose-600 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                                                  >
+                                                    {deletingLogKey === `all:${fault.id}` ? '...' : 'Evet, Sil'}
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setConfirmClearLogFaultId(null)}
+                                                    className="rounded-lg border border-white/15 px-2 py-1.5 font-mono text-[10.5px] font-semibold text-zinc-300 hover:bg-white/10"
+                                                  >
+                                                    İptal
+                                                  </button>
+                                                </div>
+                                              )}
+                                            </div>
                                           </div>
                                         )}
                                       </div>
@@ -1612,11 +1677,33 @@ export function AdminPanelView({
                                                             {entry.message}
                                                           </div>
                                                         </div>
-                                                        {entry.stopped && (
-                                                          <span className="shrink-0 rounded bg-zinc-700/70 px-1 py-0.5 font-mono text-[8.5px] font-bold text-zinc-300">
-                                                            DURDU
-                                                          </span>
-                                                        )}
+                                                        <div className="flex shrink-0 items-center gap-1">
+                                                          {entry.stopped && (
+                                                            <span className="shrink-0 rounded bg-zinc-700/70 px-1 py-0.5 font-mono text-[8.5px] font-bold text-zinc-300">
+                                                              DURDU
+                                                            </span>
+                                                          )}
+                                                          <button
+                                                            type="button"
+                                                            disabled={deletingLogKey !== null}
+                                                            onClick={async () => {
+                                                              setDeletingLogKey(entry.id);
+                                                              try {
+                                                                await deleteFaultAdminFollowUp({
+                                                                  faultId: fault.id,
+                                                                  followUpId: entry.id,
+                                                                });
+                                                              } finally {
+                                                                setDeletingLogKey(null);
+                                                              }
+                                                            }}
+                                                            title="Bu mesajı sil"
+                                                            aria-label="Bu mesajı sil"
+                                                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/10 text-zinc-400 hover:border-rose-400/50 hover:text-rose-300 disabled:opacity-50"
+                                                          >
+                                                            <Trash2 className="h-2.5 w-2.5" aria-hidden="true" />
+                                                          </button>
+                                                        </div>
                                                       </div>
                                                       {entry.targetOperators.map((opName) => {
                                                         const rep = entry.replies[normalizeOperatorName(opName)];
@@ -1655,14 +1742,54 @@ export function AdminPanelView({
                                                 })}
                                               </div>
                                             )}
-                                            <button
-                                              type="button"
-                                              onClick={() => setFollowUpFaultId(fault.id)}
-                                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/20"
-                                            >
-                                              <Send className="h-3 w-3" aria-hidden="true" />
-                                              <span>Uyarı / Mesaj Gönder</span>
-                                            </button>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => setFollowUpFaultId(fault.id)}
+                                                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/20"
+                                              >
+                                                <Send className="h-3 w-3" aria-hidden="true" />
+                                                <span>Uyarı / Mesaj Gönder</span>
+                                              </button>
+                                              {sortedLogs.length > 0 && confirmClearLogFaultId !== fault.id && (
+                                                <button
+                                                  type="button"
+                                                  disabled={deletingLogKey !== null}
+                                                  onClick={() => setConfirmClearLogFaultId(fault.id)}
+                                                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                                                >
+                                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                                  <span>Tümünü Sil</span>
+                                                </button>
+                                              )}
+                                              {sortedLogs.length > 0 && confirmClearLogFaultId === fault.id && (
+                                                <div className="inline-flex shrink-0 items-center gap-1">
+                                                  <button
+                                                    type="button"
+                                                    disabled={deletingLogKey !== null}
+                                                    onClick={async () => {
+                                                      setDeletingLogKey(`all:${fault.id}`);
+                                                      try {
+                                                        await deleteFaultAdminFollowUp({ faultId: fault.id });
+                                                        setConfirmClearLogFaultId(null);
+                                                      } finally {
+                                                        setDeletingLogKey(null);
+                                                      }
+                                                    }}
+                                                    className="rounded-lg bg-rose-600 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                                                  >
+                                                    {deletingLogKey === `all:${fault.id}` ? '...' : 'Evet, Sil'}
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setConfirmClearLogFaultId(null)}
+                                                    className="rounded-lg border border-white/15 px-2 py-1.5 font-mono text-[10.5px] font-semibold text-zinc-300 hover:bg-white/10"
+                                                  >
+                                                    İptal
+                                                  </button>
+                                                </div>
+                                              )}
+                                            </div>
                                           </div>
                                         )}
                                       </div>

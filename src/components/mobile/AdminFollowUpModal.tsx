@@ -6,11 +6,13 @@ import {
   Reply,
   Send,
   StopCircle,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatTrDateAndTime } from '../../lib/googleSheets';
 import {
+  deleteFaultAdminFollowUp,
   formatShortOperatorName,
   getEffectiveAssignedTeam,
   normalizeOperatorName,
@@ -68,6 +70,8 @@ export function AdminFollowUpModal({
   const [messageInput, setMessageInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
@@ -169,6 +173,29 @@ export function AdminFollowUpModal({
       });
     } finally {
       setStoppingId(null);
+    }
+  };
+
+  const handleDelete = async (followUpId?: string) => {
+    setDeletingId(followUpId || 'all');
+    setFeedback(null);
+    try {
+      await deleteFaultAdminFollowUp({
+        faultId: fault.id,
+        followUpId,
+      });
+      setConfirmClearAll(false);
+      setFeedback({
+        type: 'success',
+        text: followUpId ? 'Mesaj silindi.' : 'Tüm yazışma geçmişi silindi.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Mesaj silinemedi.',
+      });
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -333,8 +360,41 @@ export function AdminFollowUpModal({
 
           {/* Geçmiş Uyarılar & Operatör Cevapları */}
           <div className="space-y-2 border-t border-white/10 pt-3">
-            <div className="text-xs font-bold text-zinc-200">
-              Uyarı &amp; Cevap Geçmişi ({followUps.length})
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-zinc-200">
+                Uyarı &amp; Cevap Geçmişi ({followUps.length})
+              </div>
+              {followUps.length > 0 && !confirmClearAll && (
+                <button
+                  type="button"
+                  disabled={deletingId !== null}
+                  onClick={() => setConfirmClearAll(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/12 px-2 py-1 font-mono text-[10px] font-bold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Tümünü Sil</span>
+                </button>
+              )}
+              {confirmClearAll && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-[10px] font-bold text-rose-300">Tümü silinsin mi?</span>
+                  <button
+                    type="button"
+                    disabled={deletingId !== null}
+                    onClick={() => void handleDelete(undefined)}
+                    className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    {deletingId === 'all' ? '...' : 'Evet, Sil'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-semibold text-zinc-300 hover:bg-white/10"
+                  >
+                    Vazgeç
+                  </button>
+                </div>
+              )}
             </div>
 
             {followUps.length === 0 ? (
@@ -369,25 +429,37 @@ export function AdminFollowUpModal({
                           </div>
                           <p className="mt-1 text-xs font-semibold text-white">{entry.message}</p>
                         </div>
-                        {entry.stopped ? (
-                          <span className="shrink-0 rounded bg-zinc-700/60 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-zinc-300">
-                            DURDURULDU
-                          </span>
-                        ) : hasPending ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          {entry.stopped ? (
+                            <span className="shrink-0 rounded bg-zinc-700/60 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-zinc-300">
+                              DURDURULDU
+                            </span>
+                          ) : hasPending ? (
+                            <button
+                              type="button"
+                              disabled={stoppingId !== null}
+                              onClick={() => void handleStop(entry.id)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2 py-1 font-mono text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                            >
+                              <StopCircle className="h-3 w-3" aria-hidden="true" />
+                              <span>Durdur</span>
+                            </button>
+                          ) : (
+                            <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-emerald-300">
+                              CEVAPLANDI
+                            </span>
+                          )}
                           <button
                             type="button"
-                            disabled={stoppingId !== null}
-                            onClick={() => void handleStop(entry.id)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2 py-1 font-mono text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                            disabled={deletingId !== null}
+                            onClick={() => void handleDelete(entry.id)}
+                            title="Bu mesajı sil"
+                            aria-label="Bu mesajı sil"
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#061114] text-zinc-400 hover:border-rose-400/50 hover:text-rose-300 disabled:opacity-50"
                           >
-                            <StopCircle className="h-3 w-3" aria-hidden="true" />
-                            <span>Durdur</span>
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
                           </button>
-                        ) : (
-                          <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-emerald-300">
-                            CEVAPLANDI
-                          </span>
-                        )}
+                        </div>
                       </div>
 
                       {/* Kişi bazlı cevaplar */}
