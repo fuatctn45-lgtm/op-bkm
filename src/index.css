@@ -242,41 +242,34 @@
   }
 }
 
-.ecg-track {
-  stroke: rgba(255, 0, 0, 0.08);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+@keyframes adminCardHeartbeat {
+  0%,
+  52%,
+  100% {
+    border-color: rgba(255, 0, 0, 0.4);
+    box-shadow: 0 0 0 rgba(255, 0, 0, 0);
+  }
+  12% {
+    border-color: rgba(255, 26, 26, 0.85);
+    box-shadow:
+      0 0 12px rgba(255, 0, 0, 0.36),
+      inset 0 0 8px rgba(255, 0, 0, 0.1);
+  }
+  22% {
+    border-color: rgba(255, 0, 0, 0.48);
+    box-shadow: 0 0 4px rgba(255, 0, 0, 0.14);
+  }
+  32% {
+    border-color: rgba(255, 26, 26, 0.92);
+    box-shadow:
+      0 0 16px rgba(255, 0, 0, 0.44),
+      inset 0 0 10px rgba(255, 0, 0, 0.13);
+  }
 }
 
-.ecg-halo {
-  stroke: #ff0000;
-  stroke-width: 3.6;
-  stroke-opacity: 0.14;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 220 560;
-  animation: ecgSweepDown 20s linear infinite;
-}
-
-.ecg-live {
-  stroke: #ff1a1a;
-  stroke-width: 1.9;
-  stroke-opacity: 0.45;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 220 560;
-  animation: ecgSweepDown 20s linear infinite;
-}
-
-.ecg-core {
-  stroke: #ffd1d1;
-  stroke-width: 0.6;
-  stroke-opacity: 0.28;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 220 560;
-  animation: ecgSweepDown 20s linear infinite;
+.admin-card-heartbeat {
+  border-color: rgba(255, 0, 0, 0.4);
+  animation: adminCardHeartbeat 2.4s ease-in-out infinite;
 }
 
 @keyframes mailWiggle {

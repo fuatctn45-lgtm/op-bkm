@@ -19,9 +19,6 @@ interface OperatorFollowUpOverlayProps {
 const RENAG_INTERVAL_MS = 3 * 60 * 1000; // Re-open every 3 minutes until replied or stopped by Admin
 const AUTO_DISMISS_SECONDS = 20;
 
-const VERTICAL_ECG_PATH =
-  'M30 0 L30 92 L24 95 L30 99 L30 112 L22 115 L52 120 L8 126 L38 131 L30 135 L30 152 L36 156 L30 162 L30 272 L24 275 L30 279 L30 292 L22 295 L52 300 L8 306 L38 311 L30 315 L30 332 L36 336 L30 342 L30 452 L24 455 L30 459 L30 472 L22 475 L52 480 L8 486 L38 491 L30 495 L30 512 L36 516 L30 522 L30 600';
-
 function NeonRedExclamation({ className }: { className?: string }) {
   return (
     <svg
@@ -35,36 +32,6 @@ function NeonRedExclamation({ className }: { className?: string }) {
         fill="#FF0000"
       />
       <circle cx="40" cy="222" r="24" fill="#FF0000" />
-    </svg>
-  );
-}
-
-function VerticalNeonEcgLine() {
-  return (
-    <svg
-      viewBox="0 0 60 600"
-      preserveAspectRatio="xMidYMid slice"
-      className="h-full w-full overflow-visible"
-      fill="none"
-      aria-hidden="true"
-    >
-      <defs>
-        <filter id="opEcgNeonRedGlow" x="-100%" y="-10%" width="300%" height="120%">
-          <feGaussianBlur stdDeviation="1.6" result="blur1" />
-          <feGaussianBlur stdDeviation="3.2" result="blur2" />
-          <feMerge>
-            <feMergeNode in="blur2" />
-            <feMergeNode in="blur1" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-      <path className="ecg-track" d={VERTICAL_ECG_PATH} />
-      <g filter="url(#opEcgNeonRedGlow)">
-        <path className="ecg-halo" d={VERTICAL_ECG_PATH} />
-        <path className="ecg-live" d={VERTICAL_ECG_PATH} />
-      </g>
-      <path className="ecg-core" d={VERTICAL_ECG_PATH} />
     </svg>
   );
 }
@@ -237,21 +204,16 @@ export function OperatorFollowUpOverlay({
     );
   }
 
-  // FULL-PAGE FRAMELESS WARNING SCREEN WITH SLIM VERTICAL NEON ECG LINE
+  // FULL-PAGE FRAMELESS WARNING SCREEN (heartbeat pulse applied directly to Admin message border)
   return (
     <div
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="op-followup-title"
-      className="fixed inset-0 z-[70] flex min-h-[100dvh] w-full items-stretch bg-[#070A0D]/97 backdrop-blur-md pt-safe pb-safe"
+      className="fixed inset-0 z-[70] flex min-h-[100dvh] w-full flex-col bg-[#070A0D]/97 backdrop-blur-md pt-safe pb-safe"
     >
-      {/* Left slim transparent neon ECG heartbeat line (unclipped glow) */}
-      <div className="flex w-[44px] sm:w-[56px] shrink-0 items-center justify-center bg-transparent overflow-visible">
-        <VerticalNeonEcgLine />
-      </div>
-
-      {/* Centered full-page content on the right (flows naturally downward as messages grow) */}
-      <div className="mx-auto flex min-w-0 flex-1 max-w-xl flex-col justify-start gap-4 overflow-y-auto px-4 py-6 text-center sm:px-6">
+      {/* Centered full-page content (flows naturally downward as messages grow) */}
+      <div className="mx-auto flex min-w-0 flex-1 w-full max-w-xl flex-col justify-start gap-4 overflow-y-auto px-4 py-6 text-center sm:px-6">
         <div className="flex flex-col items-center space-y-2 pt-2">
           <div className="font-mono text-xs font-black tracking-wide text-[#FFFF00]">
             ADMİN UYARISI · CEVAP BEKLİYOR
@@ -269,7 +231,7 @@ export function OperatorFollowUpOverlay({
               <span>{ageLabel}</span>
             </div>
           )}
-          <div className="mt-2 w-full rounded-xl border border-[#FF0000]/40 bg-red-950/30 p-3.5 text-center">
+          <div className="admin-card-heartbeat mt-2 w-full rounded-xl border border-[#FF0000]/40 bg-red-950/30 p-3.5 text-center">
             <div className="font-mono text-[11px] font-bold text-red-300">
               {entry.createdBy}
               {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
