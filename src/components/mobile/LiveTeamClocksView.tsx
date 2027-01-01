@@ -811,20 +811,6 @@ export function LiveTeamClocksView({
           {flatRows.map((row) => renderOperatorRow(row))}
         </div>
       )}
-
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-[11px] sm:text-xs"
-        style={{ borderColor: 'rgba(126,165,162,0.16)', color: '#7EA5A2' }}
-      >
-        <span>
-          {hasSchedule
-            ? 'Vardiya dağılımı Haftalık Vardiya Planından (15 dk önbellekli)'
-            : 'Haftalık vardiya planı girildiğinde operatörler vardiyaya göre gruplanır'}
-        </span>
-        <span style={{ color: '#46D678' }}>
-          {counts.working} işte · {counts.onBreak} mola · {counts.idle} boşta
-        </span>
-      </div>
     </div>
   );
 }
