@@ -1,4 +1,4 @@
-import { Minus, Plus, RotateCcw, Type, X } from 'lucide-react';
+import { Bell, BellOff, BellRing, Minus, Plus, RotateCcw, Settings, X } from 'lucide-react';
 import {
   DEFAULT_FONT_SCALE,
   FONT_SCALE_PRESETS,
@@ -10,6 +10,10 @@ interface FontSizeModalProps {
   operator: MaintenanceOperator;
   currentScale: number;
   onChangeScale: (percent: number) => void;
+  pushPermission: 'granted' | 'denied' | 'default' | 'unsupported';
+  pushMode: 'fcm' | 'local-only' | 'none';
+  enablingPush: boolean;
+  onTogglePush: () => void;
   onClose: () => void;
 }
 
@@ -17,10 +21,25 @@ export function FontSizeModal({
   operator,
   currentScale,
   onChangeScale,
+  pushPermission,
+  pushMode,
+  enablingPush,
+  onTogglePush,
   onClose,
 }: FontSizeModalProps) {
   const stepDown = () => onChangeScale(clampFontScale(currentScale - 6));
   const stepUp = () => onChangeScale(clampFontScale(currentScale + 6));
+
+  const pushLabel =
+    pushPermission === 'granted'
+      ? pushMode === 'fcm'
+        ? 'Kilit ekranı ve sesli bildirimler aktif'
+        : 'Tarayıcı anlık bildirimleri aktif'
+      : pushPermission === 'denied'
+        ? 'Engelli — tarayıcı site ayarlarından izin verin'
+        : pushPermission === 'unsupported'
+          ? 'Bu tarayıcıda desteklenmiyor'
+          : 'Arıza ve uyarı bildirimleri kapalı';
 
   return (
     <div
@@ -37,14 +56,14 @@ export function FontSizeModal({
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#22D3EE]/35 bg-[#22D3EE]/12">
-              <Type className="h-4.5 w-4.5 text-[#22D3EE]" aria-hidden="true" />
+              <Settings className="h-4.5 w-4.5 text-[#22D3EE]" aria-hidden="true" />
             </div>
             <div>
               <h2 id="font-size-modal-title" className="text-sm font-extrabold text-white">
-                Kişisel Yazı Boyutu
+                Ayarlar
               </h2>
               <p className="text-[11px] text-[#7EA5A2]">
-                {operator.name} · Sadece sizin cihazınızda
+                {operator.name} · Kişisel cihaz ayarları
               </p>
             </div>
           </div>
@@ -59,93 +78,143 @@ export function FontSizeModal({
         </div>
 
         <div className="space-y-4 overflow-y-auto p-4 pb-safe-sheet">
-          {/* - / % / + Controls */}
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#17363C] bg-[#071417] p-2.5">
+          {/* Bildirimler (Çan buradan kontrol edilir) */}
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[#17363C] bg-[#071417] p-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div
+                className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                  pushPermission === 'granted'
+                    ? pushMode === 'fcm'
+                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[#22D3EE]/35 bg-[#22D3EE]/12 text-[#22D3EE]'
+                    : pushPermission === 'denied'
+                      ? 'border-white/10 bg-[#14171A] text-zinc-500'
+                      : 'border-amber-400/45 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {pushPermission === 'granted' ? (
+                  <BellRing className="h-4.5 w-4.5" aria-hidden="true" />
+                ) : pushPermission === 'denied' ? (
+                  <BellOff className="h-4.5 w-4.5" aria-hidden="true" />
+                ) : (
+                  <Bell className="h-4.5 w-4.5" aria-hidden="true" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-white">Bildirimler</div>
+                <div className="text-[11px] leading-snug text-[#7EA5A2]">{pushLabel}</div>
+              </div>
+            </div>
             <button
               type="button"
-              onClick={stepDown}
-              disabled={currentScale <= 90}
-              aria-label="Yazıyı küçült"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#0D2B31] text-white hover:bg-[#123A42] disabled:opacity-40"
+              disabled={enablingPush || pushPermission === 'unsupported'}
+              onClick={onTogglePush}
+              className={`min-h-[38px] shrink-0 rounded-lg border px-3 text-xs font-bold transition disabled:opacity-50 ${
+                pushPermission === 'granted'
+                  ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'border-amber-400/55 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+              }`}
             >
-              <Minus className="h-5 w-5" aria-hidden="true" />
-            </button>
-            <div className="text-center">
-              <div className="font-mono text-2xl font-black tabular-nums text-[#D7E8A5]">
-                %{currentScale}
-              </div>
-              <div className="font-mono text-[10px] font-semibold text-[#7EA5A2]">
-                {FONT_SCALE_PRESETS.find((p) => p.value === currentScale)?.label || 'Özel Boyut'}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={stepUp}
-              disabled={currentScale >= 160}
-              aria-label="Yazıyı büyüt"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/50 bg-[#0D2B31] text-[#22D3EE] hover:bg-[#123A42] disabled:opacity-40"
-            >
-              <Plus className="h-5 w-5" aria-hidden="true" />
+              {enablingPush
+                ? '...'
+                : pushPermission === 'granted'
+                  ? 'Yenile'
+                  : 'Aç'}
             </button>
           </div>
 
-          {/* Hazır Boyut Seçenekleri */}
-          <div className="grid grid-cols-5 gap-1.5">
-            {FONT_SCALE_PRESETS.map((preset) => {
-              const active = currentScale === preset.value;
-              return (
-                <button
-                  key={preset.value}
-                  type="button"
-                  onClick={() => onChangeScale(preset.value)}
-                  className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-1 py-1.5 text-center transition ${
-                    active
-                      ? 'border-[#22D3EE] bg-[#0D2B31] text-[#D7E8A5]'
-                      : 'border-white/10 bg-[#071417] text-[#7EA5A2] hover:bg-[#0B2024]'
-                  }`}
-                >
-                  <span className="font-mono text-xs font-extrabold tabular-nums">
-                    %{preset.value}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {/* Kişisel Yazı Boyutu */}
+          <div className="space-y-3 border-t border-white/10 pt-3">
+            <div className="text-xs font-bold text-zinc-200">Kişisel Yazı Boyutu</div>
 
-          {/* Kaydırıcı (İnce Ayar) */}
-          <div className="space-y-1">
-            <input
-              type="range"
-              min={90}
-              max={160}
-              step={2}
-              value={currentScale}
-              onChange={(e) => onChangeScale(Number(e.target.value))}
-              aria-label="Yazı boyutu kaydırıcısı"
-              className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[#17363C] accent-[#22D3EE]"
-            />
-            <div className="flex justify-between font-mono text-[10px] text-[#7EA5A2]">
-              <span>Küçük (%90)</span>
-              <span>Normal (%100)</span>
-              <span>Çok Büyük (%160)</span>
+            {/* - / % / + Controls */}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#17363C] bg-[#071417] p-2.5">
+              <button
+                type="button"
+                onClick={stepDown}
+                disabled={currentScale <= 90}
+                aria-label="Yazıyı küçült"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#0D2B31] text-white hover:bg-[#123A42] disabled:opacity-40"
+              >
+                <Minus className="h-5 w-5" aria-hidden="true" />
+              </button>
+              <div className="text-center">
+                <div className="font-mono text-2xl font-black tabular-nums text-[#D7E8A5]">
+                  %{currentScale}
+                </div>
+                <div className="font-mono text-[10px] font-semibold text-[#7EA5A2]">
+                  {FONT_SCALE_PRESETS.find((p) => p.value === currentScale)?.label || 'Özel Boyut'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={stepUp}
+                disabled={currentScale >= 160}
+                aria-label="Yazıyı büyüt"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#22D3EE]/50 bg-[#0D2B31] text-[#22D3EE] hover:bg-[#123A42] disabled:opacity-40"
+              >
+                <Plus className="h-5 w-5" aria-hidden="true" />
+              </button>
             </div>
-          </div>
 
-          {/* Canlı Önizleme */}
-          <div className="rounded-xl border border-[#4CB8C4]/45 bg-[#081A1E] p-3 font-mono">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[15px] font-bold text-[#4CB8C4]">
-                MAZAK VTC-20C CNC
-              </span>
-              <span className="text-[11px] font-bold tabular-nums text-[#7EA5A2]">
-                10:24
-              </span>
+            {/* Hazır Boyut Seçenekleri */}
+            <div className="grid grid-cols-5 gap-1.5">
+              {FONT_SCALE_PRESETS.map((preset) => {
+                const active = currentScale === preset.value;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => onChangeScale(preset.value)}
+                    className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-1 py-1.5 text-center transition ${
+                      active
+                        ? 'border-[#22D3EE] bg-[#0D2B31] text-[#D7E8A5]'
+                        : 'border-white/10 bg-[#071417] text-[#7EA5A2] hover:bg-[#0B2024]'
+                    }`}
+                  >
+                    <span className="font-mono text-xs font-extrabold tabular-nums">
+                      %{preset.value}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-            <div className="mt-1 text-xs font-bold text-[#46D678]">
-              M.Acar · Müdahalede
+
+            {/* Kaydırıcı (İnce Ayar) */}
+            <div className="space-y-1">
+              <input
+                type="range"
+                min={90}
+                max={160}
+                step={2}
+                value={currentScale}
+                onChange={(e) => onChangeScale(Number(e.target.value))}
+                aria-label="Yazı boyutu kaydırıcısı"
+                className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[#17363C] accent-[#22D3EE]"
+              />
+              <div className="flex justify-between font-mono text-[10px] text-[#7EA5A2]">
+                <span>Küçük (%90)</span>
+                <span>Normal (%100)</span>
+                <span>Çok Büyük (%160)</span>
+              </div>
             </div>
-            <div className="mt-0.5 text-xs text-zinc-300">
-              Örnek arıza açıklaması bu boyutta görünecektir.
+
+            {/* Canlı Önizleme */}
+            <div className="rounded-xl border border-[#4CB8C4]/45 bg-[#081A1E] p-3 font-mono">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[15px] font-bold text-[#4CB8C4]">
+                  MAZAK VTC-20C CNC
+                </span>
+                <span className="text-[11px] font-bold tabular-nums text-[#7EA5A2]">
+                  10:24
+                </span>
+              </div>
+              <div className="mt-1 text-xs font-bold text-[#46D678]">
+                M.Acar · Müdahalede
+              </div>
+              <div className="mt-0.5 text-xs text-zinc-300">
+                Örnek arıza açıklaması bu boyutta görünecektir.
+              </div>
             </div>
           </div>
 

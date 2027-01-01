@@ -6,8 +6,6 @@
 import {
   AlertTriangle,
   ArrowLeftRight,
-  Bell,
-  BellOff,
   BellRing,
   CheckCircle2,
   ClipboardList,
@@ -2342,61 +2340,22 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => void handleTogglePushNotifications()}
-              disabled={enablingPush}
-              aria-label={
-                pushPermission === 'granted'
-                  ? pushMode === 'fcm'
-                    ? 'Kilit ekranı arıza bildirimleri aktif'
-                    : 'Tarayıcı arıza bildirimleri aktif'
-                  : 'Arıza bildirimlerini aç'
-              }
-              title={
-                pushPermission === 'granted'
-                  ? pushMode === 'fcm'
-                    ? 'Arıza Bildirimleri Aktif (Kilit Ekranı + Sesli)'
-                    : 'Arıza Bildirimleri Aktif (Tarayıcı)'
-                  : pushPermission === 'denied'
-                    ? 'Bildirim izni engelli — tarayıcı ayarlarından açın'
-                    : 'Arıza Bildirimlerini Aç'
-              }
-              className={`relative flex h-[38px] w-[38px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-lg border transition-colors shrink-0 ${
-                pushPermission === 'granted'
-                  ? pushMode === 'fcm'
-                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                    : 'border-[#22D3EE]/35 bg-[#22D3EE]/12 text-[#22D3EE] hover:bg-[#22D3EE]/20'
-                  : pushPermission === 'denied'
-                    ? 'border-white/10 bg-[#14171A] text-zinc-500 hover:text-zinc-300'
-                    : 'border-amber-400/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-              } disabled:opacity-60`}
-            >
-              {pushPermission === 'granted' ? (
-                <BellRing className="h-4 w-4" aria-hidden="true" />
-              ) : pushPermission === 'denied' ? (
-                <BellOff className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <>
-                  <Bell className="h-4 w-4" aria-hidden="true" />
-                  <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5" aria-hidden="true">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
-                  </span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowFontSizeModal(true)}
-              aria-label="Ayarlar ve yazı boyutu"
-              title={`Ayarlar · Yazı Boyutu (%${fontScale})`}
-              className={`flex h-[38px] w-[38px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-lg border transition-colors shrink-0 ${
+              aria-label="Ayarlar, bildirimler ve yazı boyutu"
+              title={`Ayarlar · Bildirimler & Yazı Boyutu (%${fontScale})`}
+              className={`relative flex h-[38px] w-[38px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-lg border transition-colors shrink-0 ${
                 fontScale !== 100
                   ? 'border-[#22D3EE]/55 bg-[#0D2B31] text-[#D7E8A5]'
                   : 'border-white/15 bg-[#14171A] text-[#22D3EE] hover:border-[#22D3EE]/50 hover:bg-[#191E22]'
               }`}
             >
               <Settings className="h-4 w-4" aria-hidden="true" />
+              {pushPermission === 'default' && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
+                </span>
+              )}
             </button>
 
             <PWAInstallButton />
@@ -3504,6 +3463,10 @@ export default function App() {
               const saved = saveFontScale(pct, currentOperator.id);
               setFontScale(saved);
             }}
+            pushPermission={pushPermission}
+            pushMode={pushMode}
+            enablingPush={enablingPush}
+            onTogglePush={() => void handleTogglePushNotifications()}
             onClose={() => setShowFontSizeModal(false)}
           />
         </Suspense>
