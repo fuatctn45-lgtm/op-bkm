@@ -1232,49 +1232,82 @@ export function AdminPanelView({
                         }
                       }
 
+                      const isDimmed = selectedWorkloadOpKey !== null && !isSelected;
+
                       return (
-                        <div key={w.operator.id}>
+                        <div
+                          key={w.operator.id}
+                          className={`transition-all duration-200 ${
+                            isSelected
+                              ? 'relative z-10 ring-1 ring-[#22D3EE]/55 bg-[#0A1F24]'
+                              : isDimmed
+                                ? 'opacity-35 hover:opacity-80'
+                                : ''
+                          }`}
+                        >
                           <button
                             type="button"
                             aria-expanded={isSelected}
                             onClick={() =>
                               setSelectedWorkloadOpKey((prev) => (prev === w.key ? null : w.key))
                             }
-                            className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                            className={`flex w-full items-center justify-between gap-2 text-left transition-all duration-200 ${
                               isSelected
-                                ? 'bg-[#0F272D]'
-                                : w.totalOpenCount >= 5
-                                  ? 'bg-[#191114]/60 hover:bg-[#22161B]'
-                                  : 'hover:bg-[#0B1E23]'
+                                ? 'min-h-[52px] px-3.5 py-3 bg-[#0F272D]'
+                                : isDimmed
+                                  ? 'min-h-[34px] px-2.5 py-1.5 hover:bg-[#0B1E23]'
+                                  : `min-h-[46px] px-3 py-2.5 ${
+                                      w.totalOpenCount >= 5
+                                        ? 'bg-[#191114]/60 hover:bg-[#22161B]'
+                                        : 'hover:bg-[#0B1E23]'
+                                    }`
                             }`}
                           >
-                            <div className="flex min-w-0 shrink-0 items-center gap-2">
+                            <div className={`flex min-w-0 shrink-0 items-center ${isDimmed ? 'gap-1.5' : 'gap-2'}`}>
                               <OperatorUserIcon
-                                className="h-4 w-4 shrink-0"
+                                className={`shrink-0 transition-all duration-200 ${
+                                  isSelected ? 'h-5 w-5' : isDimmed ? 'h-3 w-3' : 'h-4 w-4'
+                                }`}
                                 color={iconColor}
                                 strokeWidth={2.2}
                               />
-                              <span className="truncate text-[14px] sm:text-[15px] font-bold text-[#D7E8A5]">
+                              <span
+                                className={`truncate font-bold text-[#D7E8A5] transition-all duration-200 ${
+                                  isSelected
+                                    ? 'text-[16px] sm:text-[17px] font-extrabold'
+                                    : isDimmed
+                                      ? 'text-[11.5px]'
+                                      : 'text-[14px] sm:text-[15px]'
+                                }`}
+                              >
                                 {formatShortOperatorName(w.operator.name)}
                               </span>
-                              <span className="font-mono text-[11px] font-bold uppercase text-[#7EA5A2]">
+                              <span
+                                className={`font-mono font-bold uppercase text-[#7EA5A2] ${
+                                  isDimmed ? 'text-[9.5px]' : 'text-[11px]'
+                                }`}
+                              >
                                 {shortDisciplineLabel(w.operator.discipline)}
                               </span>
                               {opMailWaiting > 0 && (
                                 <span
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-400/50 bg-amber-500/20 px-1 py-0.5 font-mono text-[10px] font-extrabold leading-none text-amber-300 animate-pulse"
+                                  className={`inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-400/50 bg-amber-500/20 font-mono font-extrabold leading-none text-amber-300 animate-pulse ${
+                                    isDimmed ? 'px-1 py-0.5 text-[9px]' : 'px-1 py-0.5 text-[10px]'
+                                  }`}
                                   title={`${opMailWaiting} giden uyarı cevap bekliyor`}
                                 >
-                                  <Mail className="h-3 w-3" aria-hidden="true" />
+                                  <Mail className={isDimmed ? 'h-2.5 w-2.5' : 'h-3 w-3'} aria-hidden="true" />
                                   <span>{opMailWaiting}</span>
                                 </span>
                               )}
                               {opMailReplied > 0 && (
                                 <span
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 px-1 py-0.5 font-mono text-[10px] font-extrabold leading-none text-emerald-300"
+                                  className={`inline-flex shrink-0 items-center gap-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 font-mono font-extrabold leading-none text-emerald-300 ${
+                                    isDimmed ? 'px-1 py-0.5 text-[9px]' : 'px-1 py-0.5 text-[10px]'
+                                  }`}
                                   title={`${opMailReplied} operatör cevabı var`}
                                 >
-                                  <MailOpen className="h-3 w-3" aria-hidden="true" />
+                                  <MailOpen className={isDimmed ? 'h-2.5 w-2.5' : 'h-3 w-3'} aria-hidden="true" />
                                   <span>{opMailReplied}</span>
                                 </span>
                               )}
@@ -1286,26 +1319,42 @@ export function AdminPanelView({
                                   bucketItems.map((b) => (
                                     <span
                                       key={`${w.operator.id}-${b.label}`}
-                                      className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[11px] sm:text-xs font-bold leading-none tabular-nums ${b.cls}`}
+                                      className={`inline-flex items-center gap-0.5 rounded border font-mono font-bold leading-none tabular-nums ${b.cls} ${
+                                        isDimmed
+                                          ? 'px-1 py-0.5 text-[9.5px]'
+                                          : 'px-1.5 py-0.5 text-[11px] sm:text-xs'
+                                      }`}
                                     >
                                       <span className="opacity-85">{b.label}</span>
                                       <span>{b.count}</span>
                                     </span>
                                   ))
                                 ) : (
-                                  <span className="font-mono text-xs font-semibold text-emerald-300/90">
+                                  <span
+                                    className={`font-mono font-semibold text-emerald-300/90 ${
+                                      isDimmed ? 'text-[10px]' : 'text-xs'
+                                    }`}
+                                  >
                                     Boşta
                                   </span>
                                 )}
                               </div>
                               <span
-                                className={`min-w-[26px] shrink-0 rounded border px-2 py-1 text-center font-mono text-[13px] font-black leading-none tabular-nums ${totalBadgeClass}`}
+                                className={`shrink-0 rounded border text-center font-mono font-black leading-none tabular-nums ${totalBadgeClass} ${
+                                  isDimmed
+                                    ? 'min-w-[20px] px-1.5 py-0.5 text-[11px]'
+                                    : 'min-w-[26px] px-2 py-1 text-[13px]'
+                                }`}
                               >
                                 {w.totalOpenCount}
                               </span>
                               <ChevronDown
-                                className={`h-4 w-4 shrink-0 text-[#7EA5A2] transition-transform ${
-                                  isSelected ? 'rotate-180 text-[#22D3EE]' : ''
+                                className={`shrink-0 text-[#7EA5A2] transition-transform ${
+                                  isSelected
+                                    ? 'h-4 w-4 rotate-180 text-[#22D3EE]'
+                                    : isDimmed
+                                      ? 'h-3 w-3'
+                                      : 'h-4 w-4'
                                 }`}
                                 aria-hidden="true"
                               />
