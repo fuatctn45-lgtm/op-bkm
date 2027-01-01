@@ -1,4 +1,4 @@
-import { RefreshCw, X } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 declare const __APP_BUILD_ID__: string | undefined;
@@ -9,7 +9,7 @@ const CURRENT_BUILD_ID =
     : '';
 
 const AUTO_UPDATE_SESSION_KEY = 'bakim_auto_updated_build_v3';
-const MAX_AUTO_RELOAD_ATTEMPTS = 2;
+const MAX_AUTO_RELOAD_ATTEMPTS = 3;
 const AUTO_RELOAD_RETRY_GAP_MS = 15_000;
 
 interface AutoUpdateAttemptState {
@@ -526,56 +526,17 @@ export function PWAUpdatePrompt() {
 
   return (
     <div
-      role="alert"
-      aria-live="assertive"
-      className="fixed bottom-20 right-4 left-4 z-[90] mx-auto flex max-w-md flex-wrap items-center justify-between gap-3 rounded-xl border border-[#22D3EE]/50 bg-[#14171A] px-4 py-3 text-white shadow-[0_0_24px_rgba(34,211,238,0.22)] sm:left-auto md:bottom-4"
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-20 right-4 left-4 z-[90] mx-auto flex max-w-xs items-center justify-center gap-2.5 rounded-xl border border-[#22D3EE]/50 bg-[#14171A]/95 px-4 py-2.5 text-white shadow-[0_0_24px_rgba(34,211,238,0.22)] backdrop-blur-md sm:left-auto md:bottom-4"
     >
-      <div className="flex items-start gap-2.5">
-        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#22D3EE]/15 text-[#22D3EE]">
-          <RefreshCw
-            className={`h-4 w-4 ${isUpdating ? 'animate-spin' : ''}`}
-            aria-hidden="true"
-          />
-        </div>
-        <div>
-          <div className="text-xs font-bold text-white">
-            {isUpdating ? 'Yeni Sürüm Yükleniyor...' : 'Sistem Güncellemesi Hazır'}
-          </div>
-          <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
-            {isUpdating
-              ? 'Güncel uygulama dosyaları indiriliyor, sayfa yenilenecek.'
-              : 'Uygulamanın yeni sürümü yayınlandı. Güncel sürümü yüklemek için dokunun.'}
-          </p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          disabled={isUpdating}
-          onClick={() => void applyUpdateNow()}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#22D3EE] px-3 py-1.5 text-xs font-bold text-[#070A0D] transition-colors hover:bg-[#22D3EE]/90 disabled:opacity-60 whitespace-nowrap"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${isUpdating ? 'animate-spin' : ''}`}
-            aria-hidden="true"
-          />
-          <span>{isUpdating ? 'Güncelleniyor...' : 'Şimdi Güncelle'}</span>
-        </button>
-        {!isUpdating && (
-          <button
-            type="button"
-            onClick={() => {
-              dismissedRef.current = true;
-              setNeedRefresh(false);
-            }}
-            aria-label="Sistem güncellemesi uyarısını kapat"
-            className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
+      <RefreshCw
+        className="h-4 w-4 shrink-0 animate-spin text-[#22D3EE]"
+        aria-hidden="true"
+      />
+      <span className="font-mono text-xs font-bold text-[#D7E8A5]">
+        {isUpdating ? 'Güncelleniyor...' : 'Güncelleniyor'}
+      </span>
     </div>
   );
 }
