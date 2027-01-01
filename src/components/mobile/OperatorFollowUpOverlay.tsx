@@ -305,7 +305,6 @@ export function OperatorFollowUpOverlay({
               }}
               placeholder="Örn: Parça bekliyoruz / yarın sabah ilk iş bakılacak..."
               className="w-full rounded-xl border-2 border-[#46D678] bg-[#071417] px-3 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#46D678] focus:shadow-[0_0_12px_rgba(70,214,120,0.35)] focus:outline-none"
-              autoFocus
             />
             {error && <p className="text-xs font-semibold text-red-400">{error}</p>}
           </div>
