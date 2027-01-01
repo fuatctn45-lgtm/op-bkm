@@ -387,6 +387,7 @@ export function AdminPanelView({
   const [collapsedAssignGroups, setCollapsedAssignGroups] = useState<Record<string, boolean>>({});
   const [assignModalFaultId, setAssignModalFaultId] = useState<string | null>(null);
   const [followUpFaultId, setFollowUpFaultId] = useState<string | null>(null);
+  const [expandedLogFaultKey, setExpandedLogFaultKey] = useState<string | null>(null);
   const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
   const [adminRejectTarget, setAdminRejectTarget] = useState<{
     fault: FaultRecord;
@@ -1316,6 +1317,11 @@ export function AdminPanelView({
                                 <div className="space-y-1.5">
                                   {w.activeFaults.map(({ fault, role }) => {
                                     const isPaused = fault.status === 'Duraklatıldı';
+                                    const logKey = `${w.key}:act:${fault.id}`;
+                                    const isLogOpen = expandedLogFaultKey === logKey;
+                                    const sortedLogs = [...(fault.adminFollowUps ?? [])].sort((a, b) =>
+                                      (a.createdAt || '').localeCompare(b.createdAt || ''),
+                                    );
                                     const jobColor = (() => {
                                       const up = (fault.jobType || '').trim().toLocaleUpperCase('tr-TR');
                                       if (up.includes('ELEKTR')) return '#FFFF00';
@@ -1328,93 +1334,44 @@ export function AdminPanelView({
                                     return (
                                       <div
                                         key={`wl-act-${fault.id}`}
-                                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                                        className={`overflow-hidden rounded-lg border text-xs ${
                                           isPaused
                                             ? 'border-amber-400/35 bg-amber-950/35'
                                             : 'border-cyan-500/25 bg-cyan-950/25'
                                         }`}
                                       >
-                                        <div className="min-w-0">
-                                          <div className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
-                                            {fault.machine}
-                                          </div>
-                                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                                            <span
-                                              className={`font-mono font-bold ${
-                                                isPaused ? 'text-amber-300' : 'text-[#46D678]'
-                                              }`}
-                                            >
-                                              {isPaused ? `DURAKLATILDI (${role})` : `Müdahalede (${role})`}
-                                            </span>
-                                            {fault.jobType && (
-                                              <span className="text-[#7EA5A2]">· {fault.jobType}</span>
-                                            )}
-                                          </div>
-                                        </div>
-                                        {(() => {
-                                          const fu = getFaultFollowUpSummary(fault);
-                                          return (
-                                            <button
-                                              type="button"
-                                              onClick={() => setFollowUpFaultId(fault.id)}
-                                              title="Özel uyarı / yazışma"
-                                              aria-label={`${fault.machine} uyarı ve yazışmaları`}
-                                              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] font-bold transition ${
-                                                fu.activeCount > 0
-                                                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-300 animate-pulse hover:bg-amber-500/30'
-                                                  : fu.repliedCount > 0
-                                                    ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                                                    : 'border-white/15 bg-[#14171A] text-[#7EA5A2] hover:border-amber-400/45 hover:text-amber-200'
-                                              }`}
-                                            >
-                                              {fu.activeCount > 0 ? (
-                                                <>
-                                                  <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                                                  <span>{fu.pendingOpsCount}</span>
-                                                </>
-                                              ) : fu.repliedCount > 0 ? (
-                                                <>
-                                                  <MailOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                                                  <span>{fu.repliedCount}</span>
-                                                </>
-                                              ) : (
-                                                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedLogFaultKey((prev) => (prev === logKey ? null : logKey))
+                                            }
+                                            className="min-w-0 flex-1 text-left"
+                                          >
+                                            <div className="flex items-center gap-1.5">
+                                              <span className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
+                                                {fault.machine}
+                                              </span>
+                                              <ChevronDown
+                                                className={`h-3.5 w-3.5 shrink-0 text-[#7EA5A2] transition-transform ${
+                                                  isLogOpen ? 'rotate-180 text-[#22D3EE]' : ''
+                                                }`}
+                                                aria-hidden="true"
+                                              />
+                                            </div>
+                                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                              <span
+                                                className={`font-mono font-bold ${
+                                                  isPaused ? 'text-amber-300' : 'text-[#46D678]'
+                                                }`}
+                                              >
+                                                {isPaused ? `DURAKLATILDI (${role})` : `Müdahalede (${role})`}
+                                              </span>
+                                              {fault.jobType && (
+                                                <span className="text-[#7EA5A2]">· {fault.jobType}</span>
                                               )}
-                                            </button>
-                                          );
-                                        })()}
-                                      </div>
-                                    );
-                                  })}
-                                  {w.queuedFaults.map((fault) => {
-                                    const jobColor = (() => {
-                                      const up = (fault.jobType || '').trim().toLocaleUpperCase('tr-TR');
-                                      if (up.includes('ELEKTR')) return '#FFFF00';
-                                      if (up.includes('MEKAN')) return '#4CB8C4';
-                                      if (up.includes('PLANLI')) return '#F59E0B';
-                                      if (up.includes('İSG') || up.includes('ISG') || up.includes('GÜVENL') || up.includes('GUVENL')) return '#FB7185';
-                                      if (up.includes('TEKRAR')) return '#C084FC';
-                                      return '#D7E8A5';
-                                    })();
-                                    return (
-                                      <div
-                                        key={`wl-q-${fault.id}`}
-                                        className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/25 bg-amber-950/20 px-2.5 py-2 text-xs"
-                                      >
-                                        <div className="min-w-0">
-                                          <div className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
-                                            {fault.machine}
-                                          </div>
-                                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                                            <span className="font-mono font-bold text-amber-300">
-                                              Atanan
-                                            </span>
-                                            {fault.jobType && (
-                                              <span className="text-[#7EA5A2]">· {fault.jobType}</span>
-                                            )}
-                                          </div>
-                                        </div>
-                                        <div className="flex shrink-0 items-center gap-1.5">
+                                            </div>
+                                          </button>
                                           {(() => {
                                             const fu = getFaultFollowUpSummary(fault);
                                             return (
@@ -1447,14 +1404,266 @@ export function AdminPanelView({
                                               </button>
                                             );
                                           })()}
+                                        </div>
+
+                                        {isLogOpen && (
+                                          <div className="border-t border-white/10 bg-[#040D10] px-3 py-2.5 space-y-2">
+                                            {sortedLogs.length === 0 ? (
+                                              <div className="text-[11px] text-[#7EA5A2]">
+                                                Bu makinede henüz yazışma logu yok.
+                                              </div>
+                                            ) : (
+                                              <div className="space-y-2 border-l border-dotted border-[#3A656E] pl-2.5">
+                                                {sortedLogs.map((entry) => {
+                                                  const eDate = entry.createdAt ? new Date(entry.createdAt) : null;
+                                                  return (
+                                                    <div key={entry.id} className="space-y-1">
+                                                      <div className="flex items-start justify-between gap-2">
+                                                        <div className="min-w-0">
+                                                          <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                                                            <Mail className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+                                                            <span className="font-bold text-amber-300">
+                                                              {formatShortOperatorName(entry.createdBy)}
+                                                            </span>
+                                                            {eDate && !Number.isNaN(eDate.getTime()) && (
+                                                              <span className="text-[#7EA5A2]">
+                                                                · {formatTrDateAndTime(eDate)}
+                                                              </span>
+                                                            )}
+                                                          </div>
+                                                          <div className="mt-0.5 text-[11.5px] text-white">
+                                                            {entry.message}
+                                                          </div>
+                                                        </div>
+                                                        {entry.stopped && (
+                                                          <span className="shrink-0 rounded bg-zinc-700/70 px-1 py-0.5 font-mono text-[8.5px] font-bold text-zinc-300">
+                                                            DURDU
+                                                          </span>
+                                                        )}
+                                                      </div>
+                                                      {entry.targetOperators.map((opName) => {
+                                                        const rep = entry.replies[normalizeOperatorName(opName)];
+                                                        const rDate = rep?.repliedAt ? new Date(rep.repliedAt) : null;
+                                                        return (
+                                                          <div
+                                                            key={`${entry.id}-${opName}`}
+                                                            className="ml-2 border-l border-dotted border-[#2B4E56] pl-2 text-[11px]"
+                                                          >
+                                                            {rep ? (
+                                                              <div>
+                                                                <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                                                                  <MailOpen className="h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
+                                                                  <span className="font-bold text-emerald-300">
+                                                                    {formatShortOperatorName(opName)}
+                                                                  </span>
+                                                                  {rDate && !Number.isNaN(rDate.getTime()) && (
+                                                                    <span className="text-[#7EA5A2]">
+                                                                      · {formatTrDateAndTime(rDate)}
+                                                                    </span>
+                                                                  )}
+                                                                </div>
+                                                                <div className="mt-0.5 text-[#D7E8A5]">{rep.text}</div>
+                                                              </div>
+                                                            ) : (
+                                                              <div className="font-mono text-[10px] text-amber-300/80">
+                                                                {formatShortOperatorName(opName)} ·{' '}
+                                                                {entry.stopped ? 'Durduruldu' : 'Cevap bekleniyor...'}
+                                                              </div>
+                                                            )}
+                                                          </div>
+                                                        );
+                                                      })}
+                                                    </div>
+                                                  );
+                                                })}
+                                              </div>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() => setFollowUpFaultId(fault.id)}
+                                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/20"
+                                            >
+                                              <Send className="h-3 w-3" aria-hidden="true" />
+                                              <span>Uyarı / Mesaj Gönder</span>
+                                            </button>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                  {w.queuedFaults.map((fault) => {
+                                    const logKey = `${w.key}:q:${fault.id}`;
+                                    const isLogOpen = expandedLogFaultKey === logKey;
+                                    const sortedLogs = [...(fault.adminFollowUps ?? [])].sort((a, b) =>
+                                      (a.createdAt || '').localeCompare(b.createdAt || ''),
+                                    );
+                                    const jobColor = (() => {
+                                      const up = (fault.jobType || '').trim().toLocaleUpperCase('tr-TR');
+                                      if (up.includes('ELEKTR')) return '#FFFF00';
+                                      if (up.includes('MEKAN')) return '#4CB8C4';
+                                      if (up.includes('PLANLI')) return '#F59E0B';
+                                      if (up.includes('İSG') || up.includes('ISG') || up.includes('GÜVENL') || up.includes('GUVENL')) return '#FB7185';
+                                      if (up.includes('TEKRAR')) return '#C084FC';
+                                      return '#D7E8A5';
+                                    })();
+                                    return (
+                                      <div
+                                        key={`wl-q-${fault.id}`}
+                                        className="overflow-hidden rounded-lg border border-amber-400/25 bg-amber-950/20 text-xs"
+                                      >
+                                        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
                                           <button
                                             type="button"
-                                            onClick={() => void onAssignFault(fault.id, null)}
-                                            className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-rose-400/40 hover:text-rose-200"
+                                            onClick={() =>
+                                              setExpandedLogFaultKey((prev) => (prev === logKey ? null : logKey))
+                                            }
+                                            className="min-w-0 flex-1 text-left"
                                           >
-                                            Kaldır
+                                            <div className="flex items-center gap-1.5">
+                                              <span className="truncate text-[13px] font-bold" style={{ color: jobColor }}>
+                                                {fault.machine}
+                                              </span>
+                                              <ChevronDown
+                                                className={`h-3.5 w-3.5 shrink-0 text-[#7EA5A2] transition-transform ${
+                                                  isLogOpen ? 'rotate-180 text-[#22D3EE]' : ''
+                                                }`}
+                                                aria-hidden="true"
+                                              />
+                                            </div>
+                                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                              <span className="font-mono font-bold text-amber-300">
+                                                Atanan
+                                              </span>
+                                              {fault.jobType && (
+                                                <span className="text-[#7EA5A2]">· {fault.jobType}</span>
+                                              )}
+                                            </div>
                                           </button>
+                                          <div className="flex shrink-0 items-center gap-1.5">
+                                            {(() => {
+                                              const fu = getFaultFollowUpSummary(fault);
+                                              return (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setFollowUpFaultId(fault.id)}
+                                                  title="Özel uyarı / yazışma"
+                                                  aria-label={`${fault.machine} uyarı ve yazışmaları`}
+                                                  className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] font-bold transition ${
+                                                    fu.activeCount > 0
+                                                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300 animate-pulse hover:bg-amber-500/30'
+                                                      : fu.repliedCount > 0
+                                                        ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                                                        : 'border-white/15 bg-[#14171A] text-[#7EA5A2] hover:border-amber-400/45 hover:text-amber-200'
+                                                  }`}
+                                                >
+                                                  {fu.activeCount > 0 ? (
+                                                    <>
+                                                      <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                                      <span>{fu.pendingOpsCount}</span>
+                                                    </>
+                                                  ) : fu.repliedCount > 0 ? (
+                                                    <>
+                                                      <MailOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                                                      <span>{fu.repliedCount}</span>
+                                                    </>
+                                                  ) : (
+                                                    <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                                  )}
+                                                </button>
+                                              );
+                                            })()}
+                                            <button
+                                              type="button"
+                                              onClick={() => void onAssignFault(fault.id, null)}
+                                              className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-rose-400/40 hover:text-rose-200"
+                                            >
+                                              Kaldır
+                                            </button>
+                                          </div>
                                         </div>
+
+                                        {isLogOpen && (
+                                          <div className="border-t border-white/10 bg-[#040D10] px-3 py-2.5 space-y-2">
+                                            {sortedLogs.length === 0 ? (
+                                              <div className="text-[11px] text-[#7EA5A2]">
+                                                Bu makinede henüz yazışma logu yok.
+                                              </div>
+                                            ) : (
+                                              <div className="space-y-2 border-l border-dotted border-[#3A656E] pl-2.5">
+                                                {sortedLogs.map((entry) => {
+                                                  const eDate = entry.createdAt ? new Date(entry.createdAt) : null;
+                                                  return (
+                                                    <div key={entry.id} className="space-y-1">
+                                                      <div className="flex items-start justify-between gap-2">
+                                                        <div className="min-w-0">
+                                                          <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                                                            <Mail className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+                                                            <span className="font-bold text-amber-300">
+                                                              {formatShortOperatorName(entry.createdBy)}
+                                                            </span>
+                                                            {eDate && !Number.isNaN(eDate.getTime()) && (
+                                                              <span className="text-[#7EA5A2]">
+                                                                · {formatTrDateAndTime(eDate)}
+                                                              </span>
+                                                            )}
+                                                          </div>
+                                                          <div className="mt-0.5 text-[11.5px] text-white">
+                                                            {entry.message}
+                                                          </div>
+                                                        </div>
+                                                        {entry.stopped && (
+                                                          <span className="shrink-0 rounded bg-zinc-700/70 px-1 py-0.5 font-mono text-[8.5px] font-bold text-zinc-300">
+                                                            DURDU
+                                                          </span>
+                                                        )}
+                                                      </div>
+                                                      {entry.targetOperators.map((opName) => {
+                                                        const rep = entry.replies[normalizeOperatorName(opName)];
+                                                        const rDate = rep?.repliedAt ? new Date(rep.repliedAt) : null;
+                                                        return (
+                                                          <div
+                                                            key={`${entry.id}-${opName}`}
+                                                            className="ml-2 border-l border-dotted border-[#2B4E56] pl-2 text-[11px]"
+                                                          >
+                                                            {rep ? (
+                                                              <div>
+                                                                <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                                                                  <MailOpen className="h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
+                                                                  <span className="font-bold text-emerald-300">
+                                                                    {formatShortOperatorName(opName)}
+                                                                  </span>
+                                                                  {rDate && !Number.isNaN(rDate.getTime()) && (
+                                                                    <span className="text-[#7EA5A2]">
+                                                                      · {formatTrDateAndTime(rDate)}
+                                                                    </span>
+                                                                  )}
+                                                                </div>
+                                                                <div className="mt-0.5 text-[#D7E8A5]">{rep.text}</div>
+                                                              </div>
+                                                            ) : (
+                                                              <div className="font-mono text-[10px] text-amber-300/80">
+                                                                {formatShortOperatorName(opName)} ·{' '}
+                                                                {entry.stopped ? 'Durduruldu' : 'Cevap bekleniyor...'}
+                                                              </div>
+                                                            )}
+                                                          </div>
+                                                        );
+                                                      })}
+                                                    </div>
+                                                  );
+                                                })}
+                                              </div>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() => setFollowUpFaultId(fault.id)}
+                                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1.5 font-mono text-[10.5px] font-bold text-amber-200 hover:bg-amber-500/20"
+                                            >
+                                              <Send className="h-3 w-3" aria-hidden="true" />
+                                              <span>Uyarı / Mesaj Gönder</span>
+                                            </button>
+                                          </div>
+                                        )}
                                       </div>
                                     );
                                   })}
