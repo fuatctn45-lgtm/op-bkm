@@ -254,6 +254,8 @@
 .border-ecg-track {
   stroke: rgba(255, 0, 0, 0.4);
   stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .border-ecg-halo {
@@ -261,26 +263,29 @@
   stroke-width: 3.6;
   stroke-opacity: 0.22;
   stroke-linecap: round;
-  stroke-dasharray: 180 820;
-  animation: borderEcgSweep 6s linear infinite;
+  stroke-linejoin: round;
+  stroke-dasharray: 200 800;
+  animation: borderEcgSweep 8s linear infinite;
 }
 
 .border-ecg-live {
   stroke: #ff1a1a;
   stroke-width: 1.9;
-  stroke-opacity: 0.85;
+  stroke-opacity: 0.78;
   stroke-linecap: round;
-  stroke-dasharray: 180 820;
-  animation: borderEcgSweep 6s linear infinite;
+  stroke-linejoin: round;
+  stroke-dasharray: 200 800;
+  animation: borderEcgSweep 8s linear infinite;
 }
 
 .border-ecg-core {
   stroke: #ffd1d1;
   stroke-width: 0.7;
-  stroke-opacity: 0.65;
+  stroke-opacity: 0.52;
   stroke-linecap: round;
-  stroke-dasharray: 180 820;
-  animation: borderEcgSweep 6s linear infinite;
+  stroke-linejoin: round;
+  stroke-dasharray: 200 800;
+  animation: borderEcgSweep 8s linear infinite;
 }
 
 @keyframes mailWiggle {

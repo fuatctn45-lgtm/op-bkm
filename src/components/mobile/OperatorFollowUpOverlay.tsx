@@ -36,9 +36,27 @@ function NeonRedExclamation({ className }: { className?: string }) {
   );
 }
 
+function buildEcgBorderPath(w: number, h: number, pad = 14): string {
+  const r = 11;
+  const x0 = pad;
+  const y0 = pad;
+  const x1 = pad + w;
+  const y1 = pad + h;
+  const mx = (x0 + x1) / 2;
+  const canSpike = w >= 120;
+  const topSpike = canSpike
+    ? ` L ${mx - 40} ${y0} L ${mx - 35} ${y0 - 3} L ${mx - 30} ${y0} L ${mx - 19} ${y0} L ${mx - 15} ${y0 + 4} L ${mx - 10} ${y0 - 12} L ${mx - 4} ${y0 + 7} L ${mx + 1} ${y0} L ${mx + 15} ${y0} L ${mx + 20} ${y0 - 4} L ${mx + 26} ${y0}`
+    : '';
+  const botSpike = canSpike
+    ? ` L ${mx + 40} ${y1} L ${mx + 35} ${y1 + 3} L ${mx + 30} ${y1} L ${mx + 19} ${y1} L ${mx + 15} ${y1 - 4} L ${mx + 10} ${y1 + 12} L ${mx + 4} ${y1 - 7} L ${mx - 1} ${y1} L ${mx - 15} ${y1} L ${mx - 20} ${y1 + 4} L ${mx - 26} ${y1}`
+    : '';
+  return `M ${x0 + r} ${y0}${topSpike} L ${x1 - r} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y0 + r} L ${x1} ${y1 - r} A ${r} ${r} 0 0 1 ${x1 - r} ${y1}${botSpike} L ${x0 + r} ${y1} A ${r} ${r} 0 0 1 ${x0} ${y1 - r} L ${x0} ${y0 + r} A ${r} ${r} 0 0 1 ${x0 + r} ${y0} Z`;
+}
+
 function AdminCardNeonBorder() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const pad = 14;
 
   useEffect(() => {
     const parent = hostRef.current?.parentElement;
@@ -46,7 +64,7 @@ function AdminCardNeonBorder() {
     const sync = () => {
       const w = parent.offsetWidth;
       const h = parent.offsetHeight;
-      if (w >= 4 && h >= 4) {
+      if (w >= 8 && h >= 8) {
         setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       }
     };
@@ -60,16 +78,23 @@ function AdminCardNeonBorder() {
     return () => window.removeEventListener('resize', sync);
   }, []);
 
+  const borderPath =
+    size.w >= 8 && size.h >= 8 ? buildEcgBorderPath(size.w, size.h, pad) : '';
+
   return (
-    <div ref={hostRef} className="pointer-events-none absolute inset-0" aria-hidden="true">
-      {size.w >= 4 && size.h >= 4 && (
+    <div
+      ref={hostRef}
+      className="pointer-events-none absolute -inset-[14px]"
+      aria-hidden="true"
+    >
+      {borderPath && (
         <svg
-          viewBox={`0 0 ${size.w} ${size.h}`}
+          viewBox={`0 0 ${size.w + pad * 2} ${size.h + pad * 2}`}
           className="h-full w-full overflow-visible"
           fill="none"
         >
           <defs>
-            <filter id="opCardNeonRedGlow" x="-20%" y="-20%" width="140%" height="140%">
+            <filter id="opCardNeonRedGlow" x="-25%" y="-25%" width="150%" height="150%">
               <feGaussianBlur stdDeviation="1.6" result="blur1" />
               <feGaussianBlur stdDeviation="3.2" result="blur2" />
               <feMerge>
@@ -79,44 +104,12 @@ function AdminCardNeonBorder() {
               </feMerge>
             </filter>
           </defs>
-          <rect
-            className="border-ecg-track"
-            x="1"
-            y="1"
-            width={size.w - 2}
-            height={size.h - 2}
-            rx="11"
-            pathLength={1000}
-          />
+          <path className="border-ecg-track" d={borderPath} pathLength={1000} />
           <g filter="url(#opCardNeonRedGlow)">
-            <rect
-              className="border-ecg-halo"
-              x="1"
-              y="1"
-              width={size.w - 2}
-              height={size.h - 2}
-              rx="11"
-              pathLength={1000}
-            />
-            <rect
-              className="border-ecg-live"
-              x="1"
-              y="1"
-              width={size.w - 2}
-              height={size.h - 2}
-              rx="11"
-              pathLength={1000}
-            />
+            <path className="border-ecg-halo" d={borderPath} pathLength={1000} />
+            <path className="border-ecg-live" d={borderPath} pathLength={1000} />
           </g>
-          <rect
-            className="border-ecg-core"
-            x="1"
-            y="1"
-            width={size.w - 2}
-            height={size.h - 2}
-            rx="11"
-            pathLength={1000}
-          />
+          <path className="border-ecg-core" d={borderPath} pathLength={1000} />
         </svg>
       )}
     </div>
@@ -318,7 +311,7 @@ export function OperatorFollowUpOverlay({
               <span>{ageLabel}</span>
             </div>
           )}
-          <div className="relative mt-2 w-full rounded-xl bg-red-950/30 p-3.5 text-center">
+          <div className="relative my-3 w-full rounded-xl bg-red-950/30 p-4 text-center">
             <AdminCardNeonBorder />
             <div className="relative z-10">
               <div className="font-mono text-[11px] font-bold text-red-300">
