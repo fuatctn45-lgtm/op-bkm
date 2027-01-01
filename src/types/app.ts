@@ -90,6 +90,24 @@ export interface MachineChangeRequest {
   note?: string;
 }
 
+export interface AdminFollowUpReply {
+  operatorName: string;
+  text: string;
+  repliedAt: string;
+}
+
+export interface AdminFollowUpEntry {
+  id: string;
+  message: string;
+  createdBy: string;
+  createdAt: string;
+  targetOperators: string[];
+  replies: Record<string, AdminFollowUpReply>;
+  stopped?: boolean;
+  stoppedAt?: string | null;
+  stoppedBy?: string | null;
+}
+
 export interface FaultRecord {
   id: string;
   machine: string;
@@ -123,6 +141,7 @@ export interface FaultRecord {
   totalDowntimeMinutes: number;
   resolvedData: ResolvedData | null;
   machineChangeRequest?: MachineChangeRequest | null;
+  adminFollowUps?: AdminFollowUpEntry[];
 }
 
 export type QrBypassPreset = 'required' | '1h' | '4h' | '8h' | '24h' | 'always';

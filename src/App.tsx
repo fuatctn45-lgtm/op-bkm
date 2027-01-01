@@ -53,6 +53,11 @@ const MachineChangeModal = lazy(() =>
 const FontSizeModal = lazy(() =>
   import('./components/mobile/FontSizeModal').then((m) => ({ default: m.FontSizeModal })),
 );
+const OperatorFollowUpOverlay = lazy(() =>
+  import('./components/mobile/OperatorFollowUpOverlay').then((m) => ({
+    default: m.OperatorFollowUpOverlay,
+  })),
+);
 const QrScannerModal = lazy(() =>
   import('./components/mobile/QrScannerModal').then((m) => ({ default: m.QrScannerModal })),
 );
@@ -3408,6 +3413,16 @@ export default function App() {
               setFontScale(saved);
             }}
             onClose={() => setShowFontSizeModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {currentOperator && !isAdmin && (
+        <Suspense fallback={null}>
+          <OperatorFollowUpOverlay
+            faults={faults}
+            operator={currentOperator}
+            isAdmin={isAdmin}
           />
         </Suspense>
       )}

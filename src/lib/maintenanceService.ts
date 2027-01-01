@@ -20,6 +20,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  AdminFollowUpEntry,
+  AdminFollowUpReply,
   ArchivedFaultRecord,
   BreakLogEntry,
   BreakPauseReason,
@@ -1113,6 +1115,48 @@ export function normalizeFaultDoc(id: string, data: Record<string, unknown>): Fa
         parsed.note = req.note.trim();
       }
       return parsed;
+    })(),
+    adminFollowUps: (() => {
+      if (!Array.isArray(data.adminFollowUps)) return [];
+      return data.adminFollowUps
+        .map((raw): AdminFollowUpEntry | null => {
+          if (!raw || typeof raw !== 'object') return null;
+          const r = raw as Record<string, unknown>;
+          const id = String(r.id ?? '').trim();
+          const message = String(r.message ?? '').trim();
+          if (!id || !message) return null;
+          const targetOperators = Array.isArray(r.targetOperators)
+            ? r.targetOperators.map((x) => String(x ?? '').trim()).filter(Boolean)
+            : [];
+          const rawReplies =
+            r.replies && typeof r.replies === 'object'
+              ? (r.replies as Record<string, unknown>)
+              : {};
+          const replies: Record<string, AdminFollowUpReply> = {};
+          for (const [k, v] of Object.entries(rawReplies)) {
+            if (!v || typeof v !== 'object') continue;
+            const rv = v as Record<string, unknown>;
+            const text = String(rv.text ?? '').trim();
+            if (!text) continue;
+            replies[k] = {
+              operatorName: String(rv.operatorName ?? '').trim(),
+              text,
+              repliedAt: String(rv.repliedAt ?? ''),
+            };
+          }
+          return {
+            id,
+            message,
+            createdBy: String(r.createdBy ?? 'Admin').trim(),
+            createdAt: String(r.createdAt ?? ''),
+            targetOperators,
+            replies,
+            stopped: Boolean(r.stopped),
+            stoppedAt: typeof r.stoppedAt === 'string' ? r.stoppedAt : null,
+            stoppedBy: typeof r.stoppedBy === 'string' ? r.stoppedBy : null,
+          };
+        })
+        .filter((item): item is AdminFollowUpEntry => item !== null);
     })(),
   };
 }
@@ -7333,4 +7377,169 @@ export async function runDailyFirestoreCleanup(options?: {
     totalDeleted,
     errors,
   };
+}
+
+// ==================== ADMIN PRIVATE FOLLOW-UP WARNINGS ON ASSIGNED FAULTS ====================
+
+export function getFaultFollowUpSummary(fault: FaultRecord): {
+  total: number;
+  activeCount: number;
+  pendingOpsCount: number;
+  repliedCount: number;
+} {
+  const list = fault.adminFollowUps ?? [];
+  let activeCount = 0;
+  let pendingOpsCount = 0;
+  let repliedCount = 0;
+  for (const entry of list) {
+    const ops = entry.targetOperators ?? [];
+    const entryReplies = ops.filter((op) => Boolean(entry.replies[normalizeOperatorName(op)])).length;
+    repliedCount += entryReplies;
+    if (!entry.stopped) {
+      const rem = ops.length - entryReplies;
+      if (rem > 0) {
+        activeCount += 1;
+        pendingOpsCount += rem;
+      }
+    }
+  }
+  return { total: list.length, activeCount, pendingOpsCount, repliedCount };
+}
+
+export function getPendingFollowUpsForOperator(
+  faults: FaultRecord[],
+  operatorName: string,
+): { fault: FaultRecord; entry: AdminFollowUpEntry }[] {
+  const myKey = normalizeOperatorName(operatorName);
+  if (!myKey) return [];
+  const items: { fault: FaultRecord; entry: AdminFollowUpEntry }[] = [];
+  for (const fault of faults) {
+    const list = fault.adminFollowUps ?? [];
+    for (const entry of list) {
+      if (entry.stopped) continue;
+      const isTargeted = (entry.targetOperators ?? []).some(
+        (n) => normalizeOperatorName(n) === myKey,
+      );
+      if (!isTargeted) continue;
+      if (entry.replies[myKey]) continue;
+      items.push({ fault, entry });
+    }
+  }
+  return items.sort((a, b) => (a.entry.createdAt || '').localeCompare(b.entry.createdAt || ''));
+}
+
+export async function sendFaultAdminFollowUp(input: {
+  faultId: string;
+  message: string;
+  targetOperators: string[];
+  adminName: string;
+}): Promise<AdminFollowUpEntry> {
+  const cleanMsg = input.message.trim().slice(0, 400);
+  if (cleanMsg.length < 4) {
+    throw new Error('Lütfen en az 4 karakterlik bir uyarı mesajı yazın.');
+  }
+  const uniqueTargets: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of input.targetOperators) {
+    const name = raw.trim();
+    if (!name) continue;
+    const key = normalizeOperatorName(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueTargets.push(name);
+  }
+  if (uniqueTargets.length === 0) {
+    throw new Error('En az 1 görevli operatör seçilmelidir.');
+  }
+
+  const newEntry: AdminFollowUpEntry = {
+    id: `fu_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    message: cleanMsg,
+    createdBy: input.adminName.trim() || 'Admin',
+    createdAt: new Date().toISOString(),
+    targetOperators: uniqueTargets,
+    replies: {},
+    stopped: false,
+    stoppedAt: null,
+    stoppedBy: null,
+  };
+
+  const ref = doc(db, 'arizalar', input.faultId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Arıza kaydı bulunamadı.');
+    const data = snap.data() as Record<string, unknown>;
+    const existing = Array.isArray(data.adminFollowUps)
+      ? (data.adminFollowUps as AdminFollowUpEntry[])
+      : [];
+    const next = [...existing.slice(-19), newEntry];
+    tx.update(ref, { adminFollowUps: next });
+  });
+
+  return newEntry;
+}
+
+export async function replyToFaultAdminFollowUp(input: {
+  faultId: string;
+  followUpId: string;
+  operatorName: string;
+  text: string;
+}): Promise<void> {
+  const cleanText = input.text.trim().slice(0, 400);
+  if (cleanText.length < 5) {
+    throw new Error('Lütfen en az 5 karakterlik bir cevap yazın.');
+  }
+  const opKey = normalizeOperatorName(input.operatorName);
+  if (!opKey) throw new Error('Operatör kimliği bulunamadı.');
+
+  const ref = doc(db, 'arizalar', input.faultId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Arıza kaydı bulunamadı.');
+    const data = snap.data() as Record<string, unknown>;
+    const existing = Array.isArray(data.adminFollowUps)
+      ? (data.adminFollowUps as AdminFollowUpEntry[])
+      : [];
+    const next = existing.map((entry) => {
+      if (!entry || entry.id !== input.followUpId) return entry;
+      const replies = entry.replies && typeof entry.replies === 'object' ? { ...entry.replies } : {};
+      replies[opKey] = {
+        operatorName: input.operatorName.trim(),
+        text: cleanText,
+        repliedAt: new Date().toISOString(),
+      };
+      return { ...entry, replies };
+    });
+    tx.update(ref, { adminFollowUps: next });
+  });
+}
+
+export async function stopFaultAdminFollowUp(input: {
+  faultId: string;
+  followUpId?: string;
+  adminName: string;
+}): Promise<void> {
+  const ref = doc(db, 'arizalar', input.faultId);
+  const nowIso = new Date().toISOString();
+  const byName = input.adminName.trim() || 'Admin';
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('Arıza kaydı bulunamadı.');
+    const data = snap.data() as Record<string, unknown>;
+    const existing = Array.isArray(data.adminFollowUps)
+      ? (data.adminFollowUps as AdminFollowUpEntry[])
+      : [];
+    const next = existing.map((entry) => {
+      if (!entry) return entry;
+      if (input.followUpId && entry.id !== input.followUpId) return entry;
+      if (entry.stopped) return entry;
+      return {
+        ...entry,
+        stopped: true,
+        stoppedAt: nowIso,
+        stoppedBy: byName,
+      };
+    });
+    tx.update(ref, { adminFollowUps: next });
+  });
 }

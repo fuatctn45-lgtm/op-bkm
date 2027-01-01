@@ -17,6 +17,7 @@ import {
   KeyRound,
   LockOpen,
   MessageSquare,
+  MessageSquareWarning,
   QrCode,
   RefreshCw,
   Search,
@@ -55,6 +56,7 @@ import {
   formatQrBypassRemaining,
   formatShortOperatorName,
   getEffectiveAssignedTeam,
+  getFaultFollowUpSummary,
   getJobTypeSortRank,
   isOperatorQrBypassActive,
   mergeMachineQrMappings,
@@ -79,6 +81,7 @@ import type {
   ShiftWorkloadConfig,
   TeamMessage,
 } from '../../types/app';
+import { AdminFollowUpModal } from './AdminFollowUpModal';
 import { QrScannerModal } from './QrScannerModal';
 import { OperatorUserIcon } from './OperatorUserIcon';
 
@@ -381,6 +384,7 @@ export function AdminPanelView({
   const [panelError, setPanelError] = useState<string | null>(null);
   const [collapsedAssignGroups, setCollapsedAssignGroups] = useState<Record<string, boolean>>({});
   const [assignModalFaultId, setAssignModalFaultId] = useState<string | null>(null);
+  const [followUpFaultId, setFollowUpFaultId] = useState<string | null>(null);
   const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
   const [adminRejectTarget, setAdminRejectTarget] = useState<{
     fault: FaultRecord;
@@ -1817,6 +1821,19 @@ export function AdminPanelView({
                                 </div>
 
                                 <div className="flex shrink-0 flex-col items-end leading-tight font-mono">
+                                  {(() => {
+                                    const fu = getFaultFollowUpSummary(fault);
+                                    if (fu.total === 0) return null;
+                                    return fu.activeCount > 0 ? (
+                                      <span className="mb-0.5 rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-extrabold text-amber-300 animate-pulse">
+                                        ⚠ {fu.pendingOpsCount} bekliyor
+                                      </span>
+                                    ) : fu.repliedCount > 0 ? (
+                                      <span className="mb-0.5 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold text-emerald-300">
+                                        💬 {fu.repliedCount} cevap
+                                      </span>
+                                    ) : null;
+                                  })()}
                                   <span
                                     className={`font-extrabold tracking-wide ${
                                       isAssignedRow ? 'text-[10px]' : 'text-[11px]'
@@ -2002,6 +2019,35 @@ export function AdminPanelView({
                     )}
 
                     {/* Action Footer */}
+                    {(effectiveTeam.length > 0 ||
+                      Boolean(fault.preAssignedTo) ||
+                      Boolean(fault.assignedTo) ||
+                      (fault.adminFollowUps?.length ?? 0) > 0) && (() => {
+                      const fu = getFaultFollowUpSummary(fault);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssignModalFaultId(null);
+                            setFollowUpFaultId(fault.id);
+                          }}
+                          className={`flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-extrabold transition ${
+                            fu.activeCount > 0
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                              : 'border-amber-400/45 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
+                          }`}
+                        >
+                          <MessageSquareWarning className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            {fu.activeCount > 0
+                              ? `Uyarı Takibi (${fu.pendingOpsCount} cevap bekliyor)`
+                              : fu.repliedCount > 0
+                                ? `Uyarı / Sor (${fu.repliedCount} cevap var)`
+                                : 'Görevliye Uyarı / Mesaj Gönder'}
+                          </span>
+                        </button>
+                      );
+                    })()}
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
@@ -3751,6 +3797,19 @@ export function AdminPanelView({
           </div>
         </div>
       )}
+
+      {followUpFaultId && (() => {
+        const fuFault = faults.find((f) => f.id === followUpFaultId);
+        if (!fuFault) return null;
+        return (
+          <AdminFollowUpModal
+            fault={fuFault}
+            adminName={currentAdmin.name}
+            sheetsWebhookUrl={sheetsWebhookUrl}
+            onClose={() => setFollowUpFaultId(null)}
+          />
+        );
+      })()}
 
       {pendingDeleteFault && (
         <div
