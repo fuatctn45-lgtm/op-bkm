@@ -48,9 +48,9 @@ function VerticalNeonEcgLine() {
       aria-hidden="true"
     >
       <defs>
-        <filter id="opEcgNeonRedGlow" x="-150%" y="-10%" width="400%" height="120%">
-          <feGaussianBlur stdDeviation="4.5" result="blur1" />
-          <feGaussianBlur stdDeviation="9" result="blur2" />
+        <filter id="opEcgNeonRedGlow" x="-100%" y="-10%" width="300%" height="120%">
+          <feGaussianBlur stdDeviation="1.6" result="blur1" />
+          <feGaussianBlur stdDeviation="3.2" result="blur2" />
           <feMerge>
             <feMergeNode in="blur2" />
             <feMergeNode in="blur1" />

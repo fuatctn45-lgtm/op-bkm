@@ -251,8 +251,8 @@
 
 .ecg-halo {
   stroke: #ff0000;
-  stroke-width: 8;
-  stroke-opacity: 0.2;
+  stroke-width: 3.6;
+  stroke-opacity: 0.14;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 220 560;
@@ -261,7 +261,7 @@
 
 .ecg-live {
   stroke: #ff1a1a;
-  stroke-width: 2.6;
+  stroke-width: 1.9;
   stroke-opacity: 0.45;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -271,8 +271,8 @@
 
 .ecg-core {
   stroke: #ffd1d1;
-  stroke-width: 0.9;
-  stroke-opacity: 0.32;
+  stroke-width: 0.6;
+  stroke-opacity: 0.28;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 220 560;
