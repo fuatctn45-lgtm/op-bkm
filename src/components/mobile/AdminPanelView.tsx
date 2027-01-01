@@ -16,6 +16,8 @@ import {
   Gauge,
   KeyRound,
   LockOpen,
+  Mail,
+  MailOpen,
   MessageSquare,
   MessageSquareWarning,
   QrCode,
@@ -1190,6 +1192,24 @@ export function AdminPanelView({
                       }
                       const bucketItems = Array.from(bucketMap.values()).sort((a, b) => a.order - b.order);
 
+                      // Sent/received private follow-up counts for this operator
+                      let opMailWaiting = 0;
+                      let opMailReplied = 0;
+                      const opNorm = normalizeOperatorName(w.operator.name);
+                      for (const f of allAssignedFaults) {
+                        for (const entry of f.adminFollowUps ?? []) {
+                          const isTarget = (entry.targetOperators ?? []).some(
+                            (n) => normalizeOperatorName(n) === opNorm,
+                          );
+                          if (!isTarget) continue;
+                          if (entry.replies[opNorm]) {
+                            opMailReplied += 1;
+                          } else if (!entry.stopped) {
+                            opMailWaiting += 1;
+                          }
+                        }
+                      }
+
                       return (
                         <div key={w.operator.id}>
                           <button
@@ -1218,6 +1238,24 @@ export function AdminPanelView({
                               <span className="font-mono text-[11px] font-bold uppercase text-[#7EA5A2]">
                                 {shortDisciplineLabel(w.operator.discipline)}
                               </span>
+                              {opMailWaiting > 0 && (
+                                <span
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-400/50 bg-amber-500/20 px-1 py-0.5 font-mono text-[10px] font-extrabold leading-none text-amber-300 animate-pulse"
+                                  title={`${opMailWaiting} giden uyarı cevap bekliyor`}
+                                >
+                                  <Mail className="h-3 w-3" aria-hidden="true" />
+                                  <span>{opMailWaiting}</span>
+                                </span>
+                              )}
+                              {opMailReplied > 0 && (
+                                <span
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 px-1 py-0.5 font-mono text-[10px] font-extrabold leading-none text-emerald-300"
+                                  title={`${opMailReplied} operatör cevabı var`}
+                                >
+                                  <MailOpen className="h-3 w-3" aria-hidden="true" />
+                                  <span>{opMailReplied}</span>
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex min-w-0 items-center justify-end gap-1.5">
@@ -1313,6 +1351,38 @@ export function AdminPanelView({
                                             )}
                                           </div>
                                         </div>
+                                        {(() => {
+                                          const fu = getFaultFollowUpSummary(fault);
+                                          return (
+                                            <button
+                                              type="button"
+                                              onClick={() => setFollowUpFaultId(fault.id)}
+                                              title="Özel uyarı / yazışma"
+                                              aria-label={`${fault.machine} uyarı ve yazışmaları`}
+                                              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] font-bold transition ${
+                                                fu.activeCount > 0
+                                                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-300 animate-pulse hover:bg-amber-500/30'
+                                                  : fu.repliedCount > 0
+                                                    ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                                                    : 'border-white/15 bg-[#14171A] text-[#7EA5A2] hover:border-amber-400/45 hover:text-amber-200'
+                                              }`}
+                                            >
+                                              {fu.activeCount > 0 ? (
+                                                <>
+                                                  <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                                  <span>{fu.pendingOpsCount}</span>
+                                                </>
+                                              ) : fu.repliedCount > 0 ? (
+                                                <>
+                                                  <MailOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                                                  <span>{fu.repliedCount}</span>
+                                                </>
+                                              ) : (
+                                                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                              )}
+                                            </button>
+                                          );
+                                        })()}
                                       </div>
                                     );
                                   })}
@@ -1344,13 +1414,47 @@ export function AdminPanelView({
                                             )}
                                           </div>
                                         </div>
-                                        <button
-                                          type="button"
-                                          onClick={() => void onAssignFault(fault.id, null)}
-                                          className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-rose-400/40 hover:text-rose-200"
-                                        >
-                                          Kaldır
-                                        </button>
+                                        <div className="flex shrink-0 items-center gap-1.5">
+                                          {(() => {
+                                            const fu = getFaultFollowUpSummary(fault);
+                                            return (
+                                              <button
+                                                type="button"
+                                                onClick={() => setFollowUpFaultId(fault.id)}
+                                                title="Özel uyarı / yazışma"
+                                                aria-label={`${fault.machine} uyarı ve yazışmaları`}
+                                                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] font-bold transition ${
+                                                  fu.activeCount > 0
+                                                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-300 animate-pulse hover:bg-amber-500/30'
+                                                    : fu.repliedCount > 0
+                                                      ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                                                      : 'border-white/15 bg-[#14171A] text-[#7EA5A2] hover:border-amber-400/45 hover:text-amber-200'
+                                                }`}
+                                              >
+                                                {fu.activeCount > 0 ? (
+                                                  <>
+                                                    <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                                    <span>{fu.pendingOpsCount}</span>
+                                                  </>
+                                                ) : fu.repliedCount > 0 ? (
+                                                  <>
+                                                    <MailOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                                                    <span>{fu.repliedCount}</span>
+                                                  </>
+                                                ) : (
+                                                  <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                                                )}
+                                              </button>
+                                            );
+                                          })()}
+                                          <button
+                                            type="button"
+                                            onClick={() => void onAssignFault(fault.id, null)}
+                                            className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-rose-400/40 hover:text-rose-200"
+                                          >
+                                            Kaldır
+                                          </button>
+                                        </div>
                                       </div>
                                     );
                                   })}
@@ -1825,12 +1929,20 @@ export function AdminPanelView({
                                     const fu = getFaultFollowUpSummary(fault);
                                     if (fu.total === 0) return null;
                                     return fu.activeCount > 0 ? (
-                                      <span className="mb-0.5 rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-extrabold text-amber-300 animate-pulse">
-                                        ⚠ {fu.pendingOpsCount} bekliyor
+                                      <span
+                                        className="mb-0.5 inline-flex items-center gap-0.5 rounded border border-amber-400/50 bg-amber-500/20 px-1 py-0.5 text-[9.5px] font-extrabold text-amber-300 animate-pulse"
+                                        title={`${fu.pendingOpsCount} uyarı cevap bekliyor`}
+                                      >
+                                        <Mail className="h-2.5 w-2.5" aria-hidden="true" />
+                                        <span>{fu.pendingOpsCount}</span>
                                       </span>
                                     ) : fu.repliedCount > 0 ? (
-                                      <span className="mb-0.5 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold text-emerald-300">
-                                        💬 {fu.repliedCount} cevap
+                                      <span
+                                        className="mb-0.5 inline-flex items-center gap-0.5 rounded border border-emerald-400/50 bg-emerald-500/20 px-1 py-0.5 text-[9.5px] font-bold text-emerald-300"
+                                        title={`${fu.repliedCount} cevap geldi`}
+                                      >
+                                        <MailOpen className="h-2.5 w-2.5" aria-hidden="true" />
+                                        <span>{fu.repliedCount}</span>
                                       </span>
                                     ) : null;
                                   })()}
