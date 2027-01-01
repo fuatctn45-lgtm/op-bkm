@@ -28,6 +28,11 @@ import { LiveFaultBoard } from './components/mobile/LiveFaultBoard';
 import { LoginPinScreen } from './components/mobile/LoginPinScreen';
 import type { MachineOption } from './components/mobile/MachineChangeModal';
 import { SplashOverlay } from './components/mobile/SplashOverlay';
+import {
+  applyFontScale,
+  loadSavedFontScale,
+  saveFontScale,
+} from './lib/fontScaleSettings';
 
 const ActiveJobView = lazy(() =>
   import('./components/mobile/ActiveJobView').then((m) => ({ default: m.ActiveJobView })),
@@ -43,6 +48,9 @@ const DailyLogsView = lazy(() =>
 );
 const MachineChangeModal = lazy(() =>
   import('./components/mobile/MachineChangeModal').then((m) => ({ default: m.MachineChangeModal })),
+);
+const FontSizeModal = lazy(() =>
+  import('./components/mobile/FontSizeModal').then((m) => ({ default: m.FontSizeModal })),
 );
 const QrScannerModal = lazy(() =>
   import('./components/mobile/QrScannerModal').then((m) => ({ default: m.QrScannerModal })),
@@ -304,6 +312,8 @@ export default function App() {
   const [approvalRejectError, setApprovalRejectError] = useState<string | null>(null);
   const [approvalActionBusyId, setApprovalActionBusyId] = useState<string | null>(null);
   const [machineChangeTargetFault, setMachineChangeTargetFault] = useState<FaultRecord | null>(null);
+  const [showFontSizeModal, setShowFontSizeModal] = useState(false);
+  const [fontScale, setFontScale] = useState<number>(() => loadSavedFontScale());
   const [factoryMachines, setFactoryMachines] = useState<MachineOption[]>([]);
   const [dailyCleanupStatus, setDailyCleanupStatus] = useState<DailyCleanupStatus>({
     lastRunDate: null,
@@ -752,6 +762,9 @@ export default function App() {
       return;
     }
     setChatReadState(loadChatReadState(currentOperator.id));
+    const savedScale = loadSavedFontScale(currentOperator.id);
+    setFontScale(savedScale);
+    applyFontScale(savedScale);
   }, [currentOperator?.id]);
 
   // Compute unread team messages from other operators (persists across refreshes & PIN switches)
@@ -2276,6 +2289,20 @@ export default function App() {
               )}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowFontSizeModal(true)}
+              aria-label="Yazı boyutu ayarla"
+              title={`Yazı Boyutu (%${fontScale})`}
+              className={`flex h-[38px] min-w-[38px] sm:h-[40px] sm:min-w-[40px] items-center justify-center rounded-lg border px-1.5 font-mono text-xs font-extrabold transition-colors shrink-0 ${
+                fontScale !== 100
+                  ? 'border-[#22D3EE]/55 bg-[#0D2B31] text-[#D7E8A5]'
+                  : 'border-white/15 bg-[#14171A] text-[#22D3EE] hover:border-[#22D3EE]/50 hover:bg-[#191E22]'
+              }`}
+            >
+              A+
+            </button>
+
             <PWAInstallButton />
             <button
               type="button"
@@ -2284,7 +2311,7 @@ export default function App() {
               className="inline-flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#14171A] px-2 sm:px-3 text-xs font-semibold text-zinc-100 transition-colors hover:border-white/30 hover:bg-[#191E22] whitespace-nowrap shrink-0"
             >
               <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]" aria-hidden="true" />
-              <span className="max-w-[92px] sm:max-w-[130px] truncate">
+              <span className="max-w-[70px] sm:max-w-[130px] truncate">
                 {formatShortOperatorName(currentOperator.name)}
               </span>
             </button>
@@ -3366,6 +3393,20 @@ export default function App() {
               setActiveTab('faults');
             }}
             onClose={() => setWelcomeAssignedTasks(null)}
+          />
+        </Suspense>
+      )}
+
+      {showFontSizeModal && currentOperator && (
+        <Suspense fallback={null}>
+          <FontSizeModal
+            operator={currentOperator}
+            currentScale={fontScale}
+            onChangeScale={(pct) => {
+              const saved = saveFontScale(pct, currentOperator.id);
+              setFontScale(saved);
+            }}
+            onClose={() => setShowFontSizeModal(false)}
           />
         </Suspense>
       )}

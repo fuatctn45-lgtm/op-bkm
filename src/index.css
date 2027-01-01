@@ -296,6 +296,69 @@
   margin: 12mm;
 }
 
+/* ==================== PERSONAL FONT SIZE SCALING (PER OPERATOR) ==================== */
+/* Only active when operator chooses a scale != 100%. Default (100%) has zero overrides. */
+html[data-font-scaled="true"] .text-xs {
+  font-size: calc(0.75rem * var(--text-scale, 1)) !important;
+  line-height: 1.38 !important;
+}
+html[data-font-scaled="true"] .text-sm {
+  font-size: calc(0.875rem * var(--text-scale, 1)) !important;
+  line-height: 1.38 !important;
+}
+html[data-font-scaled="true"] .text-base {
+  font-size: calc(1rem * var(--text-scale, 1)) !important;
+  line-height: 1.38 !important;
+}
+html[data-font-scaled="true"] .text-lg {
+  font-size: calc(1.125rem * var(--text-scale, 1)) !important;
+  line-height: 1.35 !important;
+}
+html[data-font-scaled="true"] .text-xl {
+  font-size: calc(1.25rem * var(--text-scale, 1)) !important;
+  line-height: 1.32 !important;
+}
+html[data-font-scaled="true"] .text-2xl {
+  font-size: calc(1.5rem * var(--text-scale, 1)) !important;
+  line-height: 1.28 !important;
+}
+html[data-font-scaled="true"] [class*="text-[8px]"] {
+  font-size: calc(8px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[9px]"] {
+  font-size: calc(9px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[9.5px]"] {
+  font-size: calc(9.5px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[10px]"] {
+  font-size: calc(10px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[10.5px]"] {
+  font-size: calc(10.5px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[11px]"] {
+  font-size: calc(11px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[12px]"] {
+  font-size: calc(12px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[13px]"] {
+  font-size: calc(13px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[13.5px]"] {
+  font-size: calc(13.5px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[14px]"] {
+  font-size: calc(14px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[15px]"] {
+  font-size: calc(15px * var(--text-scale, 1)) !important;
+}
+html[data-font-scaled="true"] [class*="text-[28px]"] {
+  font-size: calc(28px * var(--text-scale, 1)) !important;
+}
+
 @media print {
   html,
   body,

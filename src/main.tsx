@@ -2,7 +2,10 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { PWAUpdatePrompt } from './components/PWAUpdatePrompt.tsx';
+import { applyFontScale, loadSavedFontScale } from './lib/fontScaleSettings.ts';
 import './index.css';
+
+applyFontScale(loadSavedFontScale());
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
