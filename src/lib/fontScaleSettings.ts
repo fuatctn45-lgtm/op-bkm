@@ -34,6 +34,7 @@ export function loadSavedFontScale(operatorId?: string | null): number {
           return Math.round(parsed);
         }
       }
+      return DEFAULT_FONT_SCALE;
     }
     const globalRaw = localStorage.getItem(GLOBAL_FONT_SCALE_KEY);
     if (globalRaw) {
@@ -51,9 +52,10 @@ export function loadSavedFontScale(operatorId?: string | null): number {
 export function saveFontScale(percent: number, operatorId?: string | null): number {
   const clamped = clampFontScale(percent);
   try {
-    localStorage.setItem(GLOBAL_FONT_SCALE_KEY, String(clamped));
     if (operatorId) {
       localStorage.setItem(getStorageKey(operatorId), String(clamped));
+    } else {
+      localStorage.setItem(GLOBAL_FONT_SCALE_KEY, String(clamped));
     }
   } catch {
     // Ignore storage errors
