@@ -1575,9 +1575,10 @@ export function AdminPanelView({
                                             <button
                                               type="button"
                                               onClick={() => void onAssignFault(fault.id, null)}
-                                              className="shrink-0 rounded-md border border-white/15 bg-[#14171A] px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:border-rose-400/40 hover:text-rose-200"
+                                              title="Operatör görev atamasını iptal et"
+                                              className="shrink-0 rounded-md border border-rose-400/35 bg-rose-500/10 px-2.5 py-1 text-[11px] font-bold text-rose-200 hover:border-rose-400/60 hover:bg-rose-500/20"
                                             >
-                                              Kaldır
+                                              Görev İptal
                                             </button>
                                           </div>
                                         </div>
