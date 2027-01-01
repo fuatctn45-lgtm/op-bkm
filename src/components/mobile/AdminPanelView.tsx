@@ -80,6 +80,7 @@ import type {
   TeamMessage,
 } from '../../types/app';
 import { QrScannerModal } from './QrScannerModal';
+import { OperatorUserIcon } from './OperatorUserIcon';
 
 interface AdminPanelViewProps {
   currentAdmin: MaintenanceOperator;
@@ -1145,12 +1146,12 @@ export function AdminPanelView({
                   <div className="overflow-hidden rounded-xl border border-[#17363C] bg-[#071417] divide-y divide-[#17363C]/70">
                     {filteredTeamWorkloads.map((w) => {
                       const isSelected = selectedWorkloadOpKey === w.key;
-                      const dotColor =
+                      const iconColor =
                         w.status === 'busy'
-                          ? 'bg-[#22D3EE]'
+                          ? '#22D3EE'
                           : w.status === 'assigned'
-                            ? 'bg-amber-400'
-                            : 'bg-emerald-400';
+                            ? '#FBBF24'
+                            : '#46D678';
                       const totalBadgeClass =
                         w.totalOpenCount === 0
                           ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
@@ -1202,9 +1203,10 @@ export function AdminPanelView({
                             }`}
                           >
                             <div className="flex min-w-0 shrink-0 items-center gap-2">
-                              <span
-                                className={`h-2.5 w-2.5 shrink-0 rounded-full ${dotColor}`}
-                                aria-hidden="true"
+                              <OperatorUserIcon
+                                className="h-4 w-4 shrink-0"
+                                color={iconColor}
+                                strokeWidth={2.2}
                               />
                               <span className="truncate text-[14px] sm:text-[15px] font-bold text-[#D7E8A5]">
                                 {formatShortOperatorName(w.operator.name)}
@@ -1782,7 +1784,7 @@ export function AdminPanelView({
                                     >
                                       {leadText && (
                                         <span
-                                          className={`shrink-0 rounded px-1.5 py-0.5 font-bold leading-none ${
+                                          className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-bold leading-none ${
                                             isAssignedRow ? 'text-[10px]' : 'text-[11px]'
                                           } ${
                                             isUnderIntervention && !isBreakPaused && !isWaitingApproval
@@ -1791,7 +1793,20 @@ export function AdminPanelView({
                                           }`}
                                           style={{ color: leadColor, background: leadBg }}
                                         >
-                                          {leadText}
+                                          {!isWaitingApproval && (
+                                            <OperatorUserIcon
+                                              className="h-3 w-3 shrink-0"
+                                              color={
+                                                isBreakPaused
+                                                  ? '#38BDF8'
+                                                  : isUnderIntervention
+                                                    ? '#22D3EE'
+                                                    : '#FBBF24'
+                                              }
+                                              strokeWidth={2.2}
+                                            />
+                                          )}
+                                          <span>{leadText}</span>
                                         </span>
                                       )}
                                       <span className="truncate">
