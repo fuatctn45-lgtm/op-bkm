@@ -1,4 +1,4 @@
-import { Clock, Send } from 'lucide-react';
+import { Clock, MessageSquare } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatTrDateAndTime } from '../../lib/googleSheets';
 import {
@@ -322,13 +322,13 @@ export function OperatorFollowUpOverlay({
               type="button"
               disabled={submitting}
               onClick={() => void handleSubmit()}
-              className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-black transition-all duration-200 disabled:opacity-50 ${
+              className={`flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-xl px-4 text-base sm:text-lg font-black tracking-wide transition-all duration-200 disabled:opacity-50 ${
                 isReplyLongEnough
                   ? 'bg-[#46D678] text-[#070A0D] shadow-[0_0_18px_rgba(70,214,120,0.45)] hover:bg-[#5DE08D]'
                   : 'bg-[#FF0000] text-white hover:bg-red-500'
               }`}
             >
-              <Send className="h-4 w-4" aria-hidden="true" />
+              <MessageSquare className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 stroke-[2.25]" aria-hidden="true" />
               <span>{submitting ? 'Gönderiliyor...' : 'Cevabı Gönder'}</span>
             </button>
 
