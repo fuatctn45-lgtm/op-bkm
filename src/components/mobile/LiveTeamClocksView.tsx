@@ -91,7 +91,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     v1: {
       id: 'v1',
       title: '1. VARDİYA',
-      pillLabel: '1. Vardiya 00/08',
+      pillLabel: '1. V 00/08',
       hours: SHIFT_SLOT_META.v1.hours,
       startHm: '00:00',
       current: isV1Now,
@@ -100,7 +100,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     v2: {
       id: 'v2',
       title: '2. VARDİYA',
-      pillLabel: '2. Vardiya 08/16',
+      pillLabel: '2. V 08/16',
       hours: SHIFT_SLOT_META.v2.hours,
       startHm: '08:00',
       current: isV2Now,
@@ -118,7 +118,7 @@ function buildShiftOrder(nowDate: Date, isWeekend: boolean): ShiftGroupMeta[] {
     v3: {
       id: 'v3',
       title: '3. VARDİYA',
-      pillLabel: '3. Vardiya 16/24',
+      pillLabel: '3. V 16/24',
       hours: SHIFT_SLOT_META.v3.hours,
       startHm: '16:00',
       current: isV3Now,
@@ -691,13 +691,12 @@ export function LiveTeamClocksView({
                 background: effectiveShiftFilter === 'all' ? 'rgba(70,214,120,0.12)' : 'transparent',
               }}
             >
-              Tümü ({rows.length})
+              Tümü
             </button>
             {shiftOrder
               .filter((s) => (counts.byShift.get(s.id) ?? 0) > 0)
               .map((shift) => {
                 const active = effectiveShiftFilter === shift.id;
-                const count = counts.byShift.get(shift.id) ?? 0;
                 return (
                   <button
                     key={shift.id}
@@ -711,7 +710,7 @@ export function LiveTeamClocksView({
                     }}
                   >
                     {shift.current ? '● ' : ''}
-                    {shift.pillLabel} ({count})
+                    {shift.pillLabel}
                   </button>
                 );
               })}
