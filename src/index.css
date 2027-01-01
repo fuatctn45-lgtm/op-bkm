@@ -256,7 +256,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 220 560;
-  animation: ecgSweepDown 4.5s linear infinite;
+  animation: ecgSweepDown 20s linear infinite;
 }
 
 .ecg-live {
@@ -265,7 +265,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 220 560;
-  animation: ecgSweepDown 4.5s linear infinite;
+  animation: ecgSweepDown 20s linear infinite;
 }
 
 .ecg-core {
@@ -274,7 +274,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 220 560;
-  animation: ecgSweepDown 4.5s linear infinite;
+  animation: ecgSweepDown 20s linear infinite;
 }
 
 @keyframes goldApprovalCore {
