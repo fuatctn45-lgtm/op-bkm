@@ -242,8 +242,8 @@ export function OperatorFollowUpOverlay({
         <VerticalNeonEcgLine />
       </div>
 
-      {/* Centered full-page content on the right */}
-      <div className="mx-auto flex min-w-0 flex-1 max-w-xl flex-col justify-between gap-4 overflow-y-auto px-4 py-6 text-center sm:px-6">
+      {/* Centered full-page content on the right (flows naturally downward as messages grow) */}
+      <div className="mx-auto flex min-w-0 flex-1 max-w-xl flex-col justify-start gap-4 overflow-y-auto px-4 py-6 text-center sm:px-6">
         <div className="flex flex-col items-center space-y-2 pt-2">
           <div className="font-mono text-xs font-black tracking-wide text-[#FFFF00]">
             ADMİN UYARISI · CEVAP BEKLİYOR
