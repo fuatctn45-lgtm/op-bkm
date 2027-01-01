@@ -277,6 +277,33 @@
   animation: ecgSweepDown 20s linear infinite;
 }
 
+@keyframes mailWiggle {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  15% {
+    transform: rotate(-14deg);
+  }
+  30% {
+    transform: rotate(12deg);
+  }
+  45% {
+    transform: rotate(-9deg);
+  }
+  60% {
+    transform: rotate(7deg);
+  }
+  75% {
+    transform: rotate(-3deg);
+  }
+}
+
+.mail-wiggle {
+  display: inline-block;
+  transform-origin: center 20%;
+  animation: mailWiggle 1.6s ease-in-out infinite;
+}
+
 @keyframes goldApprovalCore {
   0%, 100% {
     background-color: #FFD700;

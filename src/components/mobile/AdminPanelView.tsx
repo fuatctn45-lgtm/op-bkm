@@ -158,6 +158,8 @@ interface AdminPanelViewProps {
     tokensCount?: number;
     error?: string;
   }>;
+  openFollowUpFaultRequest?: { faultId: string; nonce: number } | null;
+  onFollowUpRepliesOpened?: (faultId: string) => void;
   shiftWorkloadConfig: ShiftWorkloadConfig;
   onSaveShiftWorkloadConfig: (next: ShiftWorkloadConfig) => Promise<void>;
   shiftScheduleConfig: ShiftScheduleConfig;
@@ -374,6 +376,8 @@ export function AdminPanelView({
   onSavePushSettings,
   onEnablePushOnThisDevice,
   onSendTestPush,
+  openFollowUpFaultRequest,
+  onFollowUpRepliesOpened,
   shiftWorkloadConfig,
   onSaveShiftWorkloadConfig,
   shiftScheduleConfig,
@@ -391,6 +395,20 @@ export function AdminPanelView({
   const [expandedLogFaultKey, setExpandedLogFaultKey] = useState<string | null>(null);
   const [confirmClearLogFaultId, setConfirmClearLogFaultId] = useState<string | null>(null);
   const [deletingLogKey, setDeletingLogKey] = useState<string | null>(null);
+
+  // Jump straight to a fault's follow-up modal when Admin taps the shaking mail icon in header
+  useEffect(() => {
+    if (!openFollowUpFaultRequest?.faultId) return;
+    setSubTab('assign');
+    setFollowUpFaultId(openFollowUpFaultRequest.faultId);
+    onFollowUpRepliesOpened?.(openFollowUpFaultRequest.faultId);
+  }, [openFollowUpFaultRequest?.nonce]);
+
+  // Mark replies as seen whenever Admin opens a fault's follow-up modal
+  useEffect(() => {
+    if (!followUpFaultId) return;
+    onFollowUpRepliesOpened?.(followUpFaultId);
+  }, [followUpFaultId]);
   const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
   const [adminRejectTarget, setAdminRejectTarget] = useState<{
     fault: FaultRecord;
@@ -1347,7 +1365,11 @@ export function AdminPanelView({
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              setExpandedLogFaultKey((prev) => (prev === logKey ? null : logKey))
+                                              setExpandedLogFaultKey((prev) => {
+                                                const next = prev === logKey ? null : logKey;
+                                                if (next) onFollowUpRepliesOpened?.(fault.id);
+                                                return next;
+                                              })
                                             }
                                             className="min-w-0 flex-1 text-left"
                                           >
@@ -1580,7 +1602,11 @@ export function AdminPanelView({
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              setExpandedLogFaultKey((prev) => (prev === logKey ? null : logKey))
+                                              setExpandedLogFaultKey((prev) => {
+                                                const next = prev === logKey ? null : logKey;
+                                                if (next) onFollowUpRepliesOpened?.(fault.id);
+                                                return next;
+                                              })
                                             }
                                             className="min-w-0 flex-1 text-left"
                                           >

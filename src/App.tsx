@@ -14,6 +14,7 @@ import {
   Clock,
   Home,
   KeyRound,
+  Mail,
   MessageSquare,
   PauseCircle,
   RefreshCw,
@@ -320,6 +321,11 @@ export default function App() {
   const [machineChangeTargetFault, setMachineChangeTargetFault] = useState<FaultRecord | null>(null);
   const [showFontSizeModal, setShowFontSizeModal] = useState(false);
   const [fontScale, setFontScale] = useState<number>(() => loadSavedFontScale());
+  const [seenFollowUpReplyKeys, setSeenFollowUpReplyKeys] = useState<string[]>([]);
+  const [openFollowUpFaultRequest, setOpenFollowUpFaultRequest] = useState<{
+    faultId: string;
+    nonce: number;
+  } | null>(null);
   const [factoryMachines, setFactoryMachines] = useState<MachineOption[]>([]);
   const [dailyCleanupStatus, setDailyCleanupStatus] = useState<DailyCleanupStatus>({
     lastRunDate: null,
@@ -771,6 +777,15 @@ export default function App() {
     const savedScale = loadSavedFontScale(currentOperator.id);
     setFontScale(savedScale);
     applyFontScale(savedScale);
+    try {
+      const rawSeen = localStorage.getItem(
+        `bakim_admin_seen_fu_replies_v1:${currentOperator.id}`,
+      );
+      const parsed = rawSeen ? (JSON.parse(rawSeen) as unknown) : [];
+      setSeenFollowUpReplyKeys(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+    } catch {
+      setSeenFollowUpReplyKeys([]);
+    }
   }, [currentOperator?.id]);
 
   // Compute unread team messages from other operators (persists across refreshes & PIN switches)
@@ -818,6 +833,66 @@ export default function App() {
     if (!currentOperator) return false;
     return currentOperator.role === 'admin' || currentOperator.discipline === 'Admin';
   }, [currentOperator]);
+
+  const unseenFollowUpReplies = useMemo(() => {
+    if (!isAdmin) return [];
+    const seenSet = new Set(seenFollowUpReplyKeys);
+    const items: {
+      key: string;
+      faultId: string;
+      repliedAt: string;
+    }[] = [];
+    for (const fault of faults) {
+      for (const entry of fault.adminFollowUps ?? []) {
+        for (const [opKey, rep] of Object.entries(entry.replies ?? {})) {
+          if (!rep?.text) continue;
+          const key = `${fault.id}:${entry.id}:${opKey}:${rep.repliedAt || ''}`;
+          if (!seenSet.has(key)) {
+            items.push({
+              key,
+              faultId: fault.id,
+              repliedAt: rep.repliedAt || '',
+            });
+          }
+        }
+      }
+    }
+    return items.sort((a, b) => b.repliedAt.localeCompare(a.repliedAt));
+  }, [isAdmin, faults, seenFollowUpReplyKeys]);
+
+  const markFaultFollowUpRepliesSeen = (faultId: string) => {
+    if (!currentOperator || !isAdmin) return;
+    const targetFault = faults.find((f) => f.id === faultId);
+    if (!targetFault) return;
+    const keysToAdd: string[] = [];
+    for (const entry of targetFault.adminFollowUps ?? []) {
+      for (const [opKey, rep] of Object.entries(entry.replies ?? {})) {
+        if (!rep?.text) continue;
+        keysToAdd.push(`${targetFault.id}:${entry.id}:${opKey}:${rep.repliedAt || ''}`);
+      }
+    }
+    if (keysToAdd.length === 0) return;
+    setSeenFollowUpReplyKeys((prev) => {
+      const merged = Array.from(new Set([...prev, ...keysToAdd])).slice(-300);
+      try {
+        localStorage.setItem(
+          `bakim_admin_seen_fu_replies_v1:${currentOperator.id}`,
+          JSON.stringify(merged),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      return merged;
+    });
+  };
+
+  const handleOpenLatestFollowUpReply = () => {
+    const newest = unseenFollowUpReplies[0];
+    if (!newest) return;
+    setActiveTab('admin');
+    setOpenFollowUpFaultRequest({ faultId: newest.faultId, nonce: Date.now() });
+    markFaultFollowUpRepliesSeen(newest.faultId);
+  };
 
   // Load shift schedule config (15-min TTL cached getDoc) only when Admin is viewing Admin tab
   // or when an operator opens the Canlı Ekip tab
@@ -2250,6 +2325,21 @@ export default function App() {
               </button>
             </div>
 
+            {isAdmin && unseenFollowUpReplies.length > 0 && (
+              <button
+                type="button"
+                onClick={handleOpenLatestFollowUpReply}
+                aria-label={`${unseenFollowUpReplies.length} yeni görev cevabı`}
+                title={`Yeni görev cevabı (${unseenFollowUpReplies.length}) — Aç`}
+                className="relative flex h-[38px] min-w-[38px] sm:h-[40px] sm:min-w-[40px] items-center justify-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-2 text-emerald-300 shadow-[0_0_14px_rgba(70,214,120,0.35)] transition-colors hover:bg-emerald-500/30 shrink-0"
+              >
+                <Mail className="mail-wiggle h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="font-mono text-[11px] font-black tabular-nums text-white">
+                  {unseenFollowUpReplies.length}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleTogglePushNotifications()}
@@ -2961,6 +3051,8 @@ export default function App() {
             onSendTestPush={async () => {
               return sendTestPushViaWebhook(sheetsWebhookUrl, currentOperator.name);
             }}
+            openFollowUpFaultRequest={openFollowUpFaultRequest}
+            onFollowUpRepliesOpened={markFaultFollowUpRepliesSeen}
             shiftWorkloadConfig={shiftWorkloadConfig}
             onSaveShiftWorkloadConfig={async (nextCfg) => {
               const saved = await saveShiftWorkloadConfig(nextCfg);
