@@ -652,39 +652,14 @@ export function LiveTeamClocksView({
       className="flex flex-1 flex-col gap-5 rounded-2xl px-4 py-5 font-mono sm:px-6 sm:py-6"
       style={{ background: '#081A1E', color: '#D7E8A5' }}
     >
-      {/* Top header + horizontal shift filter pills matching approved mockup */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2 text-[11px] font-bold sm:text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: '#46D678' }} />
-            <span className="truncate" style={{ color: '#BFEAE3' }}>
-              {hasSchedule ? 'CANLI EKİP · VARDİYA' : 'CANLI EKİP'}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-              className="min-h-[32px] rounded-md border px-2.5 py-1"
-              style={{
-                borderColor: 'rgba(191,234,227,0.35)',
-                color: '#BFEAE3',
-              }}
-            >
-              {sortDir === 'desc' ? 'En Uzun ↓' : 'En Yeni ↑'}
-            </button>
-            <span className="tabular-nums" style={{ color: '#46D678' }}>
-              {nowClockStr}
-            </span>
-          </div>
-        </div>
-
+      {/* Single-row filter pills + sort button + live clock */}
+      <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold sm:text-xs">
         {hasSchedule ? (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px] font-bold sm:text-xs">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1.5">
             <button
               type="button"
               onClick={() => setShiftFilter('all')}
-              className="min-h-[34px] shrink-0 whitespace-nowrap rounded-md border px-2.5 py-1 transition-colors"
+              className="min-h-[32px] shrink-0 whitespace-nowrap rounded-md border px-2 py-1 transition-colors sm:px-2.5"
               style={{
                 borderColor: effectiveShiftFilter === 'all' ? '#46D678' : 'rgba(126,165,162,0.3)',
                 color: effectiveShiftFilter === 'all' ? '#46D678' : '#7EA5A2',
@@ -702,7 +677,7 @@ export function LiveTeamClocksView({
                     key={shift.id}
                     type="button"
                     onClick={() => setShiftFilter(shift.id)}
-                    className="min-h-[34px] shrink-0 whitespace-nowrap rounded-md border px-2.5 py-1 transition-colors"
+                    className="min-h-[32px] shrink-0 whitespace-nowrap rounded-md border px-2 py-1 transition-colors sm:px-2.5"
                     style={{
                       borderColor: active ? shift.accent : 'rgba(126,165,162,0.3)',
                       color: active ? shift.accent : '#7EA5A2',
@@ -716,7 +691,7 @@ export function LiveTeamClocksView({
               })}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold sm:text-xs">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1.5">
             {(
               [
                 { id: 'all', label: `Tümü (${rows.length})`, color: '#46D678' },
@@ -731,7 +706,7 @@ export function LiveTeamClocksView({
                   key={item.id}
                   type="button"
                   onClick={() => setStatusFilter(item.id)}
-                  className="min-h-[34px] rounded-md border px-2.5 py-1 transition-colors"
+                  className="min-h-[32px] shrink-0 whitespace-nowrap rounded-md border px-2 py-1 transition-colors sm:px-2.5"
                   style={{
                     borderColor: active ? item.color : 'rgba(126,165,162,0.32)',
                     color: active ? item.color : '#7EA5A2',
@@ -744,6 +719,23 @@ export function LiveTeamClocksView({
             })}
           </div>
         )}
+
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+            className="min-h-[32px] whitespace-nowrap rounded-md border px-2 py-1 sm:px-2.5"
+            style={{
+              borderColor: 'rgba(191,234,227,0.35)',
+              color: '#BFEAE3',
+            }}
+          >
+            {sortDir === 'desc' ? 'En Uzun ↓' : 'En Yeni ↑'}
+          </button>
+          <span className="tabular-nums" style={{ color: '#46D678' }}>
+            {nowClockStr}
+          </span>
+        </div>
       </div>
 
       {/* Shift-grouped borderless world-clock rows (or flat fallback when no schedule exists) */}
