@@ -1,4 +1,24 @@
-import { Bell, BellOff, BellRing, Minus, Plus, RotateCcw, Settings, X } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  BellRing,
+  CheckCircle2,
+  HardDrive,
+  Minus,
+  Plus,
+  RotateCcw,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  clearTempCache,
+  formatBytesTr,
+  measureTempCache,
+  type TempCacheClearResult,
+  type TempCacheStats,
+} from '../../lib/cacheManager';
 import {
   DEFAULT_FONT_SCALE,
   FONT_SCALE_PRESETS,
@@ -27,6 +47,33 @@ export function FontSizeModal({
   onTogglePush,
   onClose,
 }: FontSizeModalProps) {
+  const [cacheStats, setCacheStats] = useState<TempCacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [clearResult, setClearResult] = useState<TempCacheClearResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void measureTempCache().then((stats) => {
+      if (active) setCacheStats(stats);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleClearCache = async () => {
+    if (clearingCache) return;
+    setClearingCache(true);
+    setClearResult(null);
+    try {
+      const result = await clearTempCache();
+      setClearResult(result);
+      setCacheStats(result.remaining);
+    } finally {
+      setClearingCache(false);
+    }
+  };
+
   const stepDown = () => onChangeScale(clampFontScale(currentScale - 6));
   const stepUp = () => onChangeScale(clampFontScale(currentScale + 6));
 
@@ -216,6 +263,56 @@ export function FontSizeModal({
                 Örnek arıza açıklaması bu boyutta görünecektir.
               </div>
             </div>
+          </div>
+
+          {/* Geçici Bellek (Önbellek Temizleme) */}
+          <div className="space-y-2 border-t border-white/10 pt-3">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[#17363C] bg-[#071417] p-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                    clearResult
+                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[#22D3EE]/35 bg-[#22D3EE]/12 text-[#22D3EE]'
+                  }`}
+                >
+                  {clearResult ? (
+                    <CheckCircle2 className="h-4.5 w-4.5" aria-hidden="true" />
+                  ) : (
+                    <HardDrive className="h-4.5 w-4.5" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-white">Geçici Bellek</div>
+                  <div className="font-mono text-[11px] leading-snug text-[#7EA5A2] tabular-nums">
+                    {!cacheStats
+                      ? 'Hesaplanıyor...'
+                      : cacheStats.totalBytes > 0
+                        ? `${formatBytesTr(cacheStats.totalBytes)} · ${cacheStats.cacheStorageEntries} dosya · ${cacheStats.storageKeys} kayıt`
+                        : '0 KB · Temiz'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={clearingCache || !cacheStats || cacheStats.totalBytes <= 0}
+                onClick={() => void handleClearCache()}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{clearingCache ? 'Siliniyor...' : 'Temizle'}</span>
+              </button>
+            </div>
+            {clearResult && (
+              <div className="rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                {clearResult.clearedBytes > 0
+                  ? `✓ ${formatBytesTr(clearResult.clearedBytes)} geçici bellek temizlendi (${clearResult.clearedCacheEntries} dosya · ${clearResult.clearedStorageKeys} kayıt)`
+                  : '✓ Geçici bellek zaten temiz (0 KB)'}
+              </div>
+            )}
+            <p className="px-0.5 text-[10px] text-[#7EA5A2]">
+              Giriş bilginiz, yazı boyutunuz ve bildirim ayarınız korunur.
+            </p>
           </div>
 
           {/* Sıfırla & Tamam */}
