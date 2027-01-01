@@ -3393,7 +3393,7 @@ export default function App() {
           <WelcomeTasksModal
             operator={currentOperator}
             tasks={welcomeAssignedTasks}
-            durationSeconds={10}
+            durationSeconds={20}
             onGoToTasks={() => {
               setWelcomeAssignedTasks(null);
               setActiveTab('faults');

@@ -11,7 +11,7 @@ const CURRENT_BUILD_ID =
 const AUTO_UPDATE_SESSION_KEY = 'bakim_auto_updated_build_v3';
 const MAX_AUTO_RELOAD_ATTEMPTS = 3;
 const AUTO_RELOAD_RETRY_GAP_MS = 15_000;
-const AUTO_UPDATE_COUNTDOWN_SECONDS = 10;
+const AUTO_UPDATE_COUNTDOWN_SECONDS = 15;
 
 interface AutoUpdateAttemptState {
   buildId: string;
@@ -560,8 +560,8 @@ export function PWAUpdatePrompt() {
           </div>
           <div className="mt-0.5 font-mono text-[11px] font-bold text-[#D7E8A5] tabular-nums">
             {isUpdating || countdown <= 0
-              ? 'Güncelleniyor...'
-              : `${countdown} sn içinde otomatik güncellenecek`}
+              ? 'Sistem güncelleniyor...'
+              : `Sistem güncelleniyor · ${countdown} sn`}
           </div>
         </div>
         <span className="shrink-0 rounded-lg border border-[#22D3EE]/40 bg-[#0D2B31] px-2.5 py-1 font-mono text-sm font-black tabular-nums text-[#22D3EE]">
