@@ -90,6 +90,7 @@ export function OperatorFollowUpOverlay({
   const activeKey = activeItem ? `${activeItem.fault.id}:${activeItem.entry.id}` : '';
   const isModalOpen = Boolean(activeItem && tickMs >= snoozedUntilMs);
   const isTyping = replyText.trim().length > 0;
+  const isReplyLongEnough = replyText.trim().length >= 10;
 
   // Re-check snooze timer every 15s while there are pending items
   useEffect(() => {
@@ -314,7 +315,11 @@ export function OperatorFollowUpOverlay({
               type="button"
               disabled={submitting}
               onClick={() => void handleSubmit()}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#FF0000] px-4 text-sm font-black text-white hover:bg-red-500 disabled:opacity-50"
+              className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-black transition-all duration-200 disabled:opacity-50 ${
+                isReplyLongEnough
+                  ? 'bg-[#46D678] text-[#070A0D] shadow-[0_0_18px_rgba(70,214,120,0.45)] hover:bg-[#5DE08D]'
+                  : 'bg-[#FF0000] text-white hover:bg-red-500'
+              }`}
             >
               <Send className="h-4 w-4" aria-hidden="true" />
               <span>{submitting ? 'Gönderiliyor...' : 'Cevabı Gönder'}</span>
