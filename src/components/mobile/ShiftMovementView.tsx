@@ -232,7 +232,7 @@ export function ShiftMovementView({
     };
   }, [performanceLogs, currentOperator.name, yesterday]);
 
-  const weekdayTitle = `${TR_WEEKDAYS[yesterday.getDay()]} PERFORMANS`;
+  const weekdayTitle = TR_WEEKDAYS[yesterday.getDay()];
   const discTag = shortDiscTag(currentOperator.discipline);
 
   const moodMeta =
@@ -262,9 +262,12 @@ export function ShiftMovementView({
       {/* Header Card (normal flow — top & bottom app menus remain visible) */}
       <div className="overflow-hidden rounded-2xl border border-[#17363C] bg-[#071417] p-3.5 space-y-3">
         <div className="relative flex flex-col items-center justify-center border-b border-[#17363C] pb-2.5 text-center">
-          <h2 className="w-full truncate px-10 text-xl sm:text-2xl font-black tracking-[0.05em] text-[#D7E8A5]">
+          <h2 className="w-full truncate px-10 text-xl sm:text-2xl font-black tracking-[0.06em] text-[#D7E8A5]">
             {weekdayTitle}
           </h2>
+          <p className="mt-0.5 text-xs font-semibold text-[#BFEAE3]">
+            gününe ait bilgiler
+          </p>
           <div className="mt-0.5 truncate text-[10.5px] text-[#7EA5A2] tabular-nums">
             {formatDateDot(yesterday)} · {currentOperator.name}
           </div>
