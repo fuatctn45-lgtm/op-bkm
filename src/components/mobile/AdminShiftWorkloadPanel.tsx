@@ -1,22 +1,20 @@
 import {
-  AlertTriangle,
   ArrowRightLeft,
   BarChart2,
   BellRing,
-  Calendar,
   CheckCircle2,
+  ChevronDown,
   Clock,
   FileSpreadsheet,
   PauseCircle,
   RotateCcw,
   Save,
-  Send,
-  Timer,
   Upload,
   Wrench,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { OperatorBreakdownModal } from './OperatorBreakdownModal';
+import { OperatorUserIcon } from './OperatorUserIcon';
 import { formatTrDate, formatTrDateTime } from '../../lib/googleSheets';
 import { formatShortOperatorName } from '../../lib/maintenanceService';
 import {
@@ -96,17 +94,21 @@ function ShiftCountdownBadge() {
   const shiftInfo = getPlantShiftInfo(tickNow);
 
   return (
-    <div className="rounded-lg border border-[#22D3EE]/35 bg-[#0D1014] px-3 py-1.5 text-right">
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-        Aktif Vardiya Bitimine
-      </div>
-      <div
-        className={`font-mono text-base font-bold tabular-nums ${
+    <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[#22D3EE]/35 bg-[#061114] px-2.5 py-1.5 font-mono">
+      <span
+        className={`h-1.5 w-1.5 animate-pulse rounded-full ${
+          shiftInfo.minutesRemaining <= 5 ? 'bg-amber-400' : 'bg-[#46D678]'
+        }`}
+        aria-hidden="true"
+      />
+      <span className="text-[10px] font-bold text-[#7EA5A2]">Bitiş</span>
+      <span
+        className={`text-xs font-black tabular-nums ${
           shiftInfo.minutesRemaining <= 5 ? 'text-amber-300' : 'text-[#22D3EE]'
         }`}
       >
         {formatCountdown(shiftInfo.secondsRemaining)}
-      </div>
+      </span>
     </div>
   );
 }
@@ -153,15 +155,15 @@ function ShiftWarningCountdownButton({
       type="button"
       onClick={onClick}
       disabled={sendingWarning}
-      className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-400 px-4 text-xs font-bold text-[#070A0D] transition-colors hover:bg-amber-300 active:scale-[0.99] disabled:opacity-60"
+      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25 active:scale-[0.99] disabled:opacity-60"
     >
-      <Send className="h-4 w-4" aria-hidden="true" />
-      <span>
+      <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">
         {sendingWarning
           ? 'Gönderiliyor...'
           : warningRemainingSec > 0
-            ? `Uyarı Aktif (${formatCountdown(warningRemainingSec)}) • Tekrar Gönder`
-            : 'Toplu 2 Dk Uyarısı Gönder'}
+            ? `Uyarı (${formatCountdown(warningRemainingSec)})`
+            : '2 Dk Uyarı Gönder'}
       </span>
     </button>
   );
@@ -193,6 +195,10 @@ export function AdminShiftWorkloadPanel({
   const [exportingShiftEnd, setExportingShiftEnd] = useState(false);
   const [confirmShiftEndReset, setConfirmShiftEndReset] = useState(false);
   const [showZeroOps, setShowZeroOps] = useState(false);
+  const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
+  const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
+  const [sheetsDrawerOpen, setSheetsDrawerOpen] = useState(false);
+  const [unhandledOpen, setUnhandledOpen] = useState(false);
   const [selectedGanttOperator, setSelectedGanttOperator] = useState<{
     name: string;
     discipline?: string;
@@ -458,47 +464,27 @@ export function AdminShiftWorkloadPanel({
   const activeOvertimeRows = report.rows.filter((r) => r.isMarkedOvertime);
 
   return (
-    <div className="space-y-4">
-      {/* 1. 3-SHIFT LIVE HEADER, BUGÜN/DÜN VERIFICATION SELECTOR & COUNTDOWN */}
-      <section className="rounded-xl border border-[#22D3EE]/30 bg-[#14171A] p-4 space-y-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Timer className="h-4 w-4 text-[#22D3EE]" aria-hidden="true" />
-              <h3 className="text-sm font-bold text-white">
-                3 Vardiyalı Operatör İş Yükü &amp; Doğrulama
-              </h3>
-            </div>
-            <p className="mt-0.5 text-xs text-zinc-400">
-              Son <strong className="text-zinc-200">7 günün</strong> kayıtları korunur; veri silmeden <strong className="text-zinc-200">Bugün / Dün</strong> ve vardiya seçerek filtreleme yapabilirsiniz.
-              {config.lastResetAt && (
-                <span className="ml-1.5 text-zinc-500">
-                  (Son vardiya kapanış kaydı: {new Date(config.lastResetAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })})
-                </span>
-              )}
-            </p>
-          </div>
-          <ShiftCountdownBadge />
-        </div>
-
-        {/* Day Selector (Bugün / Dün) */}
-        <div className="flex flex-wrap items-center gap-2">
-          <Calendar className="h-4 w-4 text-[#22D3EE] shrink-0" aria-hidden="true" />
-          <div className="grid flex-1 grid-cols-2 gap-2">
+    <div className="space-y-3 font-mono">
+      {/* 1. COMPACT TOP CONTROLS: Day + Countdown + Shifts + 4 KPI + Quick Actions */}
+      <section className="space-y-2.5 rounded-2xl border border-[#17363C] bg-[#071417] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="inline-flex rounded-lg border border-white/10 bg-[#061114] p-0.5 text-[11px] font-bold">
             <button
               type="button"
               onClick={() => {
                 setSelectedDayOffset(0);
                 setSelectedShiftOverride(null);
                 setConfirmShiftEndReset(false);
+                setExpandedOpId(null);
               }}
-              className={`min-h-[38px] rounded-lg border px-3 text-xs font-bold transition-colors ${
+              title={`Bugün (${todayDateStr})`}
+              className={`min-h-[32px] rounded-md px-2.5 transition-colors ${
                 selectedDayOffset === 0
-                  ? 'border-[#22D3EE]/60 bg-[#22D3EE]/15 text-white'
-                  : 'border-white/10 bg-[#0D1014] text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-[#0D2B31] text-[#D7E8A5]'
+                  : 'text-[#7EA5A2] hover:text-white'
               }`}
             >
-              Bugün ({todayDateStr})
+              Bugün
             </button>
             <button
               type="button"
@@ -506,25 +492,28 @@ export function AdminShiftWorkloadPanel({
                 setSelectedDayOffset(-1);
                 setSelectedShiftOverride('v3');
                 setConfirmShiftEndReset(false);
+                setExpandedOpId(null);
               }}
-              className={`min-h-[38px] rounded-lg border px-3 text-xs font-bold transition-colors ${
+              title={`Dün (${yesterdayDateStr})`}
+              className={`min-h-[32px] rounded-md px-2.5 transition-colors ${
                 selectedDayOffset === -1
-                  ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
-                  : 'border-white/10 bg-[#0D1014] text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-amber-500/20 text-amber-200'
+                  : 'text-[#7EA5A2] hover:text-white'
               }`}
             >
-              Dün ({yesterdayDateStr}) • Kontrol
+              Dün
             </button>
           </div>
+          <ShiftCountdownBadge />
         </div>
 
-        {/* Clickable 3-Shift Schedule Strip */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* Single-row 3 shifts (matching app V format) */}
+        <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
           {(
             [
-              { id: 'v1', title: '1. Vardiya', hours: '00:00 – 08:00' },
-              { id: 'v2', title: '2. Vardiya', hours: '08:00 – 16:00' },
-              { id: 'v3', title: '3. Vardiya', hours: '16:00 – 24:00' },
+              { id: 'v1', label: '1. V 00/08' },
+              { id: 'v2', label: '2. V 08/16' },
+              { id: 'v3', label: '3. V 16/24' },
             ] as const
           ).map((s) => {
             const isSelected = report.shift.id === s.id;
@@ -536,293 +525,370 @@ export function AdminShiftWorkloadPanel({
                 onClick={() => {
                   setSelectedShiftOverride(s.id);
                   setConfirmShiftEndReset(false);
+                  setExpandedOpId(null);
                 }}
-                className={`rounded-lg border px-2.5 py-2 text-center transition-colors ${
+                className={`min-h-[36px] whitespace-nowrap rounded-lg border px-2 transition-colors ${
                   isSelected
                     ? isLive
-                      ? 'border-[#22D3EE]/70 bg-[#22D3EE]/15 text-white'
-                      : 'border-amber-400/60 bg-amber-500/15 text-white'
-                    : 'border-white/8 bg-[#0D1014] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                      ? 'border-[#22D3EE]/60 bg-[#0D2B31] text-[#D7E8A5]'
+                      : 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                    : 'border-white/10 bg-[#061114] text-[#7EA5A2] hover:text-zinc-200'
                 }`}
               >
-                <div className="flex items-center justify-center gap-1 text-xs font-bold">
-                  <span>{s.title}</span>
-                  {isLive && (
-                    <span className="rounded bg-[#22D3EE]/25 px-1 py-0.2 text-[9px] font-bold text-[#22D3EE]">
-                      CANLI
-                    </span>
-                  )}
-                </div>
-                <div className="mt-0.5 font-mono text-[10px] tabular-nums">{s.hours}</div>
+                {isLive ? '● ' : ''}
+                {s.label}
               </button>
             );
           })}
         </div>
 
-        {/* KPI Summary Strip */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div className="rounded-lg border border-white/8 bg-[#0D1014] p-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-              Vardiya Toplam Süre
-            </div>
-            <div className="mt-0.5 font-mono text-base font-bold text-[#22D3EE] tabular-nums">
-              {formatDurationShort(report.totalShiftMinutes)}
+        {/* Compact 4 KPI Strip */}
+        <div className="grid grid-cols-4 gap-1.5 text-center">
+          <div className="rounded-lg border border-white/5 bg-[#061114] px-1.5 py-2">
+            <div className="text-[9px] font-bold uppercase text-[#7EA5A2]">Toplam</div>
+            <div className="mt-0.5 text-xs font-black tabular-nums text-[#22D3EE]">
+              {formatDurationShort(report.totalShiftMinutes)
+                .replace(' sa ', 's ')
+                .replace(' dk', 'd')
+                .replace(' sa', 's')}
             </div>
           </div>
-          <div className="rounded-lg border border-white/8 bg-[#0D1014] p-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-              Kapatılan İş
-            </div>
-            <div className="mt-0.5 font-mono text-base font-bold text-emerald-400 tabular-nums">
+          <div className="rounded-lg border border-white/5 bg-[#061114] px-1.5 py-2">
+            <div className="text-[9px] font-bold uppercase text-[#7EA5A2]">Kapatılan</div>
+            <div className="mt-0.5 text-xs font-black tabular-nums text-[#46D678]">
               {report.totalClosedJobs} iş
             </div>
           </div>
-          <div className="rounded-lg border border-white/8 bg-[#0D1014] p-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-              Açıkta Kalan Op
+          <div
+            className={`rounded-lg border px-1.5 py-2 ${
+              report.activeUnhandledJobs.length > 0
+                ? 'border-red-500/35 bg-red-950/25'
+                : 'border-white/5 bg-[#061114]'
+            }`}
+          >
+            <div
+              className={`text-[9px] font-bold uppercase ${
+                report.activeUnhandledJobs.length > 0 ? 'text-red-300' : 'text-[#7EA5A2]'
+              }`}
+            >
+              Açıkta
             </div>
             <div
-              className={`mt-0.5 font-mono text-base font-bold tabular-nums ${
-                report.activeUnhandledJobs.length > 0 ? 'text-red-400' : 'text-emerald-400'
+              className={`mt-0.5 text-xs font-black tabular-nums ${
+                report.activeUnhandledJobs.length > 0 ? 'text-red-400' : 'text-[#46D678]'
               }`}
             >
               {report.activeUnhandledJobs.length} kişi
             </div>
           </div>
-          <div className="rounded-lg border border-white/8 bg-[#0D1014] p-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-              Mesai İşaretli
-            </div>
-            <div className="mt-0.5 font-mono text-base font-bold text-amber-300 tabular-nums">
+          <div className="rounded-lg border border-amber-400/30 bg-amber-950/20 px-1.5 py-2">
+            <div className="text-[9px] font-bold uppercase text-amber-300">Mesai</div>
+            <div className="mt-0.5 text-xs font-black tabular-nums text-amber-300">
               {report.overtimeRows.length} kişi
             </div>
           </div>
         </div>
 
-        {/* Sheet Name Configuration */}
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/8 bg-[#0D1014] p-2.5">
-          <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-          <label htmlFor="workload-sheet-name" className="text-xs font-semibold text-zinc-300 shrink-0">
-            E-Tablo Sayfa Adı:
-          </label>
-          <input
-            id="workload-sheet-name"
-            type="text"
-            value={sheetNameInput}
-            onChange={(e) => setSheetNameInput(e.target.value)}
-            placeholder="bakım op iş yükü"
-            className="min-h-[38px] flex-1 min-w-[160px] rounded-md border border-white/10 bg-[#14171A] px-2.5 text-xs font-medium text-white outline-none focus:border-[#22D3EE]"
-          />
-          <button
-            type="button"
-            onClick={() => void handleSaveSheetSettings()}
-            disabled={savingSheet || sheetNameInput.trim() === config.sheetName}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-45"
-          >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Kaydet</span>
-          </button>
-        </div>
-      </section>
-
-      {/* 2. BULK 2-MINUTE SHIFT-END WARNING & 24/7 AUTOMATION STATUS */}
-      <section className="rounded-xl border border-amber-400/40 bg-amber-950/20 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2 text-sm font-bold text-amber-200">
-              <BellRing className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span>Operatörlere Toplu 2 Dakika Vardiya Sonu Uyarısı</span>
-            </div>
-            <p className="text-xs text-amber-100/80">
-              Tüm operatörlere toplu mesaj ve bildirim gider:{' '}
-              <strong className="text-white">
-                “Vardiya sonu raporu çıkartılacak — 2 dk içinde vardiyanızı devredin.”
-              </strong>
-            </p>
-          </div>
+        {/* Quick Action Row */}
+        <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
           <ShiftWarningCountdownButton
             lastWarningAt={config.lastWarningAt}
             sendingWarning={sendingWarning}
             onClick={() => void handleSendWarning()}
           />
+          <button
+            type="button"
+            aria-expanded={sheetsDrawerOpen}
+            onClick={() => setSheetsDrawerOpen((prev) => !prev)}
+            className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-2.5 transition-colors ${
+              sheetsDrawerOpen
+                ? 'border-[#22D3EE]/55 bg-[#0D2B31] text-[#D7E8A5]'
+                : 'border-[#17363C] bg-[#061114] text-[#BFEAE3] hover:bg-[#0D2B31]'
+            }`}
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+            <span className="truncate">E-Tablo / Ayar</span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                sheetsDrawerOpen ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-400/20 pt-2.5 text-xs">
-          <div className="flex items-center gap-2 text-emerald-300">
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              <strong>7/24 Otomatik Aktif:</strong> <strong>07:58 · 15:58 · 23:58</strong>’de toplu uyarı, <strong>08:00 · 16:00 · 00:00</strong>’da E-Tablo kaydı otomatik yapılır. Açık iş unutan olsa bile diğer ekip beklemez, unutan satır <strong>Kontrol Gerekli</strong> notuyla düşer.
-            </span>
-          </div>
-          {config.lastWarningAt && (
-            <span className="font-mono text-[11px] text-amber-300/90">
-              Son uyarı: {formatTrDateTime(new Date(config.lastWarningAt))}
-            </span>
-          )}
-        </div>
-      </section>
-
-      {/* 3. UNHANDED / FORGOTTEN OPERATORS DECISION PANEL */}
-      {report.activeUnhandledJobs.length > 0 && (
-        <section className="rounded-xl border-2 border-red-500/60 bg-red-950/25 p-4 space-y-3 shadow-[0_0_24px_rgba(239,68,68,0.14)]">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" aria-hidden="true" />
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                Devredilmeyen / Açık Kalan Aktif İşler ({report.activeUnhandledJobs.length})
-              </h3>
-              <p className="mt-0.5 text-xs text-red-100/85">
-                Aşağıdaki operatörler şu an açık işte görünüyor. Mesaiye mi kaldı, vardiya devri mi yapılsın, arıza mı durdurulsun yoksa kapatılsın mı seçin.
-              </p>
+        {/* Collapsible E-Tablo / Otomasyon / Export Drawer */}
+        {sheetsDrawerOpen && (
+          <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#061114] p-3 text-xs">
+            <div className="flex items-center gap-2">
+              <input
+                id="workload-sheet-name"
+                type="text"
+                value={sheetNameInput}
+                onChange={(e) => setSheetNameInput(e.target.value)}
+                placeholder="bakım op iş yükü"
+                aria-label="E-Tablo Sayfa Adı"
+                className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-white/10 bg-[#071417] px-2.5 text-[11px] text-white outline-none focus:border-[#22D3EE]"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveSheetSettings()}
+                disabled={savingSheet || sheetNameInput.trim() === config.sheetName}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-[#22D3EE]/50 bg-[#0D2B31] px-2.5 text-[11px] font-bold text-[#22D3EE] disabled:opacity-45"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Kaydet</span>
+              </button>
             </div>
-          </div>
 
-          <div className="space-y-2.5">
-            {report.activeUnhandledJobs.map((job) => {
-              const isBusy = busyOpId === job.operator.id;
-              return (
-                <div
-                  key={`${job.operator.id}-${job.fault.id}`}
-                  className="rounded-xl border border-red-400/35 bg-[#14171A] p-3.5 space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#46D678]">
+              <span>
+                ✓ 7/24 Otomatik: 07:58 · 15:58 · 23:58 uyarı / 08:00 · 16:00 · 00:00 E-Tablo
+              </span>
+              {config.lastWarningAt && (
+                <span className="text-amber-300/90">
+                  Son uyarı: {formatTrDateTime(new Date(config.lastWarningAt))}
+                </span>
+              )}
+            </div>
+
+            {report.isCurrentShift ? (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={
+                      exportingManual ||
+                      !sheetsWebhookUrl ||
+                      report.rows.every((r) => !r.hasAnyActivity)
+                    }
+                    onClick={() => void handleManualExport()}
+                    className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#22D3EE]/45 bg-[#0D2B31] px-2 text-[10.5px] font-bold text-[#22D3EE] hover:bg-[#123A42] disabled:opacity-45"
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {exportingManual ? 'Yazılıyor...' : 'Manuel Ara Kayıt'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canCloseShift || exportingShiftEnd || !sheetsWebhookUrl}
+                    onClick={() => setConfirmShiftEndReset(true)}
+                    className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/15 px-2 text-[10.5px] font-bold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-45"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {canCloseShift
+                        ? 'Vardiya Kapat & At'
+                        : `${report.activeUnhandledJobs.length} Açık İş Var`}
+                    </span>
+                  </button>
+                </div>
+
+                {confirmShiftEndReset && (
+                  <div className="space-y-2 rounded-lg border border-emerald-400/60 bg-emerald-950/35 p-2.5 text-[11px] text-emerald-100">
                     <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-white">
-                          {formatShortOperatorName(job.operator.name)}
-                        </span>
-                        <span className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-300">
-                          {job.role}
-                        </span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                            job.isOnBreak
-                              ? 'bg-amber-500/20 text-amber-300'
-                              : 'bg-emerald-500/20 text-emerald-300'
-                          }`}
-                        >
-                          {job.isOnBreak ? `Molada (${job.breakReason || 'Mola'})` : 'Müdahalede'}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-xs text-zinc-300">
-                        <strong className="text-[#2BD591]">{job.fault.machine}</strong>{' '}
-                        <span className="text-zinc-400">
-                          — {job.fault.jobType || 'Arıza'} · Aktif süre:{' '}
-                          <strong className="font-mono text-white">{job.liveMinutes} dk</strong>
-                        </span>
-                      </div>
+                      <strong>
+                        {report.readyToExportRows.filter((r) => !r.isMarkedOvertime).length} operatör
+                      </strong>{' '}
+                      raporu <code className="text-emerald-300">{config.sheetName}</code> sayfasına
+                      yazılıp vardiya süreleri sıfırlansın mı?
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={exportingShiftEnd}
+                        onClick={() => void handleShiftEndExportAndReset()}
+                        className="min-h-[34px] flex-1 rounded-lg bg-emerald-400 px-3 font-bold text-[#070A0D] hover:bg-emerald-300 disabled:opacity-60"
+                      >
+                        {exportingShiftEnd ? 'Gönderiliyor...' : 'Evet, Gönder & Sıfırla'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportingShiftEnd}
+                        onClick={() => setConfirmShiftEndReset(false)}
+                        className="min-h-[34px] rounded-lg border border-white/15 px-3 font-semibold text-zinc-300 hover:bg-white/10"
+                      >
+                        Vazgeç
+                      </button>
                     </div>
                   </div>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  exportingManual ||
+                  !sheetsWebhookUrl ||
+                  report.rows.every((r) => !r.hasAnyActivity)
+                }
+                onClick={() => void handleManualExport()}
+                className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {exportingManual
+                    ? 'E-Tablo Güncelleniyor...'
+                    : `${report.shift.dateStr} ${report.shift.shortLabel} Raporunu E-Tablo’ya At`}
+                </span>
+              </button>
+            )}
 
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleMarkOvertime(job)}
-                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
-                    >
-                      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Mesaiye Kaldı</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleResolveJob(job, 'shift')}
-                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-indigo-400/50 bg-indigo-500/20 px-2.5 text-xs font-bold text-indigo-200 hover:bg-indigo-500/30 disabled:opacity-50"
-                    >
-                      <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Vardiya Devri</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleResolveJob(job, 'urgent')}
-                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-orange-400/50 bg-orange-500/20 px-2.5 text-xs font-bold text-orange-200 hover:bg-orange-500/30 disabled:opacity-50"
-                    >
-                      <PauseCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Arızayı Durdur</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onOpenCloseFault(job.fault)}
-                      className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
-                    >
-                      <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Kapatmaya Al</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {!sheetsWebhookUrl && (
+              <p className="text-[10px] text-amber-300">
+                Önce <strong>Sheets</strong> bölümünden Apps Script bağlantısını tanımlayın.
+              </p>
+            )}
           </div>
+        )}
+      </section>
+
+      {/* 2. COLLAPSIBLE UNHANDLED / FORGOTTEN JOBS ALERT */}
+      {report.activeUnhandledJobs.length > 0 && (
+        <section className="overflow-hidden rounded-2xl border border-red-500/50 bg-red-950/20">
+          <button
+            type="button"
+            aria-expanded={unhandledOpen}
+            onClick={() => setUnhandledOpen((prev) => !prev)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2 text-left"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-400" aria-hidden="true" />
+              <span className="truncate text-xs font-extrabold text-red-200">
+                Açıkta Kalan İşler ({report.activeUnhandledJobs.length})
+              </span>
+            </div>
+            <span className="shrink-0 text-[11px] font-bold text-red-300">
+              {unhandledOpen ? 'Kapat ▴' : 'Aç ▾'}
+            </span>
+          </button>
+
+          {unhandledOpen && (
+            <div className="space-y-2 border-t border-red-500/25 p-2.5">
+              {report.activeUnhandledJobs.map((job) => {
+                const isBusy = busyOpId === job.operator.id;
+                return (
+                  <div
+                    key={`${job.operator.id}-${job.fault.id}`}
+                    className="space-y-2 rounded-xl border border-red-400/30 bg-[#071417] p-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="truncate text-xs font-extrabold text-white">
+                        {formatShortOperatorName(job.operator.name)}{' '}
+                        <span className="text-[10px] font-semibold text-[#7EA5A2]">
+                          · {job.role}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          job.isOnBreak
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {job.isOnBreak
+                          ? `Molada · ${job.liveMinutes} dk`
+                          : `${job.liveMinutes} dk canlı`}
+                      </span>
+                    </div>
+                    <div className="truncate text-[11px] font-semibold text-[#4CB8C4]">
+                      {job.fault.machine} · {job.fault.jobType || 'Arıza'}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleMarkOvertime(job)}
+                        className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                      >
+                        <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Mesai</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleResolveJob(job, 'shift')}
+                        className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-indigo-400/45 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
+                      >
+                        <ArrowRightLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Devir</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleResolveJob(job, 'urgent')}
+                        className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-orange-400/45 bg-orange-500/15 text-orange-200 hover:bg-orange-500/25 disabled:opacity-50"
+                      >
+                        <PauseCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Durdur</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onOpenCloseFault(job.fault)}
+                        className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                      >
+                        <Wrench className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Kapat</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
-      {/* 4. ACTIVE OVERTIME OPERATORS PANEL */}
+      {/* 3. ACTIVE OVERTIME OPERATORS */}
       {activeOvertimeRows.length > 0 && (
-        <section className="rounded-xl border border-amber-400/45 bg-[#14171A] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-amber-300" aria-hidden="true" />
-              <h3 className="text-sm font-bold text-amber-200">
-                Aktif Mesaiye Kalan Operatörler ({activeOvertimeRows.length})
-              </h3>
-            </div>
-            <span className="text-[11px] text-zinc-400">
-              İşi bitince Mesai satırı olarak E-Tablo’ya güncellenir
+        <section className="space-y-2 rounded-2xl border border-amber-400/40 bg-[#071417] p-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-amber-200">
+            <span className="flex items-center gap-1.5">
+              <Clock className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              <span>Aktif Mesai ({activeOvertimeRows.length})</span>
             </span>
           </div>
-
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {activeOvertimeRows.map((row) => {
               const isBusy = busyOpId === row.operator.id;
               return (
                 <div
                   key={row.operator.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/25 bg-[#0D1014] p-3"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-[#061114] px-2.5 py-2"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-white">
-                        {formatShortOperatorName(row.operator.name)}
-                      </span>
-                      <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                      <span>{formatShortOperatorName(row.operator.name)}</span>
+                      <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] text-amber-200">
                         MESAİ
                       </span>
-                      {row.activeJob ? (
-                        <span className="text-[11px] text-[#2BD591]">
-                          Devam ediyor: {row.activeJob.fault.machine} ({row.liveMinutes} dk)
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-emerald-300">
-                          İş tamamlandı / devredildi — gönderime hazır
-                        </span>
-                      )}
+                      <span className="tabular-nums text-[11px] text-[#22D3EE]">
+                        {formatDurationShort(row.totalMinutes)}
+                      </span>
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
-                      Toplam süre: <strong className="text-white">{row.totalMinutes} dk</strong>
-                      {row.closedJobsCount > 0 ? ` · Kapatılan İş (${row.closedJobsCount})` : ''}
+                    <div className="truncate text-[10px] text-[#7EA5A2]">
+                      {row.activeJob
+                        ? `Devam: ${row.activeJob.fault.machine} (${row.liveMinutes} dk)`
+                        : 'Gönderime hazır'}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={isBusy || !sheetsWebhookUrl}
                       onClick={() => void handleExportSingleOvertime(row)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-bold text-[#070A0D] hover:bg-amber-300 disabled:opacity-50"
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-amber-400/55 bg-amber-500/20 px-2.5 text-[10.5px] font-bold text-amber-200 disabled:opacity-50"
                     >
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Mesaiyi E-Tablo’ya At &amp; Sıfırla</span>
+                      <Upload className="h-3 w-3" aria-hidden="true" />
+                      <span>At &amp; Sıfırla</span>
                     </button>
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => void handleRemoveOvertimeMark(row.operator.id)}
-                      className="inline-flex min-h-[36px] items-center rounded-lg border border-white/10 px-2.5 text-xs font-semibold text-zinc-300 hover:bg-white/10"
+                      className="min-h-[32px] rounded-lg border border-white/10 px-2 text-[10.5px] font-semibold text-zinc-300 hover:bg-white/10"
                     >
                       İptal
                     </button>
@@ -834,323 +900,280 @@ export function AdminShiftWorkloadPanel({
         </section>
       )}
 
-      {/* 5. OPERATOR SHIFT SUMMARY TABLE (WITH MESAİ BADGE & 1-CLICK TOGGLE) & EXPORT CONTROLS */}
-      <section className="rounded-xl border border-white/10 bg-[#14171A] p-4 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-bold text-white">
-                {report.shift.dateStr} · {report.shift.label}
-              </h3>
-              {report.isCurrentShift ? (
-                <span className="rounded bg-[#22D3EE]/20 px-2 py-0.5 text-[10px] font-bold text-[#22D3EE]">
-                  CANLI VARDİYA
-                </span>
-              ) : (
-                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                  ADMIN DOĞRULAMA
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-[11px] text-zinc-400">
-              Aynı gün başka vardiyadan (evden çağrı / ek vardiya) gelenler otomatik{' '}
-              <strong className="text-amber-300">MESAİ</strong> işaretlenir; tek tıkla değiştirebilirsiniz.
-            </p>
+      {/* 4. OPERATOR SUMMARY (Kart Spotlight vs Compact Table) */}
+      <section className="space-y-2.5 rounded-2xl border border-[#17363C] bg-[#071417] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-xs font-extrabold text-white">
+            <span className="truncate">Operatör Özeti ({visibleRows.length})</span>
+            <span
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                report.isCurrentShift
+                  ? 'bg-[#22D3EE]/15 text-[#22D3EE]'
+                  : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              {report.isCurrentShift ? 'CANLI' : 'KONTROL'}
+            </span>
           </div>
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400">
-            <input
-              type="checkbox"
-              checked={showZeroOps}
-              onChange={(e) => setShowZeroOps(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#22D3EE]"
-            />
-            <span>0 dk operatörleri göster</span>
-          </label>
+          <div className="flex shrink-0 items-center gap-2">
+            <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[#7EA5A2]">
+              <input
+                type="checkbox"
+                checked={showZeroOps}
+                onChange={(e) => setShowZeroOps(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#22D3EE]"
+              />
+              <span>0 dk</span>
+            </label>
+            <div className="inline-flex rounded-lg border border-white/10 bg-[#061114] p-0.5 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => setViewMode('card')}
+                className={`rounded-md px-2 py-1 ${
+                  viewMode === 'card'
+                    ? 'bg-[#0D2B31] text-[#D7E8A5]'
+                    : 'text-[#7EA5A2] hover:text-white'
+                }`}
+              >
+                Kart
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`rounded-md px-2 py-1 ${
+                  viewMode === 'table'
+                    ? 'bg-[#0D2B31] text-[#D7E8A5]'
+                    : 'text-[#7EA5A2] hover:text-white'
+                }`}
+              >
+                Tablo
+              </button>
+            </div>
+          </div>
         </div>
 
         {visibleRows.length === 0 ? (
-          <div className="rounded-lg border border-white/8 bg-[#0D1014] p-5 text-center text-xs text-zinc-400">
+          <div className="rounded-xl border border-white/8 bg-[#061114] p-5 text-center text-xs text-[#7EA5A2]">
             {report.isFutureShift
               ? 'Bu vardiya henüz başlamadı.'
               : 'Seçili vardiya için hareket gören operatör kaydı yok.'}
           </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-white/8">
-            <table className="w-full min-w-[600px] text-left text-xs">
-              <thead className="bg-[#0D1014] text-[10px] uppercase tracking-wider text-zinc-400">
+        ) : viewMode === 'table' ? (
+          <div className="overflow-x-auto rounded-lg border border-white/10">
+            <table className="w-full text-left text-[11px]">
+              <thead className="bg-[#061114] text-[9.5px] uppercase text-[#7EA5A2]">
                 <tr>
-                  <th className="px-3 py-2.5">Operatör</th>
-                  <th className="px-3 py-2.5 text-right">Süre (dk)</th>
-                  <th className="px-3 py-2.5">Kapatılan İş</th>
-                  <th className="px-3 py-2.5">Diğer Hareketler</th>
-                  <th className="px-3 py-2.5">Durum / Mesai</th>
+                  <th className="px-2.5 py-2">Op</th>
+                  <th className="px-2 py-2 text-right">Süre</th>
+                  <th className="px-2 py-2 text-center">İş</th>
+                  <th className="px-2 py-2 text-right">Durum</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/8 bg-[#14171A]">
-                {visibleRows.map((r) => {
-                  const isBusy = busyOpId === r.operator.id;
-                  return (
-                    <tr
-                      key={r.operator.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() =>
-                        setSelectedGanttOperator({
-                          name: r.operator.name,
-                          discipline: r.operator.discipline,
-                        })
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedGanttOperator({
-                            name: r.operator.name,
-                            discipline: r.operator.discipline,
-                          });
-                        }
-                      }}
-                      title="8 saatlik vardiya Gantt zaman çizelgesini aç"
-                      className={`cursor-pointer transition-colors ${
-                        r.hasHighGenelAlert
-                          ? 'bg-orange-500/[0.06] hover:bg-orange-500/[0.12]'
-                          : r.isOvertimeForShift
-                            ? 'bg-amber-500/[0.05] hover:bg-amber-500/[0.11]'
-                            : 'hover:bg-[#22D3EE]/[0.05]'
+              <tbody className="divide-y divide-white/5 bg-[#061114]/50">
+                {visibleRows.map((r) => (
+                  <tr
+                    key={r.operator.id}
+                    onClick={() =>
+                      setSelectedGanttOperator({
+                        name: r.operator.name,
+                        discipline: r.operator.discipline,
+                      })
+                    }
+                    className={`cursor-pointer transition-colors hover:bg-[#0D2B31]/60 ${
+                      r.isOvertimeForShift ? 'bg-amber-500/5' : ''
+                    }`}
+                  >
+                    <td className="px-2.5 py-2 font-bold text-white">
+                      {formatShortOperatorName(r.operator.name)}
+                      {r.isOvertimeForShift && (
+                        <span className="ml-1 text-[9px] text-amber-300">M</span>
+                      )}
+                      {r.hasHighGenelAlert && (
+                        <span className="ml-1 text-[9px] text-orange-300">⚠</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2 text-right font-bold tabular-nums text-[#22D3EE]">
+                      {formatDurationShort(r.totalMinutes)}
+                    </td>
+                    <td className="px-2 py-2 text-center font-bold text-[#46D678]">
+                      {r.closedJobsCount}
+                    </td>
+                    <td
+                      className={`px-2 py-2 text-right text-[10px] font-bold ${
+                        r.forgottenOpenMachine || r.activeJob
+                          ? 'text-red-300'
+                          : 'text-[#46D678]'
                       }`}
                     >
-                      <td className="px-3 py-2.5">
+                      {r.forgottenOpenMachine
+                        ? 'Kontrol'
+                        : r.activeJob
+                          ? 'Açıkta'
+                          : 'Hazır'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {visibleRows.map((r) => {
+              const isOpen = expandedOpId === r.operator.id;
+              const isDimmed = Boolean(expandedOpId && !isOpen);
+              const isBusy = busyOpId === r.operator.id;
+              const uColor = r.forgottenOpenMachine || r.activeJob
+                ? '#FB7185'
+                : r.isOvertimeForShift
+                  ? '#FBBF24'
+                  : '#22D3EE';
+
+              return (
+                <div
+                  key={r.operator.id}
+                  className={`rounded-xl border transition-all ${
+                    isOpen
+                      ? 'border-[#22D3EE]/60 bg-[#0D2B31]/65 ring-1 ring-[#22D3EE]/30'
+                      : r.hasHighGenelAlert
+                        ? 'border-orange-400/35 bg-orange-950/15'
+                        : r.isOvertimeForShift
+                          ? 'border-amber-400/30 bg-amber-950/10'
+                          : 'border-white/8 bg-[#061114]'
+                  } ${isDimmed ? 'opacity-40' : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedOpId((prev) =>
+                        prev === r.operator.id ? null : r.operator.id,
+                      )
+                    }
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <OperatorUserIcon
+                        color={uColor}
+                        className={isOpen ? 'h-4.5 w-4.5 shrink-0' : 'h-4 w-4 shrink-0'}
+                      />
+                      <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-                            <span>{formatShortOperatorName(r.operator.name)}</span>
-                            <BarChart2
-                              className="h-3.5 w-3.5 shrink-0 text-[#22D3EE]/80"
-                              aria-hidden="true"
-                            />
+                          <span
+                            className={`${
+                              isOpen ? 'text-sm font-extrabold' : 'text-xs font-bold'
+                            } text-white`}
+                          >
+                            {formatShortOperatorName(r.operator.name)}
+                          </span>
+                          <span className="text-[9.5px] font-bold text-[#7EA5A2]">
+                            {r.operator.discipline}
                           </span>
                           {r.isOvertimeForShift && (
-                            <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/40">
-                              <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span className="rounded border border-amber-400/40 bg-amber-500/20 px-1 text-[9px] font-bold text-amber-200">
                               {r.overtimeExtensionMinutes > 0
-                                ? `MESAİ (${r.overtimeExtensionMinutes} dk)`
+                                ? `MESAİ ${r.overtimeExtensionMinutes}d`
                                 : 'MESAİ'}
                             </span>
                           )}
                           {r.hasHighGenelAlert && (
+                            <span className="rounded border border-orange-400/40 bg-orange-500/20 px-1 text-[9px] font-bold text-orange-200">
+                              ⚠ GENEL %{r.genelSharePct}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[10px] text-[#7EA5A2]">
+                          {r.closedJobsCount} kapalı
+                          {r.movementLabels.length > 0
+                            ? ` · ${r.movementLabels.join(', ')}`
+                            : ''}
+                          {r.forgottenOpenMachine
+                            ? ` · Açık: ${r.forgottenOpenMachine}`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="text-xs font-black tabular-nums text-[#22D3EE]">
+                        {formatDurationShort(r.totalMinutes)}
+                      </div>
+                      <div
+                        className={`text-[9.5px] font-bold ${
+                          r.forgottenOpenMachine || r.activeJob
+                            ? 'text-red-300'
+                            : r.liveMinutes > 0
+                              ? 'text-amber-300'
+                              : 'text-[#46D678]'
+                        }`}
+                      >
+                        {r.forgottenOpenMachine
+                          ? 'Kontrol'
+                          : r.liveMinutes > 0
+                            ? `+${r.liveMinutes} dk canlı`
+                            : r.activeJob
+                              ? 'Açıkta'
+                              : 'Hazır'}
+                      </div>
+                    </div>
+                  </button>
+
+                  {isOpen && (
+                    <div className="space-y-2 border-t border-white/10 px-3 py-2.5 text-[11px]">
+                      {r.closedMachines.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {r.closedMachines.map((m, idx) => (
                             <span
-                              title={`GENEL işlerde toplam ${r.genelMinutes} dk (${r.genelJobCount} kez · %${r.genelSharePct})`}
-                              className="inline-flex items-center gap-1 rounded border border-orange-400/55 bg-gradient-to-r from-rose-500/25 to-orange-500/25 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-200"
+                              key={`${m}-${idx}`}
+                              className="rounded border border-white/10 bg-[#071417] px-2 py-0.5 text-[10px] text-[#D7E8A5]"
                             >
-                              ⚠️ SÜREKLİ GENEL ({r.genelJobCount} kez · %{r.genelSharePct})
+                              {m}
                             </span>
-                          )}
+                          ))}
                         </div>
-                        <div className="text-[10px] text-zinc-500">
-                          {r.operator.discipline}
-                          {r.scheduledStatus === 'planned_shift' && (
-                            <span className="ml-1.5 text-[#22D3EE]/90">• Planlı Vardiya</span>
-                          )}
-                          {r.overtimeSource === 'planned_overtime' && (
-                            <span className="ml-1.5 text-amber-300/90">• Planlı Mesai</span>
-                          )}
-                          {r.overtimeSource === 'outside_planned_shift' && (
-                            <span className="ml-1.5 text-amber-300/90">
-                              • Plan Dışı ({r.scheduledLabel})
-                            </span>
-                          )}
-                          {r.overtimeSource === 'auto_multi_shift' && (
-                            <span className="ml-1.5 text-amber-300/90">• Otomatik (2. Vardiya)</span>
-                          )}
-                          {r.overtimeSource === 'shift_extension' && (
-                            <span className="ml-1.5 text-amber-300/90">
-                              • Vardiya Uzatması ({r.overtimeExtensionMinutes} dk)
-                            </span>
-                          )}
-                          {r.overtimeSource === 'manual_tag' && (
-                            <span className="ml-1.5 text-amber-300/90">• Admin Mesai</span>
-                          )}
+                      )}
+                      {r.activeJob && (
+                        <div className="rounded-lg border border-red-400/30 bg-red-950/20 px-2.5 py-1.5 text-[10.5px] text-red-200">
+                          Açıkta: <strong>{r.activeJob.fault.machine}</strong>
                         </div>
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono font-bold tabular-nums text-[#22D3EE]">
-                        {r.totalMinutes} dk
-                        {r.liveMinutes > 0 && (
-                          <div className="text-[10px] font-normal text-amber-300">
-                            (+{r.liveMinutes} dk canlı)
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {r.closedJobsCount > 0 ? (
-                          <div>
-                            <span className="inline-flex rounded bg-emerald-500/20 px-1.5 py-0.5 text-[11px] font-bold text-emerald-300">
-                              Kapatılan İş ({r.closedJobsCount})
-                            </span>
-                            {r.closedMachines.length > 0 && (
-                              <div className="mt-0.5 text-[10px] text-zinc-400 truncate max-w-[180px]">
-                                {r.closedMachines.join(', ')}
-                              </div>
-                            )}
-                          </div>
+                      )}
+                      <div className="grid grid-cols-2 gap-1.5 text-[10.5px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedGanttOperator({
+                              name: r.operator.name,
+                              discipline: r.operator.discipline,
+                            })
+                          }
+                          className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-[#22D3EE]/45 bg-[#071417] text-[#22D3EE] hover:bg-[#0D2B31]"
+                        >
+                          <BarChart2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>8 Sa Çizelge</span>
+                        </button>
+                        {r.hasAnyActivity ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleRowOvertime(r)}
+                            className={`inline-flex min-h-[34px] items-center justify-center rounded-lg border px-2 disabled:opacity-50 ${
+                              r.isOvertimeForShift
+                                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                                : 'border-white/15 bg-[#071417] text-zinc-200 hover:bg-white/10'
+                            }`}
+                          >
+                            {r.isOvertimeForShift ? 'Mesai Kaldır' : 'Mesai İşaretle'}
+                          </button>
                         ) : (
-                          <span className="text-zinc-500">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-zinc-300">
-                        {r.movementLabels.length > 0 ? r.movementLabels.join(', ') : '—'}
-                        {r.forgottenOpenMachine && (
-                          <div className="mt-0.5 text-[10px] font-semibold text-red-300">
-                            Açık Unutuldu: {r.forgottenOpenMachine}
+                          <div className="flex min-h-[34px] items-center justify-center rounded-lg border border-white/5 bg-[#071417]/50 text-[#7EA5A2]">
+                            Hareket yok
                           </div>
                         )}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {r.forgottenOpenMachine ? (
-                            <span className="inline-flex rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300">
-                              Kontrol Gerekli
-                            </span>
-                          ) : r.activeJob ? (
-                            <span className="inline-flex rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300">
-                              Açıkta ({r.activeJob.fault.machine})
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                              <span>Hazır</span>
-                            </span>
-                          )}
-
-                          {r.hasAnyActivity && (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleToggleRowOvertime(r);
-                              }}
-                              title={
-                                r.isOvertimeForShift
-                                  ? 'Normal vardiyaya çevir'
-                                  : 'Bu vardiyadaki çalışmasını Mesai olarak işaretle'
-                              }
-                              className={`inline-flex min-h-[26px] items-center rounded border px-2 text-[10px] font-bold transition-colors disabled:opacity-50 ${
-                                r.isOvertimeForShift
-                                  ? 'border-white/15 bg-white/5 text-zinc-300 hover:bg-white/10'
-                                  : 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                              }`}
-                            >
-                              {r.isOvertimeForShift ? 'Normal Yap' : '+ Mesai'}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* EXPORT / VERIFICATION SYNC CONTROLS */}
-        {report.isCurrentShift ? (
-          <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
-            <button
-              type="button"
-              disabled={
-                exportingManual ||
-                !sheetsWebhookUrl ||
-                report.rows.every((r) => !r.hasAnyActivity)
-              }
-              onClick={() => void handleManualExport()}
-              className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#22D3EE]/45 bg-[#22D3EE]/12 px-4 py-2.5 text-xs font-bold text-[#22D3EE] transition-colors hover:bg-[#22D3EE]/20 disabled:opacity-45"
-            >
-              <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="text-left leading-tight">
-                {exportingManual
-                  ? 'E-Tablo’ya Yazılıyor...'
-                  : 'Kayıtları Manuel E-Tablo’ya At'}
-                <span className="block text-[10px] font-normal text-[#22D3EE]/80">
-                  Mevcut satırın üzerine günceller · Süreler sıfırlanmaz
-                </span>
-              </span>
-            </button>
-
-            {!confirmShiftEndReset ? (
-              <button
-                type="button"
-                disabled={!canCloseShift || exportingShiftEnd || !sheetsWebhookUrl}
-                onClick={() => setConfirmShiftEndReset(true)}
-                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-[#070A0D] transition-colors hover:bg-emerald-400 disabled:opacity-45"
-              >
-                <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="text-left leading-tight">
-                  {canCloseShift
-                    ? 'Vardiya Sonunu Kapat & Sıfırla'
-                    : `Önce ${report.activeUnhandledJobs.length} Açık İşi Kararlaştırın`}
-                  <span className="block text-[10px] font-medium text-[#070A0D]/80">
-                    {activeOvertimeRows.length > 0
-                      ? `Diğer ${report.readyToExportRows.filter((r) => !r.isMarkedOvertime).length} operatörü atar & sıfırlar (Aktif Mesai hariç)`
-                      : `${report.readyToExportRows.length} operatörü E-Tablo’ya atar & sıfırlar`}
-                  </span>
-                </span>
-              </button>
-            ) : (
-              <div className="flex flex-col justify-center gap-2 rounded-xl border border-emerald-400/60 bg-emerald-950/40 p-2.5">
-                <div className="text-[11px] font-semibold text-emerald-100">
-                  <strong>{report.readyToExportRows.filter((r) => !r.isMarkedOvertime).length} operatör</strong> raporu{' '}
-                  <code className="text-emerald-300">{config.sheetName}</code> sayfasına yazılıp
-                  vardiya süreleri sıfırlansın mı?
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={exportingShiftEnd}
-                    onClick={() => void handleShiftEndExportAndReset()}
-                    className="flex-1 min-h-[36px] rounded-lg bg-emerald-400 px-3 text-xs font-bold text-[#070A0D] hover:bg-emerald-300 disabled:opacity-60"
-                  >
-                    {exportingShiftEnd ? 'Gönderiliyor...' : 'Evet, Gönder & Sıfırla'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={exportingShiftEnd}
-                    onClick={() => setConfirmShiftEndReset(false)}
-                    className="min-h-[36px] rounded-lg border border-white/15 px-3 text-xs font-semibold text-zinc-300 hover:bg-white/10"
-                  >
-                    Vazgeç
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })}
           </div>
-        ) : (
-          <div className="pt-1">
-            <button
-              type="button"
-              disabled={
-                exportingManual ||
-                !sheetsWebhookUrl ||
-                report.rows.every((r) => !r.hasAnyActivity)
-              }
-              onClick={() => void handleManualExport()}
-              className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2.5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-45"
-            >
-              <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="text-left leading-tight">
-                {exportingManual
-                  ? 'E-Tablo Güncelleniyor...'
-                  : `${report.shift.dateStr} ${report.shift.shortLabel} Raporunu E-Tablo’ya Gönder / Güncelle`}
-                <span className="block text-[10px] font-normal text-amber-200/80">
-                  Mevcut satırların üzerine yazar (mükerrer oluşturmaz · canlı vardiya sıfırlanmaz)
-                </span>
-              </span>
-            </button>
-          </div>
-        )}
-
-        {!sheetsWebhookUrl && (
-          <p className="text-[11px] text-amber-300">
-            E-Tablo’ya göndermek için önce <strong>Mesaj &amp; Sheets</strong> sekmesinden Apps Script bağlantısını tanımlayın.
-          </p>
         )}
       </section>
 
