@@ -33,7 +33,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AdminQuotaPanel } from './AdminQuotaPanel';
 import { AdminShiftSchedulePanel } from './AdminShiftSchedulePanel';
 import { AdminShiftWorkloadPanel } from './AdminShiftWorkloadPanel';
@@ -388,7 +388,29 @@ export function AdminPanelView({
   onExportShiftWorkloadRows,
 }: AdminPanelViewProps) {
   const [subTab, setSubTab] = useState<AdminSubTab>('assign');
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
+  const adminMenuRef = useRef<HTMLDivElement | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!adminMenuOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (adminMenuRef.current && !adminMenuRef.current.contains(e.target as Node)) {
+        setAdminMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAdminMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [adminMenuOpen]);
   const [collapsedAssignGroups, setCollapsedAssignGroups] = useState<Record<string, boolean>>({});
   const [assignModalFaultId, setAssignModalFaultId] = useState<string | null>(null);
   const [followUpFaultId, setFollowUpFaultId] = useState<string | null>(null);
@@ -871,69 +893,202 @@ export function AdminPanelView({
         </div>
       )}
 
-      {/* Segmented Admin Sub-Navigation — 3x3 grid fits ALL 9 buttons cleanly on phones, 9-column row on desktop */}
-      <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#17363C] bg-[#071417] p-1 font-mono sm:gap-1.5 lg:grid-cols-9 print:hidden">
-        {(
-          [
-            {
-              id: 'assign',
-              label:
-                pendingMachineRequests.length + pendingCloseApprovals.length > 0
-                  ? `Görev & Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
-                  : 'Görev Ata',
-              shortLabel:
-                pendingMachineRequests.length + pendingCloseApprovals.length > 0
-                  ? `Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
-                  : 'Görev',
-              icon: UserCheck,
-              alert: pendingMachineRequests.length + pendingCloseApprovals.length > 0,
-            },
-            {
-              id: 'workload',
-              label:
-                shiftWorkloadConfig.overtimeEntries.length > 0
-                  ? `İş Yükü (${shiftWorkloadConfig.overtimeEntries.length}M)`
-                  : 'İş Yükü',
-              shortLabel:
-                shiftWorkloadConfig.overtimeEntries.length > 0
-                  ? `Yük (${shiftWorkloadConfig.overtimeEntries.length}M)`
-                  : 'İş Yükü',
-              icon: Clock,
-              alert:
-                faults.some(
-                  (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
-                ) && shiftWorkloadConfig.overtimeEntries.length > 0,
-            },
-            { id: 'schedule', label: 'Vardiya Planı', shortLabel: 'Vardiya', icon: CalendarDays, alert: false },
-            { id: 'operators', label: `Operatör (${operators.length})`, shortLabel: `Ekip (${operators.length})`, icon: Users, alert: false },
-            { id: 'qr', label: `Makine QR (${mergedQrMappings.length})`, shortLabel: 'Makine QR', icon: QrCode, alert: false },
-            { id: 'performance', label: 'Log Süre', shortLabel: 'Log Süre', icon: BarChart3, alert: false },
-            { id: 'messages', label: 'Mesaj & Sheets', shortLabel: 'Sheets', icon: MessageSquare, alert: false },
-            { id: 'notify', label: 'Bildirim Gönder', shortLabel: 'Bildirim', icon: BellRing, alert: false },
-            { id: 'quota', label: 'Kota', shortLabel: 'Kota', icon: Gauge, alert: hasQuotaAlert },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          return (
+      {/* Categorized Dropdown Admin Navigation (Design E — compact single ~44px bar) */}
+      {(() => {
+        const adminNavItems = [
+          {
+            id: 'assign' as const,
+            group: 'Saha & İşler' as const,
+            label:
+              pendingMachineRequests.length + pendingCloseApprovals.length > 0
+                ? `Görev & Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
+                : 'Görev Ata',
+            shortLabel:
+              pendingMachineRequests.length + pendingCloseApprovals.length > 0
+                ? `Onay (${pendingMachineRequests.length + pendingCloseApprovals.length})`
+                : 'Görev',
+            icon: UserCheck,
+            alert: pendingMachineRequests.length + pendingCloseApprovals.length > 0,
+          },
+          {
+            id: 'workload' as const,
+            group: 'Saha & İşler' as const,
+            label:
+              shiftWorkloadConfig.overtimeEntries.length > 0
+                ? `İş Yükü (${shiftWorkloadConfig.overtimeEntries.length}M)`
+                : 'İş Yükü',
+            shortLabel:
+              shiftWorkloadConfig.overtimeEntries.length > 0
+                ? `Yük (${shiftWorkloadConfig.overtimeEntries.length}M)`
+                : 'İş Yükü',
+            icon: Clock,
+            alert:
+              faults.some(
+                (f) => f.status === 'Müdahalede' || f.status === 'Duraklatıldı',
+              ) && shiftWorkloadConfig.overtimeEntries.length > 0,
+          },
+          {
+            id: 'schedule' as const,
+            group: 'Saha & İşler' as const,
+            label: 'Vardiya Planı',
+            shortLabel: 'Vardiya',
+            icon: CalendarDays,
+            alert: false,
+          },
+          {
+            id: 'operators' as const,
+            group: 'Kadro & Cihaz' as const,
+            label: `Operatör (${operators.length})`,
+            shortLabel: `Ekip (${operators.length})`,
+            icon: Users,
+            alert: false,
+          },
+          {
+            id: 'qr' as const,
+            group: 'Kadro & Cihaz' as const,
+            label: `Makine QR (${mergedQrMappings.length})`,
+            shortLabel: 'Makine QR',
+            icon: QrCode,
+            alert: false,
+          },
+          {
+            id: 'performance' as const,
+            group: 'Kadro & Cihaz' as const,
+            label: 'Log Süre',
+            shortLabel: 'Log Süre',
+            icon: BarChart3,
+            alert: false,
+          },
+          {
+            id: 'messages' as const,
+            group: 'Sistem' as const,
+            label: 'Mesaj & Sheets',
+            shortLabel: 'Sheets',
+            icon: MessageSquare,
+            alert: false,
+          },
+          {
+            id: 'notify' as const,
+            group: 'Sistem' as const,
+            label: 'Bildirim Gönder',
+            shortLabel: 'Bildirim',
+            icon: BellRing,
+            alert: false,
+          },
+          {
+            id: 'quota' as const,
+            group: 'Sistem' as const,
+            label: 'Kota',
+            shortLabel: 'Kota',
+            icon: Gauge,
+            alert: hasQuotaAlert,
+          },
+        ];
+
+        const activeItem =
+          adminNavItems.find((item) => item.id === subTab) ?? adminNavItems[0];
+        const ActiveIcon = activeItem.icon;
+        const hasOtherAlert = adminNavItems.some(
+          (item) => item.id !== subTab && item.alert,
+        );
+        const groups = ['Saha & İşler', 'Kadro & Cihaz', 'Sistem'] as const;
+
+        return (
+          <div ref={adminMenuRef} className="relative font-mono print:hidden">
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-[10px] font-bold leading-tight tracking-tight transition-colors sm:min-h-[42px] sm:flex-row sm:gap-1.5 sm:px-2 sm:text-xs ${
-                subTab === tab.id
-                  ? 'border-[#22D3EE]/50 bg-[#0D2B31] text-[#D7E8A5]'
-                  : tab.alert
-                    ? 'animate-pulse border-amber-400/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                    : 'border-transparent text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
+              aria-expanded={adminMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setAdminMenuOpen((prev) => !prev)}
+              className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 text-xs font-extrabold transition-colors ${
+                adminMenuOpen
+                  ? 'border-[#22D3EE]/70 bg-[#0D2B31] text-[#D7E8A5]'
+                  : 'border-[#22D3EE]/45 bg-[#071417] text-[#D7E8A5] hover:bg-[#0D2B31]'
               }`}
             >
-              <Icon className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-              <span className="max-w-full truncate sm:hidden">{tab.shortLabel}</span>
-              <span className="hidden truncate sm:inline">{tab.label}</span>
+              <span className="flex min-w-0 items-center gap-2">
+                <ActiveIcon
+                  className="h-4 w-4 shrink-0 text-[#22D3EE]"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{activeItem.label}</span>
+                {activeItem.alert && (
+                  <span
+                    className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400"
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+              <span className="flex shrink-0 items-center gap-2">
+                <span className="text-[10.5px] font-bold text-[#7EA5A2]">
+                  {activeItem.group}
+                </span>
+                {hasOtherAlert && (
+                  <span
+                    title="Diğer sekmelerde dikkat gerektiren uyarı var"
+                    className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-400"
+                  />
+                )}
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-[#22D3EE] transition-transform duration-150 ${
+                    adminMenuOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </span>
             </button>
-          );
-        })}
-      </div>
+
+            {adminMenuOpen && (
+              <div
+                role="menu"
+                className="absolute left-0 right-0 top-[50px] z-30 space-y-2.5 rounded-xl border border-[#22D3EE]/45 bg-[#071417] p-2.5 shadow-2xl"
+              >
+                {groups.map((group) => (
+                  <div key={group}>
+                    <div className="mb-1 px-1 text-[9.5px] font-bold uppercase tracking-wider text-[#7EA5A2]">
+                      {group}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {adminNavItems
+                        .filter((item) => item.group === group)
+                        .map((item) => {
+                          const Icon = item.icon;
+                          const isSelected = subTab === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setSubTab(item.id);
+                                setAdminMenuOpen(false);
+                              }}
+                              className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-bold leading-tight transition-colors sm:flex-row sm:gap-1.5 sm:text-xs ${
+                                isSelected
+                                  ? 'border-[#22D3EE]/60 bg-[#0D2B31] text-[#D7E8A5]'
+                                  : item.alert
+                                    ? 'animate-pulse border-amber-400/70 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                                    : 'border-white/5 bg-[#061114] text-[#7EA5A2] hover:bg-[#0B2024] hover:text-[#D7E8A5]'
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span className="max-w-full truncate sm:hidden">
+                                {item.shortLabel}
+                              </span>
+                              <span className="hidden truncate sm:inline">
+                                {item.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {panelError && (
         <div
